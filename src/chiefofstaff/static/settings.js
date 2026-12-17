@@ -293,6 +293,8 @@ export function bindSettings() {
   });
   // Scanning uses the watches as written here: saved first (a watch just added counts).
   $("#watch-scan").addEventListener("click", scanNow);
+  // Review requests there too: where 0.1.74 didn't watch them, requests are reviewed from now on.
+  $("#pr-requests-too").addEventListener("click", requestsToo);
   // The test uses how to reach the owner as written here: saved first, as Scan now does.
   $("#away-test").addEventListener("click", sendTest);
   // Send to Chief: turning it on unfolds its consent in place, saved only with Turn on; off is
@@ -1945,7 +1947,23 @@ function showPrsLine() {
   $("#pr-reviews-state").textContent = said;
   $("#pr-reviews-state").classList.toggle("warn", Boolean(reviews.problem));
   $("#pr-reviews-state").hidden = !said;
+  // Carried over from 0.1.74 (prwork.UNWATCHED): its one action, beside what it says.
+  $("#pr-requests-too").hidden = !reviews.carried?.length || Boolean(reviews.problem);
   generalWords();
+}
+// Review requests there too (prwork.requests_too): now, not on Save (nothing drafted here goes
+// with it). Said once; its button gone, back to the list it is about.
+async function requestsToo() {
+  settingsError("");
+  try {
+    const done = await api("/api/shepherd/review-requests", { method: "POST" });
+    state.snapshot = { ...state.snapshot, shepherd: done.shepherd };
+    showPrsLine();
+    $("#pr-review-repos").focus();
+    if (done.said) toast(done.said);
+  } catch (error) {
+    settingsError(error.message);
+  }
 }
 // What it does, in its line; what each choice means, under it, as the draft has them.
 function prsWords() {

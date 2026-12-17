@@ -798,11 +798,9 @@ def reviews_state(shepherd: Shepherd) -> dict:
     settings = shepherd.store.settings()
     if carried := [repo for repo in unwatched(shepherd.store) if repo in settings.pr_review_repos]:
         state = " ".join(filter(None, [state, carried_words(carried, settings.pr_review_scope)]))
-    return (
-        {"problem": problem, "waiting": count, "state": state}
-        if problem or count or carried
-        else {}
-    )
+    found = {"problem": problem, "waiting": count, "state": state}
+    # Carried over from 0.1.74: Settings offers Review requests there too beside it.
+    return {**found, "carried": carried} if carried else found if problem or count else {}
 
 
 def unwatched(store: Any) -> list[str]:
@@ -816,22 +814,46 @@ def unwatched(store: Any) -> list[str]:
 
 
 def carried_words(repos: list[str], scope: str) -> str:
-    """What Settings (under the list) and the Router's chat (once) say of UNWATCHED's
-    repositories: what each choice does, and the list change that ends it (Shepherd.reviews_chosen:
-    a repository added or removed; the same ones in another order are no change)."""
+    """What Settings says under the list of UNWATCHED's repositories, beside its one action,
+    Review requests there too (requests_too)."""
     from .shepherd import named
 
     said = f"As in 0.1.74, a review request in {named(repos)} starts no review by itself"
     if scope == "requested":
+        return f"{said}."
+    return f"{said}; Every new PR still reviews new PRs and new commits there."
+
+
+def carried_note(repos: list[str], scope: str) -> str:
+    """The same, for the Router's chat (once), with each thing that ends it, exactly: Review
+    requests there too, a repository added or removed (Shepherd.reviews_chosen), which PRs it
+    reviews; not Confirm first or Automatic."""
+    if scope == "requested":
         return (
-            f"{said}. Adding or removing a repository in the list ends this, as does choosing "
-            "Every new PR."
+            f"{carried_words(repos, scope)} Choose Review requests there too, under the list, to "
+            "have them reviewed. Adding or removing a repository, or choosing Every new PR, also "
+            "ends this."
         )
     return (
-        f"{said}; Every new PR still reviews new PRs and new commits there. Adding or removing a "
-        "repository in the list ends this. When your review is requested would end it too, but "
-        "review only the PRs where your review is requested."
+        f"{carried_words(repos, scope)} Choose Review requests there too, under the list, to have "
+        "them reviewed as well. Adding or removing a repository also ends this, as does choosing "
+        "When your review is requested, which then reviews only the PRs where your review is "
+        "requested."
     )
+
+
+def requests_too(shepherd: Shepherd) -> str:
+    """Review requests there too (Settings, under the list): a review request in each repository
+    carried over from 0.1.74 (UNWATCHED) is reviewed from now on, as the list says. All of them:
+    one sentence names them, and the list itself says which repositories are reviewed. What it
+    did, in words, once ("" when nothing was carried over)."""
+    from .shepherd import named
+
+    store = shepherd.store
+    repos = [repo for repo in unwatched(store) if repo in store.settings().pr_review_repos]
+    store.delete(UNWATCHED)
+    shepherd.publish()
+    return f"Review requests in {named(repos)} are reviewed from now on." if repos else ""
 
 
 def prune(shepherd: Shepherd):

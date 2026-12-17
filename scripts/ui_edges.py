@@ -6849,7 +6849,8 @@ async def main():
                           round_qa8_report,
                           round_layout, round_fresh_start, round_qa8_auth,
                           round_qa8_approvals, round_e125, round_teams,
-                          round_usage, round_worker_relations, round_shepherd, round_kept_rows,
+                          round_usage, round_worker_relations, round_shepherd,
+                          round_review_requests_too, round_kept_rows,
                           round_waiting_lines,
                           round_stacked_merge, round_fork, round_needs_dots,
                           round_settings, round_teams_v2,
@@ -17028,6 +17029,72 @@ async def round_stacked_merge(runtime, browser, failures: list[str]):
             store.update_draft(draft["id"], status="rejected", outcome="Not now.")
         runtime.publish_state()
     log("stacked merge: a PR above open ones says so and merges all; one merging says so")
+
+
+async def round_review_requests_too(runtime, browser, failures: list[str]):
+    """Review requests there too (0.1.76, HC13-1): under a review list carried over from 0.1.74,
+    what holds (a review request there starts no review by itself) and its one action. By touch
+    at 390 px and by keyboard (Tab to it, Enter) on a desktop: requests there are reviewed from
+    now on (prwork:unwatched gone), it says so once, Every new PR is kept, and focus goes back to
+    the list."""
+    store = runtime.store
+    old = store.settings()
+    new = old.model_copy(update={
+        "proactive": True, "paused": False, "pr_review_repos": ["acme/web"],
+        "pr_review_scope": "every", "pr_reviews": "automatic",
+    })  # fmt: skip
+    store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    words = (
+        "As in 0.1.74, a review request in acme/web starts no review by itself; Every new PR "
+        "still reviews new PRs and new commits there."
+    )
+    said = "Review requests in acme/web are reviewed from now on."
+    try:
+        for width, touch in ((390, True), (1280, False)):
+            store.set("prwork:unwatched", json.dumps(["acme/web"]))
+            context = await browser.new_context(
+                viewport={"width": width, "height": 844 if touch else 900}, has_touch=touch,
+                is_mobile=touch,
+            )  # fmt: skip
+            page = await context.new_page()
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await expect(page.locator("#application")).to_be_visible()
+            await page.evaluate(
+                "() => import('/static/settings.js').then((m) => m.openSettings('proactive'))"
+            )
+            line, action = page.locator("#pr-reviews-state"), page.locator("#pr-requests-too")
+            await expect(line).to_have_text(words)
+            await expect(action).to_have_text("Review requests there too")
+            await action.scroll_into_view_if_needed()
+            box = await action.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
+            assert box["height"] >= 32, box
+            # (Its block: Settings' tabs scroll sideways at 390 px, by design.)
+            blocks = page.locator("#prs-more")
+            await shoot(page, "review-requests-too", "light", width, "#prs-more", focus=blocks)
+            if touch:
+                await action.tap()
+            else:
+                await page.locator("#pr-reviews").focus()
+                await page.keyboard.press("Tab")
+                await expect(action).to_be_focused()
+                await page.keyboard.press("Enter")
+            await expect(page.locator("#toasts .toast", has_text=said)).to_have_count(1)
+            await expect(action).to_be_hidden()
+            await expect(line).to_be_hidden()
+            await expect(page.locator("#pr-review-repos")).to_be_focused()
+            assert not store.get("prwork:unwatched")
+            assert store.settings().pr_review_scope == "every", "Every new PR kept"
+            await context.close()
+            how = "touch" if touch else "keyboard"
+            log(f"Review requests there too at {width} px, by {how}: requests there reviewed from "
+                "now on, said once, focus back on the list")  # fmt: skip
+    finally:
+        store.delete("prwork:unwatched")
+        store.save_settings(old)
+        await runtime.settings_changed(new, old)
 
 
 async def round_shepherd(runtime, browser, failures: list[str]):

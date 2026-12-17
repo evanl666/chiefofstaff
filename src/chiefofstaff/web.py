@@ -1325,6 +1325,16 @@ def create_app(
             await shepherd.accept_head(target, payload.sha.strip().lower())
         return {"ok": True}
 
+    @app.post("/api/shepherd/review-requests")
+    async def review_requests_too():
+        """Review requests there too (Settings, under the review list): a review request in each
+        repository carried over from 0.1.74 is reviewed from now on (prwork.requests_too), and
+        what it did, said once."""
+        from .prwork import requests_too
+
+        said = requests_too(runtime.shepherd)
+        return {"said": said, "shepherd": runtime.shepherd.snapshot()}
+
     @app.post("/api/shepherd/scan")
     async def shepherd_scan():
         """Look again now for what the owner's other PRs need."""

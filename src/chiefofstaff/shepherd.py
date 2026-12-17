@@ -1502,12 +1502,12 @@ def reviews_moved_words(saved: dict, unwatched: list[str] | None = None, scope: 
     listed). `unwatched`: the carried list's repositories whose review requests it didn't watch
     (prwork.UNWATCHED), said with how to have them reviewed under the carried `scope`."""
     from .models import repository_names
-    from .prwork import carried_words
+    from .prwork import carried_note
 
     watched = repository_names(saved.get("github_repos"))
     every = repository_names(saved.get("pr_review_repos"))
     where = "Settings → General → Pull requests."
-    carried = f" {carried_words(unwatched, scope)}" if unwatched else ""
+    carried = f" {carried_note(unwatched, scope)}" if unwatched else ""
     if not watched:
         return f"{carried.strip()} See {where}" if carried else ""
     if not saved.get("github_enabled"):

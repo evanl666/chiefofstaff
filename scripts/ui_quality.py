@@ -2374,8 +2374,23 @@ async def shepherd_views(runtime, browser, quality: Quality):
             await quality.check(page, f"shepherd accept {scheme}", ".confirm-dialog")
             await quality.contrast(page, f"shepherd accept {scheme}", ".confirm-dialog")
             await confirm.get_by_role("button", name="Cancel").click()
+            # A review list carried over from 0.1.74 (0.1.76): its line under the list, and
+            # Review requests there too beside it, in the section's views too.
+            before = runtime.store.settings()
+            runtime.store.save_settings(
+                before.model_copy(
+                    update={
+                        "pr_review_repos": ["acme/web", "acme/billing"],
+                        "pr_review_scope": "every",
+                    }
+                )
+            )
+            runtime.store.set("prwork:unwatched", json.dumps(["acme/web", "acme/billing"]))
+            await page.reload()
+            await expect(page.locator("#application")).to_be_visible()
             await page.locator("#settings-button").click()
             await page.locator("#settings-tabs [data-tab=general]").click()
+            await expect(page.locator("#pr-requests-too")).to_be_visible()
             await page.screenshot(path=folder / f"settings-general-1280-{scheme}.png")
             await page.locator("#pr-review-repos").fill("acme/web\nacme/billing")
             for width in (390, 800, 1280, 1440):
@@ -2387,6 +2402,8 @@ async def shepherd_views(runtime, browser, quality: Quality):
             await quality.contrast(page, f"shepherd settings {scheme}", "#settings-dialog")
             await page.set_viewport_size({"width": 1280, "height": 900})
             await page.locator("#settings-cancel").click()
+            runtime.store.save_settings(before)
+            runtime.store.delete("prwork:unwatched")
             await context.close()
         assert seeded["step"]
     log("Pull requests: Home, a fix's review, its section in Settings (browser-shots/shepherd/)")

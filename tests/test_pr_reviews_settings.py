@@ -49,8 +49,9 @@ MIGRATION = {
         },
         (["acme/web", "acme/app"], "requested", "confirm"),
         "New PRs in acme/web are no longer reviewed for being new. Reviews wait for your OK now. "
-        "As in 0.1.74, a review request in acme/web starts no review by itself. Adding or removing "
-        "a repository in the list ends this, as does choosing Every new PR.",
+        "As in 0.1.74, a review request in acme/web starts no review by itself. Choose Review "
+        "requests there too, under the list, to have them reviewed. Adding or removing a "
+        "repository, or choosing Every new PR, also ends this.",
     ),
     "github reviews in fewer repositories": (
         {
@@ -62,8 +63,9 @@ MIGRATION = {
         (["acme/web", "acme/api"], "every", "automatic"),
         "acme/web was in both lists, so each PR there now gets one review, not two. As in 0.1.74, "
         "a review request in acme/api starts no review by itself; Every new PR still reviews new "
-        "PRs and new commits there. Adding or removing a repository in the list ends this. When "
-        "your review is requested would end it too, but review only the PRs where your review is "
+        "PRs and new commits there. Choose Review requests there too, under the list, to have "
+        "them reviewed as well. Adding or removing a repository also ends this, as does choosing "
+        "When your review is requested, which then reviews only the PRs where your review is "
         "requested.",
     ),
     "github reviews only": (
@@ -81,9 +83,10 @@ MIGRATION = {
         {"pr_review_repos": ["acme/web"], "pr_reviews": "automatic"},
         (["acme/web"], "every", "automatic"),
         "As in 0.1.74, a review request in acme/web starts no review by itself; Every new PR "
-        "still reviews new PRs and new commits there. Adding or removing a repository in the list "
-        "ends this. When your review is requested would end it too, but review only the PRs where "
-        "your review is requested.",
+        "still reviews new PRs and new commits there. Choose Review requests there too, under the "
+        "list, to have them reviewed as well. Adding or removing a repository also ends this, as "
+        "does choosing When your review is requested, which then reviews only the PRs where your "
+        "review is requested.",
     ),
     "github reviews listed, off": (
         {"github_repos": ["acme/app"]},
@@ -206,3 +209,24 @@ def test_an_older_page_that_left_github_reviews_alone_still_saves(app_client):  
         ["acme/web", "acme/app"],
         "requested",
     )
+
+
+def test_review_requests_there_too_from_settings(app_client):  # noqa: F811
+    """HC13-1: the action under the review list. Requests in the repositories carried over from
+    0.1.74 are reviewed from now on, all of them (the line names them in one sentence; the list
+    itself says which repositories), and it says so once; nothing else of the settings changes."""
+    sign_in(app_client)
+    assert (
+        save(app_client, pr_review_repos=["acme/web"], pr_review_scope="every").status_code == 200
+    )
+    store = app_client.app.state.store
+    store.set("prwork:unwatched", json.dumps(["acme/web"]))
+    assert app_client.app.state.runtime.shepherd.snapshot()["reviews"]["carried"] == ["acme/web"]
+    done = app_client.post("/api/shepherd/review-requests", headers=ORIGIN)
+    assert done.status_code == 200, done.text
+    assert done.json()["said"] == "Review requests in acme/web are reviewed from now on."
+    assert "carried" not in done.json()["shepherd"]["reviews"]
+    assert not store.get("prwork:unwatched")
+    assert store.settings().pr_review_scope == "every"
+    again = app_client.post("/api/shepherd/review-requests", headers=ORIGIN)
+    assert again.status_code == 200 and again.json()["said"] == ""

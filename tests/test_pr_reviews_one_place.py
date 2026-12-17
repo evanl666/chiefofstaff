@@ -501,11 +501,11 @@ async def test_a_review_list_alone_carried_over_starts_no_review_at_a_request(tm
     assert reviewers(harness) == [] and not posted(harness)
     words = f"As in 0.1.74, a review request in {REPO} starts no review by itself"
     assert len(told(harness, words)) == 1, "said once in the Router's chat"
-    line = runtime.shepherd.snapshot()["reviews"]["state"]
-    assert words in line, "and under the list"
-    # HC13-1: what each choice does, the way out that keeps Every new PR named.
-    assert "Adding or removing a repository in the list ends this." in line, line
-    assert "to have those reviewed too, choose When your review is requested" not in line, line
+    reviews = runtime.shepherd.snapshot()["reviews"]
+    assert words in reviews["state"], "and under the list"
+    # Under the list, what holds, beside its one action (Review requests there too).
+    assert reviews["state"].endswith("Every new PR still reviews new PRs and new commits there.")
+    assert reviews["carried"] == [REPO]
     # The owner changes Pull requests' review choice: it applies as Settings shows it.
     old = harness.store.settings()
     new = old.model_copy(update={"pr_review_scope": "requested"})
@@ -708,3 +708,21 @@ async def test_the_carried_restriction_holds_through_a_change_of_mode(tmp_path, 
     harness.store.save_settings(new)
     await runtime.settings_changed(old, new)
     assert bool(harness.store.get(prwork.UNWATCHED)) is kept, change
+
+
+async def test_review_requests_there_too_has_them_reviewed_and_keeps_every_new_pr(tmp_path):
+    """HC13-1: the one way out that adds requests without losing Every new PR's reviews. Before,
+    the note sent the owner to When your review is requested, which ends those."""
+    harness, runtime = await upgraded(tmp_path, pr_review_repos=[REPO], pr_reviews="automatic")
+    fake_github(harness, pulls=[pull(created_at="1999-01-01T00:00:00Z"), pull(10)])
+    await rounds(runtime)
+    assert reviewers(harness) == [], "the old PR, only requested: nothing, as in 0.1.74"
+    assert len(reviewers(harness, f"github:{REPO}#10")) == 1, "a new PR: Every new PR's own"
+    said = prwork.requests_too(runtime.shepherd)
+    assert said == f"Review requests in {REPO} are reviewed from now on."
+    assert not harness.store.get(prwork.UNWATCHED)
+    assert "carried" not in runtime.shepherd.snapshot()["reviews"]
+    assert harness.store.settings().pr_review_scope == "every", "Every new PR kept"
+    await rounds(runtime)
+    assert len(reviewers(harness)) == 1, "its request reviewed now"
+    assert prwork.requests_too(runtime.shepherd) == "", "nothing more to lift"
