@@ -109,6 +109,7 @@ CODEX = Capabilities(
 OLDEST_CODEX = "0.167.0"
 NEWEST_TESTED_CODEX = "0.173.0"
 UPDATE_CODEX = "`codex update` (or `npm install -g @openai/codex@latest`)"
+PACKAGE_CODEX = "@openai/codex"
 # What to do where a build's check found an action not asking first: its own fix may be in a
 # newer Codex, and the owner's own Codex rules and hooks can approve what was refused.
 CHECK_FIX = (
@@ -921,6 +922,19 @@ def codex_refused(version: str) -> str:
             f"with {UPDATE_CODEX}."
         )
     return ""
+
+
+def known_to_work(version: str) -> str:
+    """What a build newer than those tested adds where its check keeps its workers off it (or
+    could not run): the newest version this release was tested with, and how npm installs it,
+    as no update may fix it yet ("" for a version tested, older, or not told)."""
+    found, newest = release(version), release(NEWEST_TESTED_CODEX) or ()
+    if found is None or found[:3] <= newest[:3]:
+        return ""
+    return (
+        f" Codex {NEWEST_TESTED_CODEX} is the newest version known to work (with npm: "
+        f"`npm install -g {PACKAGE_CODEX}@{NEWEST_TESTED_CODEX}`)."
+    )
 
 
 def ask_first_refusal(checked: dict | None) -> str:
@@ -1772,7 +1786,8 @@ class CodexBackend:
             # A version newer than those tested runs no worker until its check has run.
             "acting": ""
             if tested(self.cli_version)
-            else f"{why}: no worker runs on this newer version until it does.",
+            else f"{why}: no worker runs on this newer version until it does."
+            + known_to_work(self.cli_version),
         }
 
     async def check_once(self, folder: Path, step: list[str]) -> dict:
@@ -1790,7 +1805,7 @@ class CodexBackend:
                     + ", ".join(missing[:4])
                     + (", …" if len(missing) > 4 else "")
                     + f"): no worker runs on it. Update Codex with {UPDATE_CODEX}; if it is "
-                    "already the newest, update Chief of Staff."
+                    "already the newest, update Chief of Staff." + known_to_work(self.cli_version)
                 )
                 return {"ran": True, "ask_first": why, "acting": why}
             (work / codex_check.MOVED_FROM).write_text("a\n")
@@ -4053,11 +4068,11 @@ def check_verdict(
             found.append("offered subagents though they were turned off")
         ask_first = (
             f"{said} found that it {' and '.join(found)}: workers that ask first do not run on it. "
-            f"{CHECK_FIX}"
+            f"{CHECK_FIX}{known_to_work(version)}"
         )
     acting = (
         f"{said} found that its edits do not all ask Chief of Staff first, which keeps your "
-        f"checkouts unchanged: no worker runs on it. {CHECK_FIX}"
+        f"checkouts unchanged: no worker runs on it. {CHECK_FIX}{known_to_work(version)}"
         if unsafe
         else ""
     )

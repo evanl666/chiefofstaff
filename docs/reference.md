@@ -2627,13 +2627,16 @@ adds them on a day with some.
   update it, with the command its *Update* runs (`codex update`, for most). There is no newest: a
   version newer than those tested with this release (up to 0.173.0) runs once its check on your
   computer (below) passes, and Settings says *newer than the versions tested; checked on this
-  computer* beside it. Nothing of Codex runs where
+  computer* beside it. Where that check finds what keeps its workers off it, or can't run at all,
+  what says so also names the newest version known to work and how npm installs it (*Codex 0.173.0
+  is the newest version known to work*). Nothing of Codex runs where
   it was never set up (no `~/.codex` or `CODEX_HOME`): a run would make that folder. Home's
   first-run card runs only `codex --version` and `codex login status`; Settings → *Agents &
   models* starts Codex to read its models and limits (without its plugin sync).
 - **Claude:** Claude Code 2.1.317 or later (an older one says to run its *Update*'s command,
   `claude update` for most), with no
-  newest, as for Codex (tested up to 2.1.335), signed in by running `claude` in a terminal; the SDK it
+  newest, as for Codex (tested up to 2.1.335; a newer one whose check fails names 2.1.335 as the
+  newest known to work), signed in by running `claude` in a terminal; the SDK it
   needs is set up by itself (above). Home's first-run card runs only `claude --version`, and
   `claude auth status` where Claude was set up. Claude workers use whatever your `claude` is
   signed in with (a Claude plan, an API key, Amazon Bedrock, Google Cloud, Foundry or a gateway),

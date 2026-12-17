@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.77 (unreleased)
+
+- **A newer Codex or Claude Code that fails its check names the version known to work.** A
+  version newer than those this release was tested with runs once its check on your computer
+  passes. Where that check found an action not asking first, a protocol without what Chief of
+  Staff uses, or could not run at all, its row, the Router's line and a worker's card said to
+  update, though no update may fix it yet. They now also name the newest version known to work
+  and how npm installs it (for example *Codex 0.173.0 is the newest version known to work (with
+  npm: `npm install -g @openai/codex@0.173.0`)*).
+
 ## 0.1.76 (2026-12-17)
 
 - **Review requests there too.** Coming from 0.1.74, a review request in a repository your

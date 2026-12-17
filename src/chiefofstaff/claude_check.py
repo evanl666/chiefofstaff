@@ -545,7 +545,7 @@ async def check(agent: ClaudeAgent, folder: Path) -> dict:
         except Exception as exc:  # Whatever stops the check, it says why.
             why = f"{said} could not run ({(str(exc) or type(exc).__name__)[:200]})"
             break
-    from .backend_claude import tested
+    from .backend_claude import known_to_work, tested
 
     return {
         "ran": False,
@@ -553,7 +553,8 @@ async def check(agent: ClaudeAgent, folder: Path) -> dict:
         "ask_first": f"{why}: workers that ask first do not run on it until it does.",
         "acting": ""
         if tested(agent.cli_version)
-        else f"{why}: no worker runs on this newer version until it does.",
+        else f"{why}: no worker runs on this newer version until it does."
+        + known_to_work(agent.cli_version),
     }
 
 
@@ -930,15 +931,16 @@ def check_verdict(version: str, facts: Facts, happened: list[str], reached: list
         and facts.usage_matches
         and all("start" in found and "delta" in found for found in facts.responses.values())
     )
-    from .backend_claude import CHECK_FIX
+    from .backend_claude import CHECK_FIX, known_to_work
 
+    fix = f"{CHECK_FIX}{known_to_work(version)}"
     return {
         "ran": True,
-        "acting": f"{said} found that {' and '.join(acting)}: no worker runs on it. {CHECK_FIX}"
+        "acting": f"{said} found that {' and '.join(acting)}: no worker runs on it. {fix}"
         if acting
         else "",
         "ask_first": f"{said} found that it {' and '.join(ask_first)}: workers that ask first "
-        f"do not run on it. {CHECK_FIX}"
+        f"do not run on it. {fix}"
         if ask_first
         else "",
         "steering": "steered" in facts.said,

@@ -7824,7 +7824,11 @@ class Runtime:
         if unrun := self.check_unrun(name):
             if not (refused.get("acting") or wanted()):
                 return {}  # (Workers acting on their own run on a version tested meanwhile.)
-            return {"status": agents.UNCHECKED, "said": f"{unrun}. It's tried again by itself."}
+            known = agents.known_to_work(name, getattr(backend, "cli_version", "") or "")
+            return {
+                "status": agents.UNCHECKED,
+                "said": f"{unrun}. It's tried again by itself.{known}",
+            }
         why = refused.get("acting") or ""
         limited = getattr(backend, "limit_refusal", None)
         if why and callable(limited) and why == limited():
