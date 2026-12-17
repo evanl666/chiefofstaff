@@ -13589,9 +13589,18 @@ class Runtime:
                 self.bus.publish("message", {**message, "meta": shown, "amended": True})
 
     async def tell_router(
-        self, row: dict, status: str, summary: str, task: dict | None = None, note: str = ""
+        self,
+        row: dict,
+        status: str,
+        summary: str,
+        task: dict | None = None,
+        note: str = "",
+        shown: str | None = None,
     ):
-        """`note`: what the Router should know of it (it crossed the Router's message)."""
+        """`note`: what the Router should know of it (it crossed the Router's message).
+        `shown`: its line on Home, the report as the owner reads it (tools.owner_words: without
+        the ids of drafts and Slack's), as its card and its worker's chat show it (0.1.72 RC5's
+        live smoke, O-1); the Router gets `summary`, ids and all."""
         title = task["title"] if task else row["title"]
         prompt = wrap(
             sender(row),
@@ -13610,7 +13619,7 @@ class Runtime:
             prompt,
             batch=True,
             kind="inbound",
-            display=summary,
+            display=summary if shown is None else shown,
             meta={
                 "from": row["id"],
                 "title": title,

@@ -211,3 +211,34 @@ async def test_a_correction_asked_on_home_is_its_result_there_once(harness):
         if m["kind"] == "answer" or (m["kind"] == "inbound" and m["meta"].get("from") == worker)
     ]
     assert lines == [("inbound", "First result."), ("inbound", summary)]
+
+
+async def test_a_reports_line_on_home_is_in_the_owners_words(harness):
+    """0.1.72 RC5's live smoke (O-1): Home's line of a report ("… finished: …", and the report it
+    opens to) showed it as its worker wrote it, with the Slack ids its card and its chat leave
+    out. Each of its lines shows the owner's words: told to the Router, amended in its turn, and
+    reported to the owner who asked in its chat. The Router still gets the ids."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Answer Dave in #deploys")
+    task = runtime.tasks.current(worker)["id"]
+    said = "Replied in the thread (ts 1794141072.949527), channel_id=#deploys."
+    await call_tool(runtime, "report", worker, status="done", task_id=task, summary=said)
+    await settle(runtime)
+    assert on_home(harness, task, "Replied in the thread.")
+    router = harness.session(harness.router_id)
+    assert any(
+        "ts 1794141072.949527" in sent and "channel_id=#deploys" in sent for sent in router.sent
+    )
+    amended = "Replied in the thread, thread_ts=1794189315.270463: Dave confirmed."
+    await call_tool(runtime, "report", worker, status="done", task_id=task, summary=amended)
+    await settle(runtime)
+    assert on_home(harness, task, "Replied in the thread: Dave confirmed.")
+    assert not on_home(harness, task, amended)
+    runtime.task_actions.mark_read(task)
+    await runtime.owner_send(worker, "Did Erin see it too?")
+    again = "Erin saw it too, ts=1794141099.000100."
+    await call_tool(runtime, "report", worker, status="done", task_id=task, replaces_result=True,
+                    summary=again)  # fmt: skip
+    await settle(runtime)
+    assert on_home(harness, task, "Erin saw it too.")
+    assert not any("1794141099" in m["text"] for m in harness.store.messages(harness.router_id))

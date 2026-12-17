@@ -28,6 +28,11 @@
   read a run of links with no spaces between them again from each link, and held each value it
   found against every one found before it: a result of 30,000 characters took up to half a second
   to preview. Each is read once now, with the same values found.
+- **A report's line on Home says it as its card does.** A report's line on Home ("… finished: …",
+  and the report it opens to) showed it as its worker wrote it, with the ids its card and its
+  worker's chat leave out: a Slack message's timestamp (`ts 1794141072.949527`),
+  `channel_id=#deploys`, a draft's id. It shows the same words as the card now; the Router still
+  gets the ids, to act on them. Lines from before stay as they were.
 
 ## 0.1.75 (2026-12-16)
 

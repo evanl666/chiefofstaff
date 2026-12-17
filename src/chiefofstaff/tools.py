@@ -5908,7 +5908,7 @@ class Tools:
                 # says it as it is now.
                 self.runtime.task_actions.remember_prs(task["id"], params.summary)
                 task = self.tasks.update(task["id"], result=clip_report(shown))
-                self.runtime.amend_on_home(caller, task["id"], params.summary)
+                self.runtime.amend_on_home(caller, task["id"], shown)
                 self.store.update_message_meta(reported["id"], {**meta, "told": True})
                 self.runtime.task_actions.publish(task)
                 self.runtime.update_session(caller, report=params.summary[:4000])
@@ -5941,7 +5941,7 @@ class Tools:
                 # work) as one, unless the owner asked on Home (@): its answer line is there.
                 if params.replaces_result or not self.runtime.workers.asked_on_home(caller):
                     said_as = "done" if params.replaces_result else "answer"
-                    self.runtime.report_on_home(row, task, said_as, params.summary)
+                    self.runtime.report_on_home(row, task, said_as, shown)
                     self.store.update_message_meta(reported["id"], {**meta, "told": True})
                 self.runtime.task_actions.publish(task)
                 others = [
@@ -6154,7 +6154,7 @@ class Tools:
         if settled and task and params.status in {"question", "blocked"}:
             # A cancelled task's worker still needs the owner: the question shows under Needs
             # you, and the Router hears of it.
-            await self.runtime.tell_router(row, params.status, params.summary, task)
+            await self.runtime.tell_router(row, params.status, params.summary, task, shown=shown)
             return (
                 f"Task {task['id']} was cancelled, but your question reaches the owner: it is "
                 "under Needs you."
@@ -6230,7 +6230,7 @@ class Tools:
                 "result waits for the owner's review; it is done only once they accept it."
             )
             crossed = f"{crossed} {filed}".strip()
-        await self.runtime.tell_router(row, told_status, params.summary, task, crossed)
+        await self.runtime.tell_router(row, told_status, params.summary, task, crossed, shown=shown)
         # On Home now (a line in the Router's chat, a card): an answer to the owner's @ there
         # is not shown again.
         self.store.update_message_meta(reported["id"], {**meta, "told": True})
