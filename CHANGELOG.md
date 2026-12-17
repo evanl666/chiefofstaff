@@ -40,6 +40,10 @@
 - **Every chat on Codex or Claude keeps up with the rules.** The Watchdog and the Slack session
   now get the current rules on their next turn after an upgrade too, and a restart that cuts that
   turn short before the agent has it gives them again.
+- **Every command a Codex worker left running shows as stopped when you stop it.** With more of
+  them than Codex lists at once, those past its first list showed as failed. A command that
+  finishes just as you stop it keeps its success, and a turn that starts as the old commands
+  are ended keeps its own.
 
 ## 0.1.75 (2026-12-16)
 

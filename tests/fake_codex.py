@@ -6,7 +6,9 @@ Run as `fake_codex.py app-server [-c key=value]...`. Its threads are kept in FAK
 SIGNED_OUT, REQUIREMENTS (JSON), CONFIG and LAYERS (JSON: what config/read answers), ANSWER (JSON
 merged into thread/start and thread/resume answers: an administrator's override), FEATURES (JSON:
 the features an administrator keeps on or off), UNASKED (actions taken without asking),
-RESTORES_LESS (what a resumed thread's totals lose), LOG (a file each request's method and params
+RESTORES_LESS (what a resumed thread's totals lose), TERMINALS_PAGE (how many terminals a page of
+thread/backgroundTerminals/list holds), CLEAN_DELAY (seconds thread/backgroundTerminals/clean takes
+before it ends them), LOG (a file each request's method and params
 are appended to, one JSON line each), RUNS (a file each run's arguments are appended to), ENVS
 (a file each run's environment is appended to, one JSON line each), PLUGINS
 (JSON: the plugins on, and the MCP servers each adds), FAILS_ON (a turn whose prompt has it fails
@@ -519,16 +521,27 @@ class Server:
             raise RuntimeError(f"thread not found: {thread_id}")
 
     async def on_thread_backgroundterminals_list(self, params):
+        """A page of the thread's terminals (its `limit`, else FAKE_CODEX_TERMINALS_PAGE, else
+        all), from its `cursor`, as Codex pages them."""
         self.loaded_thread(params["threadId"])
         found = [
             {"itemId": item, "processId": str(process.pid), "command": command, "cwd": str(HOME)}
             for item, (thread, process, _, command, _) in self.terminals.items()
             if thread == params["threadId"]
         ]
-        return {"data": found, "nextCursor": None}
+        start = int(params.get("cursor") or 0)
+        size = params.get("limit") or int(os.environ.get("FAKE_CODEX_TERMINALS_PAGE") or 0)
+        size = size or len(found) or 1
+        after = start + size
+        return {
+            "data": found[start:after],
+            "nextCursor": str(after) if after < len(found) else None,
+        }
 
     async def on_thread_backgroundterminals_clean(self, params):
         self.loaded_thread(params["threadId"])
+        if delay := float(os.environ.get("FAKE_CODEX_CLEAN_DELAY") or 0):
+            await asyncio.sleep(delay)  # As a busy Codex takes a moment to get to it.
         for item, (thread, process, *_rest) in list(self.terminals.items()):
             if thread == params["threadId"]:
                 self.cleaned.add(item)

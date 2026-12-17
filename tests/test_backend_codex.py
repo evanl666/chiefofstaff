@@ -1938,6 +1938,97 @@ async def test_a_command_still_its_turns_when_chief_of_staff_stops_it_has_no_exi
         await codex.stop()
 
 
+async def listed_terminals(codex, session) -> int:
+    """How many terminals Codex lists for the thread, page by page."""
+    found, cursor = 0, None
+    while True:
+        answer = await codex.request(
+            "thread/backgroundTerminals/list",
+            {"threadId": session.session_id, **({"cursor": cursor} if cursor else {})},
+        )
+        found += len(answer.get("data") or [])
+        if not (cursor := answer.get("nextCursor")):
+            return found
+
+
+async def test_every_page_of_a_threads_terminals_ends_stopped(tmp_path, monkeypatch):
+    """0.1.71 QA RC2-1: only the first page Codex listed of a thread's terminals was taken as
+    stopped, while clean ends them all: those past it ended as Codex says (143 from 0.176.0), as
+    failed runs. Every page is read."""
+    monkeypatch.setenv("FAKE_CODEX_CLEANED", "failed 143")
+    monkeypatch.setenv("FAKE_CODEX_TERMINALS_PAGE", "1")
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        session, turn = await opened(codex, tmp_path)
+        for n in range(3):
+            await session.send(f"Leave the command `sleep 30` running. Then reply with just: {n}")
+            await until(lambda n=n: turn.kinds().count("assistant.idle") == n + 1)
+        for _ in range(200):
+            if await listed_terminals(codex, session) == 3:
+                break
+            await asyncio.sleep(0.05)
+        assert await session.stop_background() == 3
+        await until(lambda: len(turn.data("system.notification")) == 3)
+        assert [d.kind.exit_code for d in turn.data("system.notification")] == [None] * 3
+    finally:
+        await codex.stop()
+
+
+async def test_a_command_that_finished_as_it_was_stopped_keeps_its_success(tmp_path, monkeypatch):
+    """0.1.71 QA RC2-2: a command that ended by itself between Chief of Staff's look at what runs
+    and Codex ending it was said stopped. One that finished keeps its success."""
+    monkeypatch.setenv("FAKE_CODEX_CLEAN_DELAY", "2")
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        session, turn = await opened(codex, tmp_path)
+        await session.send("Leave the command `sleep 1` running. Then reply with just: up")
+        await until(lambda: "assistant.idle" in turn.kinds())
+        for _ in range(100):
+            if await listed_terminals(codex, session):
+                break
+            await asyncio.sleep(0.02)
+        assert await session.stop_background() == 1
+        await until(lambda: turn.data("system.notification"))
+        assert [d.kind.exit_code for d in turn.data("system.notification")] == [0]
+    finally:
+        await codex.stop()
+
+
+async def test_the_sweep_after_a_stop_never_ends_a_turn_that_starts_as_it_looks(codex, tmp_path):
+    """0.1.71 QA RC2-3: the sweep for commands a stopped turn was starting could end those of a
+    turn that started while it looked at what runs. It looks again just before it ends any."""
+    session, turn = await opened(codex, tmp_path)
+    await session.send("Leave the command `sleep 30` running. Then reply with just: up")
+    await until(lambda: "assistant.idle" in turn.kinds())
+    for _ in range(200):
+        if await listed_terminals(codex, session):
+            break
+        await asyncio.sleep(0.05)
+    backend = session.backend
+    asked = backend.request
+    cleaned = []
+
+    async def request(method, params):
+        if method == "thread/backgroundTerminals/clean":
+            cleaned.append(params)
+        answer = await asked(method, params)
+        if method == "thread/backgroundTerminals/list":
+            session.starting = True  # A turn starts as the sweep looks.
+        return answer
+
+    backend.request = request
+    session.stopped_at = time.monotonic()
+    try:
+        await session.sweep()
+    finally:
+        session.starting = False
+        del backend.request
+    assert cleaned == [], "nothing of the new turn's ended"
+    assert await listed_terminals(codex, session) == 1
+
+
 async def test_a_turn_codex_interrupted_by_itself_drops_what_waited(codex, tmp_path):
     session, turn = await opened(codex, tmp_path)
     await session.send("Wait 5 s. Then reply with just: first")

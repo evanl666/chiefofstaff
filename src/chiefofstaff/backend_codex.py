@@ -139,6 +139,8 @@ WATCH_SECONDS = 0.5
 # keeps it as a terminal of its thread, 0.167.2), and how often that is looked for meanwhile.
 LATE_TERMINALS = 3.0
 LATE_TERMINALS_EVERY = 0.2
+# The most pages of a thread's terminals read at once (thread/backgroundTerminals/list).
+TERMINAL_PAGES = 100
 # What Chief of Staff uses of Codex's app-server protocol: each request it sends with the fields
 # it may give, the requests of Codex it answers, the news it follows. A version's check finds
 # each in that version's own schema (`codex app-server generate-json-schema`, offline) before
@@ -184,7 +186,7 @@ CODEX_SENDS: dict[str, tuple[str, ...]] = {
     "thread/revert": ("threadId", "beforeTurnId"),
     "thread/archive": ("threadId",),
     "thread/unsubscribe": ("threadId",),
-    "thread/backgroundTerminals/list": ("threadId",),
+    "thread/backgroundTerminals/list": ("threadId", "cursor"),
     "thread/backgroundTerminals/clean": ("threadId",),
     "turn/start": ("threadId", "input", "clientUserMessageId", "model", "effort"),
     "turn/steer": ("threadId", "input", "clientUserMessageId", "expectedTurnId"),
@@ -2984,10 +2986,7 @@ class CodexSession:
         others = sorted({*self.left_running.values(), *self.child_threads} - {self.session_id})
         for thread in [self.session_id, *others]:
             try:
-                listed = await self.backend.request(
-                    "thread/backgroundTerminals/list", {"threadId": thread}
-                )
-                if found := listed.get("data"):
+                if found := await self.terminals(thread):
                     self.asked_to_stop(found)
                     await self.backend.request(
                         "thread/backgroundTerminals/clean", {"threadId": thread}
@@ -3024,15 +3023,34 @@ class CodexSession:
                 await asyncio.sleep(LATE_TERMINALS_EVERY)
                 if self.starting or len(self.turns) != turns:
                     return
-                thread = {"threadId": self.session_id}
-                listed = await self.backend.request("thread/backgroundTerminals/list", thread)
-                if found := listed.get("data"):
+                if found := await self.terminals(self.session_id):
+                    if self.starting or len(self.turns) != turns:
+                        return  # A turn started as it looked: what runs now is that turn's.
+                    # (Nothing awaited from that look to the clean's send: no turn starts
+                    # between, QA RC2-3 of 0.1.71.)
                     self.asked_to_stop(found)
-                    await self.backend.request("thread/backgroundTerminals/clean", thread)
+                    await self.backend.request(
+                        "thread/backgroundTerminals/clean", {"threadId": self.session_id}
+                    )
         except (CodexError, ConnectionError):
             return  # Its process ended (what it ran ended with it), or Codex cannot say.
         finally:
             self.sweeper = None
+
+    async def terminals(self, thread: str) -> list:
+        """The terminals Codex lists running for a thread, every page of them: clean ends them
+        all (QA RC2-1 of 0.1.71: those past the first page were ended as not stopped)."""
+        found: list = []
+        cursor = None
+        for _ in range(TERMINAL_PAGES):
+            listed = await self.backend.request(
+                "thread/backgroundTerminals/list",
+                {"threadId": thread, **({"cursor": cursor} if cursor else {})},
+            )
+            found += listed.get("data") or []
+            if not (cursor := listed.get("nextCursor")):
+                break
+        return found
 
     def asked_to_stop(self, terminals: list):
         """The terminals Codex listed for a thread, about to be ended (cleaned) by Chief of
@@ -3416,9 +3434,12 @@ class CodexSession:
                 narration = [SimpleNamespace()] if item.get("phase") == "commentary" else None
                 self.emit("assistant.message", content=text, tool_requests=narration, **parent)
             return
-        # One Chief of Staff stopped ends stopped, whatever exit code Codex gives it.
+        # One Chief of Staff stopped ends stopped, whatever exit code Codex gives it; but one
+        # that finished by itself as it was being stopped keeps its success (QA RC2-2 of 0.1.71).
         asked = item_id in self.stop_asked
         self.stop_asked.discard(item_id)
+        if asked and item.get("status") == "completed" and item.get("exitCode") == 0:
+            asked = False
         if item_id in self.left_running:
             # A command its turn left running ended: its receipt settles.
             del self.left_running[item_id]
@@ -3552,10 +3573,11 @@ class CodexSession:
         running = set()
         if commands and interrupted:
             with suppress(Exception):
-                answer = await self.backend.request(
-                    "thread/backgroundTerminals/list", {"threadId": thread}
-                )
-                running = {entry.get("itemId") for entry in answer.get("data") or []}
+                running = {
+                    entry.get("itemId")
+                    for entry in await self.terminals(thread)
+                    if isinstance(entry, dict)
+                }
         elif commands:
             running = {item.get("id") for item in commands}  # A finished turn waits for none.
         for item_id, item in mine.items():
