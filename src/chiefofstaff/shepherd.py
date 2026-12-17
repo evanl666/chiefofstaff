@@ -673,15 +673,15 @@ class Shepherd(Keeping, Steps):
         )
 
     def reviews_chosen(self, old: Any, new: Any):
-        """A change of the review list (its repositories, in any order), which PRs it reviews or
-        how their reviews are posted ends what was carried over from 0.1.74 (prwork.UNWATCHED):
-        the owner's choice applies as Settings shows it."""
+        """A change of the review list (its repositories, in any order) or of which PRs it
+        reviews ends what was carried over from 0.1.74 (prwork.UNWATCHED): the owner's choice
+        applies as Settings shows it. Not Confirm first or Automatic: how reviews are posted
+        says nothing of which start (so does Review requests there too: prwork.requests_too)."""
         from .models import repository_names
         from .prwork import UNWATCHED
 
         def choice(settings: Any) -> tuple:
-            repos = set(repository_names(settings.pr_review_repos))
-            return repos, settings.pr_review_scope, settings.pr_reviews
+            return set(repository_names(settings.pr_review_repos)), settings.pr_review_scope
 
         if choice(old) != choice(new) and self.store.get(UNWATCHED):
             self.store.delete(UNWATCHED)

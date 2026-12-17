@@ -692,3 +692,19 @@ async def test_the_carried_restriction_holds_until_the_list_itself_changes(tmp_p
     harness.store.save_settings(new)
     await runtime.settings_changed(old, new)
     assert bool(harness.store.get(prwork.UNWATCHED)) is kept, new.pr_review_repos
+
+
+@pytest.mark.parametrize(
+    ("change", "kept"),
+    [({"pr_reviews": "confirm"}, True), ({"pr_review_scope": "requested"}, False)],
+)
+async def test_the_carried_restriction_holds_through_a_change_of_mode(tmp_path, change, kept):
+    """RC2-1: Confirm first or Automatic changed ended what was carried over from 0.1.74, and the
+    note never said so. Now only Review requests there too, a repository added or removed, or a
+    change of which PRs it reviews ends it."""
+    harness, runtime = await upgraded(tmp_path, pr_review_repos=[REPO], pr_reviews="automatic")
+    old = harness.store.settings()
+    new = Settings.model_validate({**old.model_dump(), **change})
+    harness.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+    assert bool(harness.store.get(prwork.UNWATCHED)) is kept, change
