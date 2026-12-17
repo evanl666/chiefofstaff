@@ -22,12 +22,16 @@ import jsonschema
 # Off the protocol on purpose: a test's request Codex never answers, and a request of the fake's
 # Chief of Staff does not know (it must answer it with an error, not hang).
 OFF_PROTOCOL = {"test/hang", "item/somethingNew"}
+# Requests older Codex versions still run send, which the tested one no longer has: the fake asks
+# them as those do, and Chief of Staff still answers them (0.167.2 asked the time of its client,
+# an external clock; 0.173.0 does not).
+OLDER_ONLY = {"currentTime/read"}
 
 # The Codex on this computer, found before any test puts a fake one first on PATH.
 CODEX = shutil.which("codex")
 # The trimmed schemas kept here, for the Codex version tested.
 VENDORED = Path(__file__).parent / "codex_protocol"
-VERSION = "0.167.2"
+VERSION = "0.173.0"
 # News Codex sends that Chief of Staff reads nothing of (the fake sends it too, as Codex does).
 UNREAD_NEWS = (
     "thread/started",
@@ -151,7 +155,7 @@ class Protocol:
                 found += self.check(side, method, known, message)
             else:
                 method = asked.get((process, other, message.get("id")))
-                if method is None or "error" in message:
+                if method is None or "error" in message or method in OLDER_ONLY:
                     continue
                 known = self.server_requests if side == "client" else self.requests
                 params = known.get(method, (None, None))[1]
@@ -164,7 +168,7 @@ class Protocol:
         return found
 
     def check(self, side: str, method: str, known: dict, message: dict) -> list[str]:
-        if method in OFF_PROTOCOL:
+        if method in OFF_PROTOCOL or (side == "codex" and method in OLDER_ONLY):
             return []
         if method not in known:
             return [f"{side}: {method} is not in Codex's protocol"]

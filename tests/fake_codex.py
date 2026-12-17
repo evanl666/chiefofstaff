@@ -1,5 +1,6 @@
-"""A stand-in for `codex app-server` (0.167.2's protocol, the part Chief of Staff uses), for tests:
-JSON-RPC over stdio, with a tiny scripted model that understands the prompts the tests send.
+"""A stand-in for `codex app-server` (as 0.167.2 behaves, the part Chief of Staff uses; each message
+is checked against 0.173.0's protocol, tests/codex_schema.py), for tests: JSON-RPC over stdio,
+with a tiny scripted model that understands the prompts the tests send.
 
 Run as `fake_codex.py app-server [-c key=value]...`. Its threads are kept in FAKE_CODEX_HOME
 (threads.json), so a new process resumes them. FAKE_CODEX_* variables shape it: VERSION,
