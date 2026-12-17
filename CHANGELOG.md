@@ -16,6 +16,10 @@
   browser's storage full to the brim, a message refused on its way stayed in the tab that sent
   it, *Not sent* with *Put back*, after you deleted it in another tab, until that tab reloaded.
   It now goes from every tab at once.
+- **Usage names everyone who spent on no task.** Under *No task*, past the first three, *and N
+  more* named only ten of the rest when you hovered or focused it, and none of them opened:
+  from the thirteenth on, you couldn't see who they were. A click or a key on *and N more* now
+  shows each of them in its own line, with what it spent, each opening its chat.
 
 ## 0.1.75 (2026-12-16)
 

@@ -2319,7 +2319,8 @@ any date range, Copilot's credits and premium requests, a line with each other a
 (*up to* its most where it gave a range, and for how many workers it isn't known), and *Most
 used*: the ten tasks that used the most credits (a row opens its worker) and what no task used.
 Under *No task*, a line for each who used it, with its credits, the most first (from 0.05
-credits; past four, the first three and *and N more*): each worker that used it between tasks
+credits; past four, the first three and *and N more*, which a click or Enter opens into a line
+each): each worker that used it between tasks
 (in its chat after a task reported, say) by its name, then the Router, Slack, the Watchdog and
 the helpers (*Watch for you*, *Learn how you work*…). A click on a line, or Enter, opens its
 chat: a worker's, a closed one's too, as a task's row opens it; the Router's is Home; Slack's,

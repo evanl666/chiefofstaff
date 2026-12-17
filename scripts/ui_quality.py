@@ -1361,6 +1361,50 @@ async def usage_views(runtime, browser, quality: Quality):
         await context.close()
 
 
+async def usage_untasked_all_views(runtime, browser, quality: Quality):
+    """QA's HC5-I1 (0.1.76): who spent between tasks, every one of them, "and 17 more" shown
+    line by line; 390 and 1280 px, light and dark (browser-shots/usage/)."""
+    from ui_edges import UNTASKED_MANY_DAY, untasked_many_seeded
+
+    folder = SHOTS / "usage"
+    folder.mkdir(exist_ok=True)
+    made = untasked_many_seeded(runtime)
+    try:
+        for scheme in ("light", "dark"):
+            context = await browser.new_context(
+                viewport={"width": 1280, "height": 900}, color_scheme=scheme, bypass_csp=True
+            )
+            page = await context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error: errors.append(str(error)))  # noqa: B023
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await page.locator("#usage-button").click()
+            dialog = page.locator("#usage-dialog")
+            await dialog.get_by_role("button", name="Custom…").click()
+            await dialog.locator('input[name="from"]').fill(UNTASKED_MANY_DAY)
+            await dialog.locator('input[name="to"]').fill(UNTASKED_MANY_DAY)
+            await dialog.locator('input[name="to"]').blur()
+            parts = dialog.locator("#usage-tables tr.part")
+            await expect(parts.last).to_contain_text("and 17 more")
+            await parts.last.locator("button").click()
+            await expect(parts).to_have_count(20)
+            for width in (1280, 390):
+                await page.set_viewport_size({"width": width, "height": 900})
+                await page.mouse.move(1, 1)
+                await page.wait_for_timeout(150)
+                await dialog.screenshot(path=folder / f"quality-untasked-all-{width}-{scheme}.png")
+                await quality.check(page, f"usage untasked all {width} {scheme}", "#usage-dialog")
+            await quality.contrast(page, f"usage untasked all {scheme}", "#usage-dialog")
+            quality.failures += [f"page error {scheme}: {error}" for error in errors]
+            await context.close()
+    finally:
+        store = runtime.store
+        marks = ",".join("?" * len(made))
+        store.execute(f"DELETE FROM usage WHERE session_id IN ({marks})", made)  # noqa: S608
+        store.execute(f"DELETE FROM sessions WHERE id IN ({marks})", made)  # noqa: S608
+        runtime.bus.publish("state")
+
+
 async def signed_out(route):
     codex = {
         "name": "codex", "label": "Codex", "enabled": False, "model": "", "effort": "",
@@ -2872,6 +2916,9 @@ async def main():
                 await self_handle_views(runtime, browser, quality)
             elif only == "worker-map":
                 await worker_map_views(runtime, browser, quality)
+            elif only == "usage":
+                await usage_views(runtime, browser, quality)
+                await usage_untasked_all_views(runtime, browser, quality)
             elif only == "paused":
                 await paused_views(runtime, browser, quality)
             elif only == "first-run":
@@ -2898,7 +2945,10 @@ async def main():
                 await teams_views(runtime, browser, quality)
                 log("what workers told each other, folded on Home; Teams lite (teams/)")
                 await usage_views(runtime, browser, quality)
-                log("Usage: as Copilot counts it, by task, a worker's tasks (usage/)")
+                await usage_untasked_all_views(runtime, browser, quality)
+                log(
+                    "Usage: as Copilot counts it, by task, a worker's tasks, who spent on none (usage/)"
+                )
                 await worker_map_views(runtime, browser, quality)
                 log("who a worker works with, in its chat (worker-relations/)")
                 await needs_dots_views(runtime, browser, quality)
@@ -2924,6 +2974,7 @@ async def main():
                 "watches",
                 "paused",
                 "first-run",
+                "usage",
             }:
                 await shepherd_views(runtime, browser, quality)
             if not only:

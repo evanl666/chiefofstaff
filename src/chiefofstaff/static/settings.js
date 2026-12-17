@@ -477,20 +477,32 @@ function untaskedParts(untasked) {
 // Under No task, a line each for the first few; more than PARTS_SHOWN, the rest in one line,
 // who they are on hover and on focus.
 const PARTS_SHOWN = 4;
+const partLine = (part) =>
+  part.opens ? openRow(part.name, part.tip, part.opens, credits(part.credits), "part") : el("tr", { class: "part" }, el("td", { text: part.name }), el("td", { class: "num", text: credits(part.credits) }));
 function untaskedLines(untasked) {
   const parts = untaskedParts(untasked);
   const shown = parts.length > PARTS_SHOWN ? parts.slice(0, PARTS_SHOWN - 1) : parts;
-  const lines = shown.map((part) =>
-    part.opens ? openRow(part.name, part.tip, part.opens, credits(part.credits), "part") : el("tr", { class: "part" }, el("td", { text: part.name }), el("td", { class: "num", text: credits(part.credits) })),
-  );
+  const lines = shown.map(partLine);
   const rest = parts.slice(shown.length);
-  if (rest.length) {
-    const listed = rest.slice(0, 10).map((part) => `${part.name}: ${credits(part.credits)}`);
-    const who = [...listed, rest.length > listed.length ? `and ${rest.length - listed.length} more` : ""].filter(Boolean).join("\n");
-    const sum = rest.reduce((all, part) => all + part.credits, 0);
-    lines.push(el("tr", { class: "part" }, el("td", {}, el("span", { tabindex: "0", text: `and ${rest.length} more`, "data-tip": who })), el("td", { class: "num", text: credits(sum) })));
-  }
+  if (rest.length) lines.push(moreParts(rest));
   return lines;
+}
+// The rest's line: a click on it or a key shows each of them in its place, a line of its own,
+// the keyboard's focus on the first that opens (QA's HC5-I1: it named ten of them on hover and
+// on focus, and none could be opened: from the thirteenth on, not even named).
+function moreParts(rest) {
+  const listed = rest.slice(0, 10).map((part) => `${part.name}: ${credits(part.credits)}`);
+  const who = [...listed, rest.length > listed.length ? `and ${rest.length - listed.length} more` : ""].filter(Boolean).join("\n");
+  const sum = rest.reduce((all, part) => all + part.credits, 0);
+  const show = () => {
+    const lines = rest.map(partLine);
+    const before = row.previousElementSibling;
+    row.replaceWith(...lines);
+    (lines.find((line) => line.querySelector("button")) || before)?.querySelector("button")?.focus();
+  };
+  const button = el("button", { type: "button", tabindex: "0", text: `and ${rest.length} more`, "data-tip": who, "aria-expanded": "false", "aria-description": who });
+  const row = el("tr", { class: "link part", "data-tip": who, onclick: show }, el("td", { class: "opens" }, button), el("td", { class: "num", text: credits(sum) }));
+  return row;
 }
 // Most used: the ten tasks that used the most credits in the range, a row opening its worker;
 // last, what no task used, from 0.05 credits, and under it who used it.

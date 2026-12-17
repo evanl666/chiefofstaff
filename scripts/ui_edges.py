@@ -6889,7 +6889,7 @@ async def main():
                           round_usage_custom_no_dates, round_usage_prs_today,
                           round_usage_amounts_one_line,
                           round_usage_calendar_days, round_credit_help_focus,
-                          round_usage_untasked_workers,
+                          round_usage_untasked_workers, round_usage_untasked_all,
                           round_long_messages, round_long_shapes,
                           round_needs_double_click, round_needs_new_card_under_pointer,
                           round_needs_hold_off_busy_page,
@@ -10340,6 +10340,115 @@ async def round_usage_untasked_workers(runtime, browser, failures: list[str]):
     finally:
         untasked_gone(runtime, made)
     log("usage: No task names each worker between tasks with its credits; a click opens it")
+
+
+# QA's HC5-I1, on a past day of its own: twenty spenders between tasks, the second deleted.
+UNTASKED_MANY_DAY = "2025-02-13"
+UNTASKED_MANY = [f"Spender {n:02d} rolls out the billing exports" for n in range(1, 21)]
+
+
+def untasked_many_seeded(runtime) -> list[str]:
+    """Twenty workers that spent between tasks, 30.0 credits down to 11.0, the second one's
+    session deleted since (no name, nothing to open) and the last one closed. Their ids."""
+    store = runtime.store
+    at = local_noon(UNTASKED_MANY_DAY)
+    made = []
+    for index, title in enumerate(UNTASKED_MANY):
+        session = f"untk-many-{index:02d}"
+        if index != 1:
+            store.create_session(session, "worker", title, "idle", cwd="/tmp")
+        store.record_usage(session, "worker", "smart-model", 30.0 - index, 1.0, 1000, 10, at=at)
+        made.append(session)
+    store.execute("UPDATE sessions SET closed_at=? WHERE id=?", (now(), made[-1]))
+    runtime.bus.publish("state")
+    return made
+
+
+async def round_usage_untasked_all(runtime, browser, failures: list[str]):
+    """QA's HC5-I1 (0.1.73): under No task, past four who spent, three and "and N more", which
+    named ten of the rest on hover and on focus ("and 7 more" after them): from the thirteenth
+    on, a worker could be neither named nor opened from Usage. "and N more" shows each of them
+    now, by a click, a tap or a key, in a line of its own in its place, the most first, each
+    opening its chat as the first three do (a deleted one named so, not a link); by key, the
+    focus goes to the first of them. 1280 and 390 px (browser-shots/usage-untasked/)."""
+    shots = SHOTS / "usage-untasked"
+    shots.mkdir(parents=True, exist_ok=True)
+    made = untasked_many_seeded(runtime)
+    names = [UNTASKED_MANY[0], "A deleted worker", *UNTASKED_MANY[2:]]
+    amounts = [f"{30.0 - index:.1f} credits" for index in range(20)]
+
+    async def opened(page, width: int):
+        dialog = await usage_opened(page, width)
+        await dialog.get_by_role("button", name="Custom…").click()
+        await dialog.locator('input[name="from"]').fill(UNTASKED_MANY_DAY)
+        await dialog.locator('input[name="to"]').fill(UNTASKED_MANY_DAY)
+        await dialog.locator('input[name="to"]').blur()
+        tables = dialog.locator("#usage-tables")
+        await expect(tables.locator("tr.untasked td")).to_have_text(["No task", "410.0 credits"])
+        return dialog, tables.locator("tr.part")
+
+    try:
+        seen, want = {}, {}
+        for width in (1280, 390):
+            context = await browser.new_context(viewport={"width": width, "height": 900})
+            page = await context.new_page()
+            errors: list[str] = []
+            page.on("pageerror", lambda error, errors=errors: errors.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            await expect(page.locator("#application")).to_be_visible()
+            dialog, parts = await opened(page, width)
+            seen[f"{width}: first"] = await parts.locator("td:first-child").all_text_contents()
+            want[f"{width}: first"] = [*names[:3], "and 17 more"]
+            more = parts.last.locator("[tabindex]")
+            said = await tip_said(page, more, by_key=True)
+            rest = [f"{name}: {amount}" for name, amount in zip(names, amounts, strict=True)]
+            seen[f"{width}: who, on focus"] = said
+            want[f"{width}: who, on focus"] = "\n".join([*rest[3:13], "and 7 more"])
+            if width == 1280:
+                await page.keyboard.press("Enter")  # By key: the focus on the first shown.
+            else:
+                await more.click()
+            await expect(parts).to_have_count(20)
+            seen[f"{width}: all"] = await parts.locator("td:first-child").all_text_contents()
+            want[f"{width}: all"] = names
+            seen[f"{width}: amounts"] = await parts.locator("td.num").all_text_contents()
+            want[f"{width}: amounts"] = amounts
+            seen[f"{width}: links"] = await parts.locator("button").all_text_contents()
+            want[f"{width}: links"] = [names[0], *names[2:]]
+            if width == 1280:
+                seen["focused"] = await page.evaluate("() => document.activeElement?.textContent")
+                want["focused"] = names[3]
+            found = await dialog.evaluate(OVERFLOWS)
+            assert not found, (width, found)
+            await page.mouse.move(1, 1)
+            await quiet_for(page, 300)
+            await dialog.screenshot(path=shots / f"all-{width}-light.png")
+            # The last of them (the twentieth, closed): its chat opens, by key at 1280.
+            last = parts.nth(19).locator("button")
+            if width == 1280:
+                for _ in range(16):
+                    await page.keyboard.press("Tab")
+                seen["tabbed to"] = await page.evaluate("() => document.activeElement?.textContent")
+                want["tabbed to"] = names[19]
+                await page.keyboard.press("Enter")
+            else:
+                await last.click()
+            await expect(dialog).to_be_hidden()
+            title = page.locator("#session-title")
+            with contextlib.suppress(AssertionError):
+                await expect(title).to_have_text(names[19])  # (Its chat opening.)
+            seen[f"{width}: opened"] = await title.text_content()
+            want[f"{width}: opened"] = names[19]
+            assert not errors, errors
+            await context.close()
+        assert seen == want, unlike(seen, want)
+    finally:
+        store = runtime.store
+        marks = ",".join("?" * len(made))
+        store.execute(f"DELETE FROM usage WHERE session_id IN ({marks})", made)  # noqa: S608
+        store.execute(f"DELETE FROM sessions WHERE id IN ({marks})", made)  # noqa: S608
+        runtime.bus.publish("state")
+    log("usage: past thirteen who spent between tasks, and N more shows each, each one opening")
 
 
 async def round_qa8_report(runtime, browser, failures: list[str]):
