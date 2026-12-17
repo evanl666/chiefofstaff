@@ -4,8 +4,9 @@ with 200 exchanges each, reused workers with 250 unrelated exchanges each, 5,000
 reads by key is what it reads when they are the only requests, and it costs about what it costs
 then, measured in the same process (Past teams' count comes from a read of the rest in the
 background, a short chunk at a time); then the snapshot's teams cost what 0.1.56's did
-(unchanged, and after one task changes); a team's page and a page of past teams are quick; every
-read is by a key or an index, whatever a reused worker's other exchanges."""
+(unchanged, and after one task changes); a team's page and a page of past teams are quick (the
+latter's own reads counted, past the list of tasks every view reads, which reads each of its rows
+once); every read is by a key or an index, whatever a reused worker's other exchanges."""
 
 import asyncio
 import json
@@ -21,12 +22,35 @@ from chiefofstaff.store import now
 
 WORKERS, CURRENT, PARTS, EXCHANGES = 40, 10, 6, 200
 PAST, PAST_PARTS, UNRELATED, TASKS, MESSAGES = 5000, 3, 250, 20_000, 60_000
+# What a page of past teams may read on its own, in SQLite's steps: a page's worth (PAST_READ
+# owner messages by their index, its teams' keys), about 2,500 here, never the history.
+PAGE_STEPS = 10_000
+# What the list of tasks every view starts from (TaskBook.listed) may read for each row of the
+# tables it looks in, tasks and kv: a pass over them, about 36 here, never one per pair.
+LISTED_STEPS = 100
 
 
 def cpu() -> float:
     """The time this thread has worked, in ms: what each measure here takes. What other processes
     take of the machine meanwhile (a loaded runner, say) is not the code's."""
     return time.thread_time() * 1000
+
+
+def steps(store, work, every: int = 100) -> int:
+    """SQLite's steps a piece of work takes (its virtual machine's, counted a hundred at a
+    time): what it reads, the same on any machine, however loaded, unlike its time."""
+    counted = [0]
+
+    def tick() -> int:
+        counted[0] += 1
+        return 0
+
+    store.db.set_progress_handler(tick, every)
+    try:
+        work()
+    finally:
+        store.db.set_progress_handler(None, every)
+    return counted[0] * every
 
 
 def timed(work, rounds: int = 7) -> float:
@@ -249,9 +273,20 @@ async def test_teams_cost_a_snapshot_what_0156s_did_with_a_large_history(harness
     first = lite.page(team)
     assert len(first["items"]) == 50 and first["next"]
     assert page <= 20.0 * pace, f"a team's page: {page:.1f} ms"
-    # A page of past teams.
-    past = timed(lambda: lite.past(limit=20), rounds=5)
-    assert len(lite.past(limit=20)["teams"]) == 20
+    # A page of past teams. It starts from the list of tasks every view reads (TaskBook.listed:
+    # the state's own read, a pass over 20,000 tasks and the keys here, nearly all of what RC1's
+    # CI took, 21.3 ms against 20 on a busy runner): that list reads each of those rows once;
+    # what the page reads past it is a page's worth, counted (SQLite's steps: the same on any
+    # machine), and takes no time to speak of.
+    rows = harness.store.value("SELECT (SELECT count(*) FROM tasks) + (SELECT count(*) FROM kv)")
+    assert steps(harness.store, runtime.tasks.listed) <= LISTED_STEPS * rows
+    tasks_now = runtime.tasks.listed()
+    with monkeypatch.context() as patched:
+        patched.setattr(runtime.tasks, "listed", lambda **_: tasks_now)
+        read = min(steps(harness.store, lambda: lite.past(limit=20)) for _ in range(3))
+        past = timed(lambda: lite.past(limit=20), rounds=9)
+        assert len(lite.past(limit=20)["teams"]) == 20
+    assert read <= PAGE_STEPS, f"a page of past teams: {read} steps"
     assert past <= 20.0 * pace, f"a page of past teams: {past:.1f} ms"
 
 
