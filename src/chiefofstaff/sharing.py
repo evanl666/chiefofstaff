@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import heapq
 import json
 import os
 import re
@@ -671,9 +672,17 @@ RULES: tuple[tuple[str, re.Pattern | FromItsRun], ...] = (
     ),
     (
         "a signed link",
-        re.compile(
-            rf"(?i)\bhttps?://{URL_TAIL}[?&](?:X-Amz-Signature|sig|signature|token|access_token"
-            rf"|code)={URL_TAIL}"
+        # Read from where a link may first start in each run of what a link holds: a later
+        # start in the run reads the same rest of it, so it matches only when the first does,
+        # to the same end (the run's). From each link in a run of them with no spaces, the rule
+        # read the rest of the run again (0.1.72 RC5 QA, R5-1: 40,000 characters, 0.9 s).
+        FromItsRun(
+            re.compile(
+                rf"(?i)\bhttps?://{URL_TAIL}[?&](?:X-Amz-Signature|sig|signature|token"
+                rf"|access_token|code)={URL_TAIL}"
+            ),
+            r"[^\s<>()\[\]{}\"'`]+",
+            r"\bhttps?://",
         ),
     ),
     ("a Slack link", re.compile(rf"\bhttps://[\w-]+\.slack\.com/{URL_TAIL}")),
@@ -712,20 +721,31 @@ ENVIRONMENT = "a value from your environment"
 
 def hits_in(text: str, environment: Sequence[str] = ()) -> list[dict]:
     """What looks private in a text: {label, start, end, value}, in order; overlaps go to the
-    first rule (the more specific)."""
+    first rule (the more specific). Each rule's hits come in order, and those taken are kept in
+    order, apart: a hit is held against the first taken that ends after it starts, found by one
+    pass for each rule (against each taken before it, a result of many small ones, 4,300
+    addresses, took 0.23 s; 0.1.72 RC5 QA, R5-1)."""
     rules = list(RULES)
     if environment:
         values = sorted({value for value in environment if value}, key=len, reverse=True)
         rules.insert(0, (ENVIRONMENT, re.compile("|".join(map(re.escape, values)))))
     taken: list[dict] = []
     for label, pattern in rules:
-        for found in pattern.finditer(text):
-            start = found.start()
-            end = start + len(found[0].rstrip(".,;:!?"))
-            if end <= start or any(start < hit["end"] and end > hit["start"] for hit in taken):
+        found: list[dict] = []
+        at = 0  # The first taken that ends after this rule's last hit starts.
+        for match in pattern.finditer(text):
+            start = match.start()
+            end = start + len(match[0].rstrip(".,;:!?"))
+            if end <= start:
                 continue
-            taken.append({"label": label, "start": start, "end": end, "value": text[start:end]})
-    return sorted(taken, key=lambda hit: hit["start"])
+            while at < len(taken) and taken[at]["end"] <= start:
+                at += 1
+            if at < len(taken) and taken[at]["start"] < end:
+                continue
+            found.append({"label": label, "start": start, "end": end, "value": text[start:end]})
+        if found:
+            taken = list(heapq.merge(taken, found, key=lambda hit: hit["start"]))
+    return taken
 
 
 def scan(card: dict, environment: Sequence[str] = ()) -> list[dict]:

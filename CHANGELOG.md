@@ -24,6 +24,10 @@
   result read in its box on a card lost the keyboard's focus each time the card was drawn again
   (its worker's next step, say), and Tab started over from the top of the page. It keeps it now,
   and Tab goes on to the next link.
+- **Share… reads a long report of links or addresses at once.** Its check for what looks private
+  read a run of links with no spaces between them again from each link, and held each value it
+  found against every one found before it: a result of 30,000 characters took up to half a second
+  to preview. Each is read once now, with the same values found.
 
 ## 0.1.75 (2026-12-16)
 

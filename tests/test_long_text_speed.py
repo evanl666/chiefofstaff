@@ -224,6 +224,12 @@ SHAPES = {
     "end marks, then a word": lambda n: repeated(". ! ~ \u2026 \u3002 \uff01 \uff5e ", n - 1) + "x",
     "open brackets": lambda n: "(" * n,
     "open square brackets": lambda n: "[" * n,
+    # A share's scan of a result (0.1.72 RC5 QA, R5-1): links with no space between them, read
+    # again from each by "a signed link" (a run of 40,000 characters: 0.9 s), and a result of
+    # many small private values, each looked up against each taken before it (10 s at 200,000).
+    "links without spaces": lambda n: repeated("https://", n),
+    "PRs after marks": lambda n: repeated("!!!!!!!!!!https://github.com/acme/app/pull/1", n),
+    "email addresses": lambda n: repeated("a@b.co ", n),
 }
 # A link, then a long run of what its end drops (threads.links, the page's trimUrl): each mark,
 # each entity (RC2 QA, R2-1).
@@ -325,7 +331,8 @@ KNOWN = [
     "random: in place, one clause", "open labelled mentions", "Slack's attribution, open labels",
     "a reactions line of one word", "a reactions line of marks",
     "a Slack block's line, again and again", "spaces, then a word", "blank lines, then a word",
-    "tabs", "a.a.a.", "end marks, then a word",
+    "tabs", "a.a.a.", "end marks, then a word", "links without spaces", "PRs after marks",
+    "email addresses",
 ]  # fmt: skip
 QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
 QUICK_LIVES = [
