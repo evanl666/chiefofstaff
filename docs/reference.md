@@ -2639,6 +2639,10 @@ adds them on a day with some.
   signed in with (a Claude plan, an API key, Amazon Bedrock, Google Cloud, Foundry or a gateway),
   and count against your plan's limits under Anthropic's terms.
 
+Each day, Chief of Staff's own CI runs each agent's oldest supported version, the newest it was
+tested with and the latest published (Copilot's fallback runtime too), on Linux, the latest on
+macOS too (`.github/workflows/compat.yml`, its versions from `scripts/compat_matrix.py`).
+
 ### What differs from a Copilot worker
 
 - **Spend limit:** a worker with one stops once it has spent it, possibly past it by the model call
