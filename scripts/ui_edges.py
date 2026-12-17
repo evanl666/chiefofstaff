@@ -28513,10 +28513,27 @@ FOLD_ROUNDS = (
 # scrolled back up to it). Each round fails on 1fad3571 (fail-first, UI_EDGES_KEEP_GOING=1).
 
 # Where a text read in its box is: its top on the screen, how far down it is read.
-READ_AT = """(node) => ({
+READ_AT = """(node) => node.isConnected && node.getClientRects().length ? ({
     top: Math.round(node.getBoundingClientRect().top),
     read: Math.round(node.scrollTop),
-})"""
+}) : null"""
+
+
+async def read_place(locator, seconds: float = 5.0) -> dict:
+    """Where a box is read (READ_AT: its top on the screen, how far into it is read) once the
+    page has settled: read again while it isn't laid out (drawn anew on a busy machine, a moment
+    unlaid: top and read 0) and until it reads the same twice, 100 ms apart, as a fixed wait
+    can't promise; its last read past `seconds`."""
+    deadline = time.monotonic() + seconds
+    last = None
+    while True:
+        now = await locator.evaluate(READ_AT)
+        if now is not None and now == last:
+            return now
+        if time.monotonic() >= deadline:
+            return now or last or {"top": 0, "read": 0}
+        last = now
+        await asyncio.sleep(0.1)
 
 
 def to_a_pixel(seen: dict, want: dict) -> dict:
@@ -28570,7 +28587,7 @@ async def round_reading_stays_in_place(runtime, browser, failures: list[str]):
     box = await box_of(body)
     await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 80)
     await page.wait_for_timeout(200)
-    start = await body.evaluate(READ_AT)
+    start = await read_place(body)
     # Its worker at work, between tasks (a row of its own under Running); the other worker's
     # task under Running, or its question under Needs you.
     following = page.locator(f'#tasks-running > .items > [data-key="followup:{worker}"]')
@@ -28582,7 +28599,7 @@ async def round_reading_stays_in_place(runtime, browser, failures: list[str]):
     runtime.update_session(worker, status="working", activity="Reading the review on town#22")
     await expect(following).to_have_count(1)
     await page.wait_for_timeout(300)
-    seen["its worker at work"] = await body.evaluate(READ_AT)
+    seen["its worker at work"] = await read_place(body)
     await call_tool(runtime, "report", asker, status="question", why="Two ways to go",
                     summary="Which store first: Taiwan or the UK?",
                     options=["Taiwan", "UK"])  # fmt: skip
@@ -28590,21 +28607,21 @@ async def round_reading_stays_in_place(runtime, browser, failures: list[str]):
     await expect(question).to_have_count(1)
     await expect(at_work).to_have_count(0)
     await page.wait_for_timeout(300)
-    seen["a question: its row gone, a card"] = await body.evaluate(READ_AT)
+    seen["a question: its row gone, a card"] = await read_place(body)
     await runtime.task_actions.follow_up(asked, "Taiwan first")
     runtime.update_session(asker, status="working", activity="Searching the store in Taiwan")
     await settle(runtime)
     await expect(question).to_have_count(0)
     await expect(at_work).to_have_count(1)
     await page.wait_for_timeout(300)
-    seen["answered: the card gone, its row back"] = await body.evaluate(READ_AT)
+    seen["answered: the card gone, its row back"] = await read_place(body)
     await page.clock.run_for(61000)
     await page.wait_for_timeout(300)
-    seen["a minute on"] = await body.evaluate(READ_AT)
+    seen["a minute on"] = await read_place(body)
     runtime.update_session(worker, status="idle", activity="")
     await expect(following).to_have_count(0)
     await page.wait_for_timeout(300)
-    seen["its worker's turn over"] = await body.evaluate(READ_AT)
+    seen["its worker's turn over"] = await read_place(body)
     want = {name: {"top": start["top"], "read": 600} for name in seen}
     seen = to_a_pixel(seen, want)
     assert seen == want, unlike(seen, want)
@@ -28676,7 +28693,7 @@ async def round_reading_kept_as_parts_change(runtime, browser, failures: list[st
         box = await box_of(text)
         await page.mouse.move(box["x"] + box["width"] / 2, box["y"] + min(80, box["height"] / 2))
         await page.wait_for_timeout(200)
-        return await text.evaluate(READ_AT)
+        return await read_place(text)
 
     async def came(what: str, count: int):
         runtime.publish_state()
@@ -28687,20 +28704,20 @@ async def round_reading_kept_as_parts_change(runtime, browser, failures: list[st
     want["Prepared for you comes"] = await reading(body, 600)
     prepared["rows"], prepared["all"] = [found], [found]
     await came("#prepared", 1)
-    seen["Prepared for you comes"] = await body.evaluate(READ_AT)
+    seen["Prepared for you comes"] = await read_place(body)
     want["Prepared for you goes"] = await reading(body, 600)
     prepared["rows"], prepared["all"] = [], []
     await came("#prepared", 0)
-    seen["Prepared for you goes"] = await body.evaluate(READ_AT)
+    seen["Prepared for you goes"] = await read_place(body)
     want["Teams comes"] = await reading(body, 600)
     for key in hidden:
         extra.pop(key)
     await came("#tasks-teams", 1)
-    seen["Teams comes"] = await body.evaluate(READ_AT)
+    seen["Teams comes"] = await read_place(body)
     want["Teams goes"] = await reading(body, 600)
     extra.update(hidden)
     await came("#tasks-teams", 0)
-    seen["Teams goes"] = await body.evaluate(READ_AT)
+    seen["Teams goes"] = await read_place(body)
     # The running task's latest update, read on its row; its worker's turn ends.
     row = page.locator(f'#tasks-running .card.task[data-task="{running}"]')
     await unfold(row)
@@ -28710,7 +28727,7 @@ async def round_reading_kept_as_parts_change(runtime, browser, failures: list[st
     moved = page.locator(f'#tasks-monitoring .card.task[data-task="{running}"]')
     await expect(moved).to_be_visible()
     await page.wait_for_timeout(300)
-    seen["its row gone to Monitoring"] = await line.evaluate(READ_AT)
+    seen["its row gone to Monitoring"] = await read_place(line)
     seen = to_a_pixel(seen, want)
     assert seen == want, unlike(seen, want)
     assert not errors, errors
