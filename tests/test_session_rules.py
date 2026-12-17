@@ -25,6 +25,8 @@ from test_roles import PASSED, saved, until
 
 from chiefofstaff import backend_claude
 from chiefofstaff import runtime as runtime_module
+from chiefofstaff.models import Settings
+from chiefofstaff.roles import SLACK
 
 pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="Other agents need macOS/Linux")
 
@@ -301,6 +303,132 @@ async def test_a_claude_session_summed_up_is_given_its_updated_rules_again(
         assert noted(mine) == [False, True, True, False], "again once, after the summary"
     finally:
         await runtime.stop()
+
+
+async def test_rules_whose_turn_a_restart_cut_short_unread_are_given_again(
+    tmp_path, claude_log, monkeypatch
+):
+    """0.1.76: the turn its rules came with, cut short by a restart before Claude took it (it
+    waits a little at its gate), is given again after the restart, as its messages are: the
+    rules with it."""
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    await saved(runtime, {"claude": {"enabled": True}, "roles": {"router": "claude"}})
+    router = harness.router_id
+    await runtime.owner_send(router, "Reply with just: first")
+    await until(lambda: ("assistant", "first") in harness.kinds(router), 30)
+    await until(lambda: harness.store.session(router)["status"] == "idle", 30)
+    await runtime.stop()
+    upgraded(monkeypatch, "router")
+    monkeypatch.setenv("FAKE_CLAUDE_GATE_DELAY", "3")  # Each prompt waits at the gate.
+    again = await restarted(harness)
+    await again.runtime.owner_send(router, "Reply with just: second")
+    await until(lambda: any("Reply with just: second" in p for p in claude_log.prompts()), 30)
+    await again.runtime.stop()  # Before Claude took it.
+    monkeypatch.delenv("FAKE_CLAUDE_GATE_DELAY")
+    third = await restarted(again)
+    try:
+        await until(lambda: ("assistant", "second") in third.kinds(router), 30)
+        given = [p for p in claude_log.prompts() if "Reply with just: second" in p]
+        assert len(given) == 2, "given again once, after the restart"
+        assert noted(given) == [True, True], "its rules with it, as it never had them"
+        assert NEW_RULE in given[-1]
+        await third.runtime.owner_send(router, "Reply with just: third")
+        await until(lambda: ("assistant", "third") in third.kinds(router), 30)
+        (later,) = [p for p in claude_log.prompts() if "Reply with just: third" in p]
+        assert UPDATED not in later, "once it had them"
+    finally:
+        await third.runtime.stop()
+
+
+async def test_a_settings_change_to_the_routers_rules_reaches_it_on_codex_with_its_next_turn(
+    tmp_path, codex_log
+):
+    """A Settings change that alters the Router's rules (Send to Chief of Staff, here) lets its
+    session go at rest (Runtime.refresh); on Copilot its resume gives the new system message
+    (test_send: the Router takes its new prompt from its next turn), on Codex its next turn."""
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"codex": {"enabled": True}, "roles": {"router": "codex"}})
+        router = harness.router_id
+        await runtime.owner_send(router, "Reply with just: first")
+        await until(lambda: ("assistant", "first") in harness.kinds(router), 30)
+        await until(lambda: harness.store.session(router)["status"] == "idle", 30)
+        thread = runtime.copilot_id(router)
+        off = harness.store.settings()
+        on = off.model_copy(update={"send_to_chief": True})
+        harness.store.save_settings(on)
+        await runtime.settings_changed(off, on)
+        await runtime.owner_send(router, "Reply with just: second")
+        await until(lambda: ("assistant", "second") in harness.kinds(router), 30)
+        turns = started_with(codex_log, thread)
+        assert noted(turns) == [False, True]
+        assert 'from="capture" type="delegated"' in turns[-1], "the rule it was given now"
+    finally:
+        await runtime.stop()
+
+
+# The Watchdog and the Slack session, placed on another agent (0.1.76)
+
+
+async def role_told(harness, runtime, session_id: str, text: str, turns):
+    """A message for one of Chief of Staff's own sessions, taken up in a turn of its own."""
+    await runtime.delivery.deliver(session_id, text, kind="inbound")
+    await until(lambda: any(text in turn for turn in turns()), 30)
+    await until(lambda: harness.store.session(session_id)["status"] == "idle", 30)
+
+
+async def test_the_watchdog_on_codex_is_given_its_current_rules_once_after_an_upgrade(
+    tmp_path, codex_log, monkeypatch
+):
+    harness = Harness(tmp_path / "data")
+    runtime = await harness.connect()
+    await saved(runtime, {"codex": {"enabled": True}, "roles": {"watchdog": "codex"}})
+    watchdog = await runtime.watchdog.session_id()
+    thread = runtime.copilot_id(watchdog)
+    turns = lambda: started_with(codex_log, thread)  # noqa: E731
+    await role_told(harness, runtime, watchdog, "Reply with just: first", turns)
+    await runtime.stop()
+    upgraded(monkeypatch, "watchdog")
+    again = await restarted(harness)
+    try:
+        await role_told(again, again.runtime, watchdog, "Reply with just: second", turns)
+        assert noted(turns()) == [False, True] and NEW_RULE in turns()[-1]
+        await role_told(again, again.runtime, watchdog, "Reply with just: third", turns)
+        assert noted(turns()) == [False, True, False], "once"
+    finally:
+        await again.runtime.stop()
+
+
+async def test_the_slack_session_on_claude_is_given_its_current_rules_once_after_an_upgrade(
+    tmp_path, claude_log, monkeypatch
+):
+    harness = Harness(tmp_path / "data", Settings(slack_enabled=True))
+    runtime = await harness.connect()
+    await runtime.slack.discover()
+    (slack,) = harness.store.open_sessions(SLACK)
+    await saved(runtime, {"claude": {"enabled": True}, "roles": {"slack": "claude"}})
+    await until(lambda: runtime.agent(slack["id"]) == "claude")
+    session = runtime.copilot_id(slack["id"])
+    await role_told(harness, runtime, slack["id"], "Reply with just: first", claude_log.prompts)
+    await runtime.stop()
+    upgraded(monkeypatch, "slack")
+    again = await restarted(harness)
+    try:
+        await role_told(
+            again, again.runtime, slack["id"], "Reply with just: second", claude_log.prompts
+        )
+        assert all(NEW_RULE not in system for system in claude_log.systems(session))
+        mine = [prompt for prompt in claude_log.prompts() if "Reply with just: " in prompt]
+        assert noted(mine) == [False, True] and NEW_RULE in mine[-1]
+        await role_told(
+            again, again.runtime, slack["id"], "Reply with just: third", claude_log.prompts
+        )
+        mine = [prompt for prompt in claude_log.prompts() if "Reply with just: " in prompt]
+        assert noted(mine) == [False, True, False], "once"
+    finally:
+        await again.runtime.stop()
 
 
 # Copilot: each resume gives a session the system message it runs with

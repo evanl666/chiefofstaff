@@ -5574,9 +5574,10 @@ class Runtime:
         return prompt
 
     def ruled(self, row: dict) -> bool:
-        """Whether which rules it has is kept (rules.py): the Router's and workers', not those of
-        the helpers that only read what they are given."""
-        return row["role"] in {ROUTER, WORKER} and self.special(row) not in TOOLLESS
+        """Whether which rules it has is kept (rules.py): the Router's, the Watchdog's, the
+        Slack session's and workers', not those of the helpers that only read what they are
+        given."""
+        return row["role"] in PROMPTS and self.special(row) not in TOOLLESS
 
     def rules_given(self, row: dict):
         """Its system message has its rules as they are now: it was made with them, or resumed
@@ -5611,12 +5612,26 @@ class Runtime:
             prompt = instructions(prompt, asks)
         return rules.note(prompt, updates.installed()), current
 
-    def rules_noted(self, session_id: str, sent: bool):
+    def rules_noted(self, session_id: str, sent: bool, upto: int = 0):
         """The turn with its rules now (rules_note) was sent, or not (`sent`): kept once sent,
-        never given again until they change (a restart, or a crash before, gives them again)."""
+        with the last message that turn gave (`upto`), never given again until they change (a
+        crash before, or a restart cutting that turn short before its agent had it, gives them
+        again: rules_cut)."""
         current = self.rules_sending.pop(session_id, None)
         if sent and current is not None:
-            self.store.set(rules.KEY + session_id, json.dumps({"digest": current, "noted": True}))
+            record = {"digest": current, "noted": True, "upto": upto}
+            self.store.set(rules.KEY + session_id, json.dumps(record))
+
+    def rules_cut(self, session_id: str, given: list[dict], received: int):
+        """A turn of it cut short, opened again (Delivery.settle_cut): of the messages it was
+        given (`given`, oldest first), its agent's own record shows the first `received`. Rules
+        that came with one it never had are given again with its next turn, as that message is."""
+        found = rules.record(self.store.get(rules.KEY + session_id))
+        upto = int(found.get("upto") or 0)
+        if not found.get("noted") or not given or upto < given[0]["id"]:
+            return  # Given with an earlier turn, which its agent had.
+        if received < len([message for message in given if message["id"] <= upto]):
+            self.store.set(rules.KEY + session_id, json.dumps({"digest": "", "noted": True}))
 
     def rules_lost(self, session_id: str):
         """Its conversation lost what it was told (summed up, or rewound by Leave it out): rules

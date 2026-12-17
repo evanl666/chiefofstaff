@@ -1008,7 +1008,7 @@ class Delivery:
                     state.echo_ids[marker["digest"]] = before_ids
             raise
         if rules_digest:
-            self.runtime.rules_noted(session_id, sent=True)
+            self.runtime.rules_noted(session_id, sent=True, upto=upto)
         self.runtime.ledger.given(session_id, given)
         if worker["role"] == ROUTER:
             # (A turn on events alone is on no pick.)
@@ -1183,6 +1183,7 @@ class Delivery:
             return Settled(f"{why} while you were working. Continue where you left off.", why)
         after = int(record.get("after") or 0)
         received, finished = await self.agent_record(session_id, session, given, after)
+        self.runtime.rules_cut(session_id, given, received)
         if finished == len(given):
             # Its turn ended before the stop was seen here: handled, nothing goes again.
             for key in ("seen", "handled"):

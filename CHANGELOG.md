@@ -37,6 +37,9 @@
   doesn't see (a Slack message's timestamp, `channel_id=#deploys`, a draft's id) showed as a bare
   "-" on its card and in its chat. Such an item is left out now, its line with it, there and on
   Home; any other item stays as it was.
+- **Every chat on Codex or Claude keeps up with the rules.** The Watchdog and the Slack session
+  now get the current rules on their next turn after an upgrade too, and a restart that cuts that
+  turn short before the agent has it gives them again.
 
 ## 0.1.75 (2026-12-16)
 
