@@ -350,8 +350,15 @@ export function keepFold(fold, key, otherwise = fold.open) {
   fold.addEventListener("toggle", () => keepOpened(key, fold.open, otherwise));
   return fold;
 }
-// How far a box is read, and whether it has the keyboard's focus.
-const readingOf = (box) => ({ top: box.scrollTop, words: box.dataset.words, focused: document.activeElement === box });
+// How far a box is read, and whether it has the keyboard's focus: itself, or what in it takes it
+// (a link, a button), by its place among those (QA's HC5-I2: a link in it reached with Tab lost
+// the focus to the page as its card was drawn again).
+const IN_BOX = "a[href], button, input, select, textarea, [tabindex]";
+function readingOf(box) {
+  const active = document.activeElement;
+  const inside = active && active !== box && box.contains(active) ? [...box.querySelectorAll(IN_BOX)].indexOf(active) : -1;
+  return { top: box.scrollTop, words: box.dataset.words, focused: active === box || inside >= 0, inside };
+}
 // Boxes read (keepReading's) that a redraw took out of the page, by what they are, until that
 // redraw is over.
 const takenOut = new Map();
@@ -375,7 +382,8 @@ export function keepReading(node, key, text, open = true) {
   const shown = [...document.querySelectorAll("[data-reading]")].find((item) => item.dataset.reading === key);
   const was = shown ? readingOf(shown) : takenOut.get(key);
   if (!was) return node;
-  const top = was.words === node.dataset.words ? was.top : 0;
+  const same = was.words === node.dataset.words;
+  const top = same ? was.top : 0;
   const { focused } = was;
   if (!top && !focused) return node;
   // (Put in the page by whoever drew it, after this: as soon as it is there.)
@@ -385,7 +393,10 @@ export function keepReading(node, key, text, open = true) {
       return;
     }
     if (top) node.scrollTop = top;
-    if (focused && (!document.activeElement || document.activeElement === document.body)) node.focus({ preventScroll: true });
+    if (!focused || (document.activeElement && document.activeElement !== document.body)) return;
+    // The same words: what had it in them has it again; other words, the box itself.
+    const inside = same && was.inside >= 0 ? node.querySelectorAll(IN_BOX)[was.inside] : null;
+    (inside || node).focus({ preventScroll: true });
   };
   Promise.resolve().then(() => restore(3));
   return node;

@@ -20,6 +20,10 @@
   more* named only ten of the rest when you hovered or focused it, and none of them opened:
   from the thirteenth on, you couldn't see who they were. A click or a key on *and N more* now
   shows each of them in its own line, with what it spent, each opening its chat.
+- **A link you reached with Tab in a long result keeps the focus.** A link in a report or a
+  result read in its box on a card lost the keyboard's focus each time the card was drawn again
+  (its worker's next step, say), and Tab started over from the top of the page. It keeps it now,
+  and Tab goes on to the next link.
 
 ## 0.1.75 (2026-12-16)
 

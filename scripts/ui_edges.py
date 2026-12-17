@@ -27710,6 +27710,78 @@ async def round_fold_report(runtime, browser, failures: list[str]):
     log("a report opened on its card stays where it is read, its focus kept")
 
 
+# What has the keyboard's focus in a long text, as the page shows it: a link in it (its href and
+# place among the text's links), the text itself, or something else.
+LINK_FOCUS = """(node) => {
+  const active = document.activeElement;
+  const links = [...node.querySelectorAll('a[href]')];
+  return {
+    drawn: node.dataset.read !== 'marked',
+    top: Math.round(node.scrollTop),
+    focus: active === node ? 'the text' : node.contains(active) && active.matches('a[href]')
+      ? `link ${links.indexOf(active)}: ${active.getAttribute('href')}`
+      : active?.tagName || '',
+  };
+}"""
+
+
+@without_github
+async def round_fold_link_focus(runtime, browser, failures: list[str]):
+    """QA's HC5-I2 (0.1.73): a long result read in its box on its card, a link in it reached
+    with Tab: drawn again (its worker's step), the box kept where it was read and its own focus,
+    but the link's was lost, to the page (Tab started again from its top). The link keeps it,
+    and Tab goes on to the next one. With other words drawn (its report changed), the box gets
+    the focus, as before."""
+    worker = await fresh_started(runtime, "Check the town's dashboards")
+    task = runtime.tasks.current(worker)
+    lines = [f"{n}. [Dashboard {n}](https://example.com/town/dash/{n}) checked: numbers as kept."
+             for n in range(60)]  # fmt: skip
+    report = "# The town's dashboards\n\n" + "\n".join(lines) + "\n\nEnd of the dashboards.\n"
+    runtime.tasks.move(task["id"], "review", result=report)
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    errors: list[str] = []
+    context, page = await fold_page(browser, errors)
+    card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
+    await expect(card).to_be_visible(timeout=15000)
+    await card.get_by_role("button", name="View report").click()
+    body = card.locator(":scope > .report > .body")
+    await expect(body).to_contain_text("End of the dashboards.")
+    await expect(card.locator(".new-tag")).to_have_count(0)  # (Read: drawn again for that.)
+    seen = {}
+    await read_text(body, 600)
+    link = body.locator("a[href]").nth(30)
+    await link.scroll_into_view_if_needed()
+    await link.focus()
+    top = await body.evaluate("node => Math.round(node.scrollTop)")
+    await mark(body)
+    runtime.update_session(worker, activity="Looking at the dashboards")
+    seen["its worker's step"] = await drawn_again(body, LINK_FOCUS)
+    await page.keyboard.press("Tab")
+    seen["Tab after it"] = (await body.evaluate(LINK_FOCUS))["focus"]
+    await mark(body)
+    runtime.update_session(worker, activity="Looking at the dashboards again")
+    seen["its worker's step again"] = await drawn_again(body, LINK_FOCUS)
+    await mark(body)
+    runtime.tasks.update(task["id"], result=report.replace("End of", "Really the end of"))
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    shown = await drawn_again(body, LINK_FOCUS)
+    seen["its report changed"] = shown["focus"]
+    want = {
+        "its worker's step": {"drawn": True, "top": top,
+                              "focus": "link 30: https://example.com/town/dash/30"},
+        "Tab after it": "link 31: https://example.com/town/dash/31",
+        "its worker's step again": {"drawn": True, "top": seen["its worker's step again"]["top"],
+                                    "focus": "link 31: https://example.com/town/dash/31"},
+        "its report changed": "the text",
+    }  # fmt: skip
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    await fold_over(runtime, worker)
+    log("a link focused in a report read on its card keeps the focus as its card is drawn again")
+
+
 @without_github
 async def round_fold_question(runtime, browser, failures: list[str]):
     """A long question on its task's row under Needs you reads in a box of its own: read down,
@@ -28326,6 +28398,7 @@ FOLD_ROUNDS = (
     round_fold_moved_card,
     round_fold_sent_message,
     round_fold_draft_context,
+    round_fold_link_focus,
 )  # fmt: skip
 
 
