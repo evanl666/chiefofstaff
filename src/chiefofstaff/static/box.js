@@ -194,6 +194,20 @@ export function moveChat(from, to) {
 const flying = new Set();
 // Sends this page could not keep in storage (full): here until settled.
 const unkept = new Map();
+// Of those, the ones kept in storage in an older form (a refusal whose reason didn't fit, kept
+// without it): this page's copy is read over that one only while it is kept. Deleted or settled
+// in another tab, it is gone here too (QA's HC5-1: Not sent with Put back stayed here, over a
+// record deleted in another tab, until a reload).
+const overStored = new Set();
+// This page's own copy of a send, while it may be read: none, or one whose stored form is gone.
+function ownCopy(id) {
+  const record = unkept.get(id);
+  if (!record || !overStored.has(id) || read(SEND + id) !== null) return record || null;
+  unkept.delete(id);
+  overStored.delete(id);
+  images.delete(id);
+  return null;
+}
 // Of those, 0.1.70's (or 0.1.72's) cut-off sends there was no room to keep anew (migrate): still
 // in their old list, which the next start reads again.
 const oldOnly = new Set();
@@ -213,16 +227,20 @@ function sendRecords() {
   // This page's own copy over the stored one: newer, kept here because the storage refused it
   // (QA's HC4-3: a refusal at a full storage's brim showed the stored copy, still on its way, as
   // Not confirmed, and not why it was refused).
-  for (const [id, record] of unkept) found.set(id, record);
+  for (const id of [...unkept.keys()]) {
+    const own = ownCopy(id);
+    if (own) found.set(id, own);
+  }
   return [...found.values()];
 }
 export const sendsOf = (chat) => sendRecords().filter((record) => record.chat === chat).sort((a, b) => a.at - b.at);
 export function sendOf(id) {
-  return unkept.get(id) || parsed(read(SEND + id)) || null;
+  return ownCopy(id) || parsed(read(SEND + id)) || null;
 }
 function keepSend(record) {
   if (write(SEND + record.id, JSON.stringify(record))) {
     unkept.delete(record.id);
+    overStored.delete(record.id);
     return;
   }
   unkept.set(record.id, record);
@@ -230,11 +248,15 @@ function keepSend(record) {
   // had on its way, so other tabs and the next page say Not sent too, not Not confirmed (QA's
   // HC4-3). This page says why.
   if (record.state === "refused" && record.reason) write(SEND + record.id, JSON.stringify({ ...record, reason: "" }));
+  // Kept in an older form: read here only while that is (one never kept stays this page's).
+  if (read(SEND + record.id) !== null) overStored.add(record.id);
+  else overStored.delete(record.id);
 }
 function drop(id) {
   write(SEND + id, null);
   write(HIDDEN + id, null);
   unkept.delete(id);
+  overStored.delete(id);
   images.delete(id);
   if (oldOnly.delete(id)) forgetOld(id);
   // Its room free: an edit the browser could not keep may fit now. (Put back near a full

@@ -26146,6 +26146,60 @@ async def round_box_refused_at_the_brim(runtime, browser, failures: list[str]):
         "and after a reload; Put back")  # fmt: skip
 
 
+async def round_box_refused_deleted_elsewhere(runtime, browser, failures: list[str]):
+    """QA's HC5-1 (0.1.73, with HC4-3's fix): refused at a full storage's brim, the sending tab
+    keeps its own copy (with the reason, which didn't fit) over the stored one (without it).
+    Deleted in another tab, the stored record went and that tab showed nothing; the sending tab
+    went on reading its own copy, "Not sent — Refused: …" with Put back and Delete, until a
+    reload. Its copy counts only while the record is kept: gone in the other tab, gone here at
+    once, Put back with it; the record stays gone. Deleted in the sending tab itself, as
+    before."""
+    path = f"/api/sessions/{runtime.store.get('router_id')}/messages"
+    context, page, errors = await box_tab(browser)
+    _, other, _ = await box_tab(browser, context, errors)
+    box = page.locator("#composer-input")
+    gate = await Gate(page, f"**{path}").on()
+    seen, want = {}, {}
+    for where, words in (("another tab", "HC5-1: deleted in another tab"),
+                         ("this tab", "HC5-1: deleted where it was sent")):  # fmt: skip
+        await box.fill(words)
+        await box.press("Enter")
+        await gate.arrived(1 if where == "another tab" else 2)
+        await page.evaluate(FILL_STORAGE)
+        await page.evaluate(FILL_BRIM)
+        await gate.refuse(REFUSAL, 0 if where == "another tab" else 1)
+        await expect(page.locator("#composer-items .composer-item")).to_have_count(1)
+        await expect(other.locator("#composer-items .composer-item")).to_have_count(1)
+        seen[f"{where}: refused, here"] = (await box_shows(page))["items"]
+        seen[f"{where}: refused, the other tab"] = (await box_shows(other))["items"]
+        deleting = other if where == "another tab" else page
+        await deleting.locator("#composer-items .composer-item [data-act=delete]").click()
+        await page.wait_for_timeout(500)
+        seen[f"{where}: deleted, here"] = (await box_shows(page))["items"]
+        seen[f"{where}: deleted, the other tab"] = (await box_shows(other))["items"]
+        seen[f"{where}: deleted, kept"] = await page.evaluate(
+            "() => Object.keys(localStorage).filter((key) => key.startsWith('cos.send.')).length"
+        )
+        await page.evaluate(FREE_BRIM)
+        await page.evaluate(FREE_STORAGE)
+        await reloaded(page)
+        await page.wait_for_timeout(300)
+        seen[f"{where}: deleted, reloaded"] = (await box_shows(page))["items"]
+        want |= {
+            f"{where}: refused, here": [[f"Not sent — {REFUSAL}", words]],
+            f"{where}: refused, the other tab": [["Not sent", words]],
+            f"{where}: deleted, here": [],
+            f"{where}: deleted, the other tab": [],
+            f"{where}: deleted, kept": 0,
+            f"{where}: deleted, reloaded": [],
+        }
+    await gate.off()
+    assert seen == want, unlike(seen, want)
+    assert not errors, errors
+    await context.close()
+    log("refused at the brim, deleted in another tab: gone in the sending tab too, at once")
+
+
 async def round_box_long_boxes(runtime, browser, failures: list[str]):
     """0.1.73: a message may hold 200,000 characters (0.1.72) and each chat's box keeps its own
     (box.js), about 400 KB each in this browser's storage. Home, a worker's chat and a team's
@@ -27114,6 +27168,7 @@ BOX_ROUNDS = (
     round_box_migration_near_full,
     round_full_storage_choices,
     round_box_refused_at_the_brim,
+    round_box_refused_deleted_elsewhere,
     round_box_long_boxes,
     round_box_long_not_sent,
     round_box_lost_agent, round_box_migration,

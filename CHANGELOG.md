@@ -12,6 +12,10 @@
 - **Confirm first or Automatic no longer lifts it by the way.** Changing how reviews are posted
   used to end that carried-over rule too, and nothing said so. Now only *Review requests there
   too*, a repository added or removed, or a change of which PRs it reviews ends it.
+- **A message deleted in one tab is gone from the others too, storage full or not.** With the
+  browser's storage full to the brim, a message refused on its way stayed in the tab that sent
+  it, *Not sent* with *Put back*, after you deleted it in another tab, until that tab reloaded.
+  It now goes from every tab at once.
 
 ## 0.1.75 (2026-12-16)
 
