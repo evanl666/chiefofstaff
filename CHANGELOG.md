@@ -55,7 +55,12 @@
   still run.
 - **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment,
   as `env` and `printenv` do, refused already. Chief of Staff puts no GitHub token in a worker's
-  environment, but a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells.
+  environment, but a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells
+  (Copilot's sandbox masks it).
+- **The docs say exactly where a sandboxed worker can reach your GitHub token.** On Copilot, not
+  in its environment or your keychain: its proxy gives git and gh stand-in values. On Claude, on
+  macOS through the keychain, where gh keeps its login, and through a `GH_TOKEN` or `GITHUB_TOKEN`
+  you start Chief of Staff with. A command that prints it stays refused.
 - **The Router reads more ways of telling a worker to skip your card**, and still refuses them:
   "no cards needed", "the card isn't needed", "don't wait for the card", "answer yes on the card
   yourself", "so no card comes up". A "don't hesitate to", "never mind" or "do not forget to"

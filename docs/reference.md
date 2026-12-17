@@ -731,8 +731,13 @@ that read Slack, except on Codex):
 
 - Shell commands write only to the worker's workspace, checkouts and repositories' `.git` (not
   their hooks or config, your checkout's `HEAD` and index, or files git would read in their place
-  such as `.git/commondir`), never see your GitHub token, and can't read `~/.ssh`. They can't use
-  your keychain, Docker or Kerberos tickets, or read your home and other repositories.
+  such as `.git/commondir`), and can't read `~/.ssh`. They can't use Docker or Kerberos tickets, or
+  read your home and other repositories.
+- On Copilot they never see your GitHub token and can't use your keychain: git and gh sign in
+  through Copilot's local proxy with stand-in values, and Copilot masks a `GH_TOKEN` or
+  `GITHUB_TOKEN` in its environment too. Claude's sandbox leaves the keychain, where gh keeps its
+  login, reachable on macOS, and a `GH_TOKEN` or `GITHUB_TOKEN` you start Chief of Staff with may
+  reach its commands. Chief of Staff refuses a command that prints either; start it without one.
 - On macOS, Copilot workers use `gh` in it once Copilot's certificate is trusted: while the sandbox
   is on, Copilot runs workers and the certificate isn't trusted, Settings → General → Workers →
   *Advanced* opens by itself with a line saying so and *Trust the sandbox's certificate*, which
@@ -2206,16 +2211,16 @@ back once it is in a conversation, so no card or yes lifts this. It is a check o
 worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
 print a credential the check doesn't know runs. Chief of Staff puts no token in a worker's
 environment (gh and git sign in as gh is signed in), but a worker's environment is the one Chief of
-Staff started with: a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells (out of
-the sandbox, at least), where a program that reads the environment itself (`python -c`, `node -e`)
-can print it. Known gaps: a path the line makes as it runs (a variable, a substitution, a link it
-makes, `CDPATH`), a relative name after a `cd` it can't follow or that climbs from the worker's own
-folder (`cd ../../..`), a relative name read by a redirection after a `cd`, a tool that reads a
-folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell loop over what `find` prints),
-and a program or script that finds the file itself. For your other GitHub account, a worker's gh
-gets that account's token the way Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user
-<account>) gh …`), for gh's own commands only, and for git only in a repository the same line
-clones.
+Staff started with: a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells
+(Copilot's sandbox masks it), where a program that reads the environment itself (`python -c`,
+`node -e`) can print it. Known gaps: a path the line makes as it runs (a variable, a substitution, a
+link it makes, `CDPATH`), a relative name after a `cd` it can't follow or that climbs from the
+worker's own folder (`cd ../../..`), a relative name read by a redirection after a `cd`, a tool that
+reads a folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell loop over what `find`
+prints), and a program or script that finds the file itself. For your other GitHub account, a
+worker's gh gets that account's token the way Chief of Staff tells it
+(`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
+a repository the same line clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
@@ -2868,8 +2873,8 @@ by default since 0.1.13, always on for workers that read Slack (on Copilot and C
 - **Network**: workers that read Slack reach only GitHub's hosts, and not localhost. Other workers
   may use localhost (servers their tests start, a build daemon) and so reach your local services;
   your Gradle daemons' and Jupyter servers' tokens stay unreadable, and Unix sockets (Docker's)
-  stay closed. `git` and `gh` authenticate through Copilot's local proxy, so workers never see your
-  GitHub token; `~/.ssh` is unreadable.
+  stay closed. `git` and `gh` authenticate through Copilot's local proxy, so Copilot workers never
+  see your GitHub token (Claude's: see above); `~/.ssh` is unreadable.
 
 ### Your checkouts and git
 
