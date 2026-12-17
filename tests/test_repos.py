@@ -4272,7 +4272,6 @@ async def test_a_model_round_whose_look_fails_stops_the_worker(
     waits until it can be, then goes on."""
     from chiefofstaff import runtime as runtime_module
 
-    monkeypatch.setattr(runtime_module, "SETTINGS_SECONDS", 0.3)
     trusting(tmp_path, monkeypatch, git_repo)
     harness = Harness(tmp_path / "data", Settings(worker_sandbox=True, projects=[str(git_repo)]))
     runtime = await harness.connect()
@@ -4280,6 +4279,9 @@ async def test_a_model_round_whose_look_fails_stops_the_worker(
         worker, _ = await isolated(runtime, harness, git_repo)
         session = harness.session(worker)
         await settle(runtime)
+        # The round's look may take 0.3 s, not the worker's start (a slow file system's, as
+        # Windows CI's: past 0.3 s there, the worker never started).
+        monkeypatch.setattr(runtime_module, "SETTINGS_SECONDS", 0.3)
         signature = settings_guard.signature
         freed = threading.Event()
 
@@ -4316,7 +4318,6 @@ async def test_a_look_at_a_folder_past_its_time_makes_the_worker_wait(
     answer) says the folder can't be checked; nothing waits on it forever."""
     from chiefofstaff import runtime as runtime_module
 
-    monkeypatch.setattr(runtime_module, "SETTINGS_SECONDS", 0.3)
     trusting(tmp_path, monkeypatch, git_repo)
     harness = Harness(tmp_path / "data", Settings(worker_sandbox=True, projects=[str(git_repo)]))
     runtime = await harness.connect()
@@ -4324,6 +4325,8 @@ async def test_a_look_at_a_folder_past_its_time_makes_the_worker_wait(
     try:
         worker, _ = await isolated(runtime, harness, git_repo)
         await settle(runtime)
+        # Only this look is timed so short, not the worker's start (as above).
+        monkeypatch.setattr(runtime_module, "SETTINGS_SECONDS", 0.3)
 
         async def stuck(*args):
             await never.wait()
