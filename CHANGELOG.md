@@ -44,6 +44,8 @@
   them than Codex lists at once, those past its first list showed as failed. A command that
   finishes just as you stop it keeps its success, and a turn that starts as the old commands
   are ended keeps its own.
+- **A long line that repeats one command is checked about as fast as plain words** (it took up to 4
+  times as long: 30,000 `PATH=…;`, or 12,500 of the same braced words).
 
 ## 0.1.75 (2026-12-16)
 
