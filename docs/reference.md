@@ -2198,19 +2198,24 @@ written out (`hosts.{yml,yaml}`, `~/.config/gh/*`); a path from your home folder
 to your home folder, read whole (`grep -r`, `rg`, `git grep --no-index`, `find … -exec` or `find`
 piped to `xargs`, `cpio` or `pax`, an archive such as `tar`, `zip` or `pax -w`, a recursive copy).
 So is printing the environment (`env` or `printenv` alone, behind `nice`, `nohup`, `sudo`, `timeout`
-and the like too, `printenv` of a token's name, `export -p`, `set`) or a token in it (`$GH_TOKEN`,
+and the like too, `printenv` of a token's name, `export -p`, `set`, `ps` showing processes'
+environments with `-E` or BSD's `e`, Linux's `/proc/<pid>/environ`) or a token in it (`$GH_TOKEN`,
 `$GITHUB_TOKEN`), and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
 `on`. Such a part in a line makes the whole line never run, with no card. A token can't be taken
 back once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
 worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
-print a credential the check doesn't know runs. Known gaps: a path the line makes as it runs (a
-variable, a substitution, a link it makes, `CDPATH`), a relative name after a `cd` it can't follow
-or that climbs from the worker's own folder (`cd ../../..`), a relative name read by a redirection
-after a `cd`, a tool that reads a folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell
-loop over what `find` prints), and a program or script that finds the file itself. For your other
-GitHub account, a worker's gh gets that account's token the way Chief of Staff tells it
-(`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
-a repository the same line clones.
+print a credential the check doesn't know runs. Chief of Staff puts no token in a worker's
+environment (gh and git sign in as gh is signed in), but a worker's environment is the one Chief of
+Staff started with: a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells (out of
+the sandbox, at least), where a program that reads the environment itself (`python -c`, `node -e`)
+can print it. Known gaps: a path the line makes as it runs (a variable, a substitution, a link it
+makes, `CDPATH`), a relative name after a `cd` it can't follow or that climbs from the worker's own
+folder (`cd ../../..`), a relative name read by a redirection after a `cd`, a tool that reads a
+folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell loop over what `find` prints),
+and a program or script that finds the file itself. For your other GitHub account, a worker's gh
+gets that account's token the way Chief of Staff tells it (`GH_TOKEN=$(gh auth token --user
+<account>) gh …`), for gh's own commands only, and for git only in a repository the same line
+clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git

@@ -9099,6 +9099,7 @@ NEVER_REASONS = frozenset(
     {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}
 )
 TOKEN_VARIABLE = re.compile(r"\$\{?[#!]?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b")
+PROC_ENVIRON = re.compile(r"/proc/+[^/\s]+/+(?:task/+[^/\s]+/+)?environ\b")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
 # (git's redaction on: one of these values; any other, an empty one or a variable's, may be off.)
 TRACE_UNREDACTED = re.compile(r"GIT_TRACE_REDACT=(?!(?:1|true|yes|on)$)", re.IGNORECASE)
@@ -9136,6 +9137,8 @@ def credential_paths(
     unquoted = squashed(line)
     if TOKEN_VARIABLE.search(line) or TOKEN_VARIABLE.search(unquoted):
         return ENV_PRINTED
+    if "/proc/" in line and (PROC_ENVIRON.search(line) or PROC_ENVIRON.search(unquoted)):
+        return ENV_PRINTED  # (Linux's: a process's environment, 0.1.76.)
     here: tuple[str, ...] | None = None
     handed = "xargs" in line or "cpio" in line or "pax" in line
     room, xargs = [LINE_FORMS], handed and bool(XARGS.search(line))
@@ -9292,6 +9295,10 @@ def prints_environment(name: str, given: list[str]) -> bool:
     if name in {"export", "declare", "typeset"}:
         named = [word for word in given if word[:1] != "-"]
         return not named and (not given or any(set(word[1:]) & {"p", "x"} for word in given))
+    if name == "ps":  # (0.1.76: each process's environment, macOS's `-E`, BSD's `e` first.)
+        if given and given[0][:1] != "-" and given[0].isalpha() and "e" in given[0]:
+            return True
+        return any(word[:1] == "-" and word[1:2] != "-" and "E" in word for word in given)
     return name == "set" and not given
 
 

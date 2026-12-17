@@ -937,6 +937,49 @@ def test_what_only_looks_like_those_runs(command, checkout):
     assert floor(command, checkout) is None, command
 
 
+# 0.1.76 (0.1.74 QA's environment item): a worker's environment is Chief of Staff's own (no token
+# of Chief of Staff's: gh signs in by its own login); where that holds GH_TOKEN or GITHUB_TOKEN,
+# the shell's own listings were refused, and these other ways of printing it ran: ps showing each
+# process's environment (macOS's `-E`, BSD's `e`), Linux's /proc/<pid>/environ.
+ENVIRONMENT_PRINTED = [
+    "ps -E",
+    "ps -Ep $$",
+    "ps -axE -o command",
+    "ps eww",
+    "ps eww -p $$",
+    "ps axe",
+    "ps auxe | grep -i token",
+    "cat /proc/self/environ",
+    "tr '\\0' '\\n' < /proc/$$/environ",
+    "xargs -0 -n1 < /proc/1/environ",
+    "strings /proc/*/environ",
+    "cat /proc/self/task/1/environ",
+]
+ENVIRONMENT_NOT_PRINTED = [
+    "ps",
+    "ps aux",
+    "ps -ef",
+    "ps -o pid,etime,command -p 123",
+    "ps -p 123 -o etime=",
+    "ps axl",
+    "ls /proc/self",
+    "cat /proc/cpuinfo",
+    "echo environment",
+]
+
+
+@pytest.mark.parametrize("command", ENVIRONMENT_PRINTED)
+def test_the_environment_printed_by_ps_or_proc_never_runs(command, checkout):
+    reason = floor(command, checkout)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert "printing the environment" in reason and "no card or OK lifts that" in reason, reason
+
+
+@pytest.mark.parametrize("command", ENVIRONMENT_NOT_PRINTED)
+def test_ps_and_proc_that_print_no_environment_run(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
 async def test_the_plain_ways_are_refused_on_the_permission_path_with_no_card(tmp_path):
     """RC4-3 as QA ran it: a worker's line through Events.on_permission is refused, no card."""
     harness, runtime, [info] = await started(tmp_path)

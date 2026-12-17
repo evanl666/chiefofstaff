@@ -53,6 +53,9 @@
   `git init` or `git clone` a `--template` to copy hooks from, is refused the same way, and the
   worker is told to run those commands itself. Reading the hooks (`ls`, `cat`) and removing one
   still run.
+- **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment,
+  as `env` and `printenv` do, refused already. Chief of Staff puts no GitHub token in a worker's
+  environment, but a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells.
 
 ## 0.1.75 (2026-12-16)
 
