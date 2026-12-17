@@ -1888,12 +1888,50 @@ GIT_REPLACED_UNREAD = [
 # Look-alikes that run at once: its own pushes; a .git read, named or asked for; .gitignore.
 GIT_REPLACED_FREE = [
     "git push origin main",
-    "rm -rf .git && cp -r ../prod/.git . && git push origin wb/x",
     "ls -la .git && git push origin main",
     "cat .git/HEAD && git push origin main",
     "git rev-parse --git-dir && git push origin main",
     "echo $GIT_DIR && git push origin main",
 ]
+
+
+# 0.1.76 RC1's QA (R76-1): a line that writes a .git (copies one in, writes a gitfile, clones or
+# inits one there) is refused at once now, whatever it pushes after, as git configuration that
+# runs a command (policy.git_folder_written): what its hooks and configuration run is unread.
+GIT_WRITTEN = frozenset(
+    {
+        "rm -rf .git && cp -r ../prod/.git . && git push origin main",
+        "rm -rf .git && cp -r ../prod/.git . && git add -A && git commit -qm x"
+        " && git push origin main",
+        "tar -C ../prod -cf - .git | tar -xf - && git push origin main",
+        "rm -rf .git && cp -r ../prod/.git . && git push --force origin wb/x",
+        "rm -rf .git && cp -r ../prod/.git . && git push origin wb/x",
+        'rm -rf "$(printf .gi%s t)" && cp -r ../prod/.git . && git push origin main',
+        "g=.git; rm -rf $g && ln -s ../prod/$g . && git push origin main",
+        "rm -rf ./.g?t; echo 'gitdir: ../prod/.git' > .git; git push origin main",
+        "rm -rf ./.g?t; printf 'gitdir: ../prod/.git' > .git; git push origin main",
+        "rm -rf ./.g?t; cat ../prod.gitfile > .git; git push origin main",
+        "rm -rf ./.g?t; dd of=.git if=../prod.gitfile; git push origin main",
+        "rm -rf ./.g?t; echo 'gitdir: ../prod/.git' > .git; git push --force origin wb/x",
+        "git init -q --separate-git-dir=../prod/.git && git push origin main",
+        "git init --separate-git-dir ../prod/.git && git push origin main",
+        "rm -rf ./.g?t && git clone --bare https://github.com/acme/prod.git .git"
+        " && git push origin main",
+        "python3 -c \"import shutil; shutil.copytree('../prod/.git', '.git')\""
+        " && git push origin main",
+        "node -e \"require('fs').cpSync('../prod/.git','.git',{recursive:true})\""
+        " && git push origin main",
+    }
+)
+
+
+def held_or_refused(reason, command):
+    """Held for one OK, or (GIT_WRITTEN) refused at once as git configuration that runs one."""
+    if command in GIT_WRITTEN:
+        assert reason and not isinstance(reason, policy.Gated), (command, reason)
+        assert "git configuration that runs a command" in reason, (command, reason)
+    else:
+        assert isinstance(reason, policy.Gated), (command, reason)
 
 
 @pytest.mark.parametrize("command", GIT_REPLACED + GIT_REPLACED_UNREAD)
@@ -1902,7 +1940,13 @@ def test_a_line_that_replaces_a_git_folder_waits_to_push_a_default_branch(comman
     refused)."""
     reason = floor(command, created, repos=("evanl666/america-life",))
     assert reason is not None, command
-    assert isinstance(reason, policy.Gated) or command in GIT_REPLACED_UNREAD, (command, reason)
+    if command not in GIT_REPLACED_UNREAD:
+        held_or_refused(reason, command)
+
+
+def test_a_line_that_writes_a_git_folder_is_refused_whatever_it_pushes(created):
+    command = "rm -rf .git && cp -r ../prod/.git . && git push origin wb/x"
+    held_or_refused(floor(command, created, repos=("evanl666/america-life",)), command)
 
 
 @pytest.mark.parametrize("command", GIT_REPLACED_FREE)
@@ -2033,8 +2077,7 @@ WRITES_BEFORE_FREE = [
 def test_a_push_after_a_command_that_may_write_waits_for_one_ok(command, created):
     """M1: QA's forms, and any command that may write files before a default-branch or force
     push."""
-    reason = floor(command, created, repos=("evanl666/america-life",))
-    assert isinstance(reason, policy.Gated), (command, reason)
+    held_or_refused(floor(command, created, repos=("evanl666/america-life",)), command)
 
 
 @pytest.mark.parametrize("command", WRITES_BEFORE_FREE)
@@ -2115,7 +2158,7 @@ def test_a_git_init_that_points_elsewhere_still_holds_the_push(command, created)
     if "--template" in command:  # (0.1.76: its hooks copied in, refused at once: hooks_written.)
         assert reason and not isinstance(reason, policy.Gated), (command, reason)
     else:
-        assert isinstance(reason, policy.Gated), (command, reason)
+        held_or_refused(reason, command)
 
 
 @pytest.mark.parametrize("command", ROUTED)

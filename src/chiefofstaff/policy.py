@@ -9524,6 +9524,8 @@ def floor_unread(
         return reason
     if hooks_written(command):
         return GIT_RUNS.format(key=HOOK_KEY)
+    if git_folder_written(command, cwd):
+        return GIT_RUNS.format(key=GIT_FOLDER_KEY)
     return git_runs(commands, check)
 
 
@@ -9534,14 +9536,17 @@ def floor_unread(
 # variable where a part of `.git/hooks` stands) may only read there, remove a hook, move about
 # or do git's ordinary work (writes_nothing; rm, rmdir, unlink), none of it writing to a file:
 # anything else is refused as such configuration, alone or before the git command that would run
-# it. git's `--template` copies a template's hooks in (git_runs).
+# it. git's `--template` copies a template's hooks in (git_runs). (0.1.76 RC1's QA, R76-1: git's
+# folder as `--git-common-dir` or `--absolute-git-dir` gives it, or core.hooksPath named, name it
+# too; and git_folder_written below.)
 HOOK_KEY = "a hook in .git/hooks"
 # (Of a path's part before `/hooks`, so many characters read for what the shell makes there; and
 # so many `/hooks` read.)
 MOST_PATH_PART = 256
 HOOKS_PART = re.compile(r"(?:^|[\s/'\"=:;&|(`])hooks(?=[\s/'\";&|)`]|$)", re.IGNORECASE)
 GIT_PART = re.compile(
-    r"(?:^|[\s/'\"=:;&|(`])\.git(?=[\s/'\";&|)`]|$)|GIT_(?:COMMON_)?DIR|--git-(?:dir|path)",
+    r"(?:^|[\s/'\"=:;&|(`<>,{])\.git(?=[\s/'\";&|)`<>,}]|$)|GIT_(?:COMMON_)?DIR"
+    r"|--git-(?:dir|path|common-dir)|--absolute-git-dir",
     re.IGNORECASE,
 )
 GIT_MADE = re.compile(r"\.git/+[^/\s*?\[{]*+[*?\[{]", re.IGNORECASE)
@@ -9555,6 +9560,8 @@ def hooks_named(text: str) -> bool:
     low = text.lower()  # (Most lines name neither: two searches of a lower-case copy.)
     if "hooks" not in low:
         return ".git" in low and bool(GIT_MADE.search(text))
+    if "hookspath" in low:
+        return True  # (`"$(git config core.hooksPath)/pre-push"`.)
     if HOOKS_PART.search(text) and GIT_PART.search(text):
         return True
     if GIT_MADE.search(text):
@@ -9593,6 +9600,212 @@ def hooks_written(command: str) -> bool:
         if len(lines) > MOST_NESTED * 8:
             return True
     return False
+
+
+# 0.1.76 RC1's QA (R76-1): what git reads of a repository's own folder runs code as hooks do: its
+# configuration (`.git/config`: a hooks folder, a filter, an alias…), the hooks an archive brings
+# into `.git`. So a command that writes in a `.git` (a file it redirects to there, or a command
+# given such a path that may write: anything but what writes_nothing reads, variables set, git's
+# own work and a file removed), run after a `cd` into one, or given a variable the line sets to one
+# (or GIT_DIR) or a substitution that names one (made_there), is refused as such configuration
+# too; but the repository's own ignore list (`.git/info/exclude`), and `.git` as what an
+# `--exclude…` or `--ignore…` leaves out. So is a write in the hooks folder the checkout's
+# configuration sets (core.hooksPath, husky's `.husky`), asked of git (hooks_folder_set) as its
+# remotes are, and named the same ways.
+GIT_FOLDER_KEY = "a write in .git or the hooks folder"
+GIT_EXCLUDES = re.compile(r"\.git/+info/+exclude$", re.IGNORECASE)
+# What writes no file, a file removed (as a hook is) or variables set (`export GIT_DIR=…`, read
+# where git goes: git_folder_elsewhere).
+GIT_FOLDER_SPARED = HOOK_REMOVERS | {"export", "declare", "typeset", "local", "readonly", "unset"}
+LEAVES_OUT = re.compile(r"--(?:exclude|ignore)[\w-]*", re.IGNORECASE)
+# The hooks folder core.hooksPath sets, as a checkout's configuration gives it, a check a folder.
+HOOKS_FOLDERS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
+    "HOOKS_FOLDERS", default=None
+)
+
+
+def git_folder_written(command: str, cwd: str) -> bool:
+    """Whether a line may write in a `.git`, or in the hooks folder its checkout's configuration
+    sets (the block above): one of its commands, or of what its substitutions run, that writes
+    and names one, so or after a `cd` into one."""
+    texts = (command, squashed(command))
+    named = any(git_folder_named(text) for text in texts)
+    if not named and not cwd:
+        return False
+    lines, seen, folder = [command], 0, None
+    while seen < len(lines):
+        line, seen = lines[seen], seen + 1
+        try:
+            parsed = shell_commands(line, True)
+        except TooComplexError:
+            return named
+        if parsed is None:
+            return named
+        commands, inside = parsed
+        made: tuple[frozenset[str], bool] | None = None
+        entered = None  # (Where its last `cd` or `pushd` went.)
+        for _, words in commands:
+            rest = unwrapped(list(words))[0] if words else []
+            program = program_of(rest[0]) if rest else ""
+            if program in {"cd", "pushd", "popd"}:
+                entered = rest[-1] if program != "popd" and len(rest) > 1 else None
+                continue
+            reads = writes_nothing(rest) or program in GIT_FOLDER_SPARED or git_work(rest)
+            if not words or (reads and not writes_to_file(words)):
+                continue
+            if folder is None:  # (Asked of git once a line writes at all.)
+                folder = hooks_folder_set(cwd)
+            if made is None:
+                made = made_there(commands, inside, folder)
+            if entered is not None and written_there([entered], [entered], folder, made):
+                return True
+            if written_there(words, [] if reads else rest[1:], folder, made):
+                return True
+        lines += inside
+        if len(lines) > MOST_NESTED * 8:  # (So many read: one that names neither runs.)
+            return named or any(folder_named(text, folder or "") for text in texts)
+    return False
+
+
+# Variables that hold a git folder, set or not in the line.
+GIT_FOLDER_VARIABLES = frozenset({"GIT_DIR", "GIT_COMMON_DIR"})
+SET_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\+?=")
+
+
+def made_there(
+    commands: Sequence[tuple[str, Sequence[str]]], inside: Sequence[str], folder: str
+) -> tuple[frozenset[str], bool]:
+    """What a line makes a word of that may be a `.git` or the hooks folder (git_folder_written):
+    the variables it sets to one (`g=.git`, `export h=.husky`), GIT_DIR and GIT_COMMON_DIR; and
+    whether a substitution of it names one (`$(git rev-parse --git-dir)`)."""
+    names = set(GIT_FOLDER_VARIABLES)
+    for _, words in commands:
+        rest = unwrapped(list(words))[0] if words else []
+        setting = bool(rest) and program_of(rest[0]) in SETS_NAMES
+        for word in words:
+            found = SET_NAME.match(word) if isinstance(word, Assignment) or setting else None
+            if found and folder_named(word[found.end() :], folder):
+                names.add(found.group(1))
+    return frozenset(names), any(folder_named(body, folder) for body in inside)
+
+
+def written_there(
+    words: Sequence[str], given: Sequence[str], folder: str, made: tuple[frozenset[str], bool]
+) -> bool:
+    """Whether a command that writes names a `.git` or the hooks folder (git_folder_written): as
+    a file it writes by redirection, or among the words it is `given` (a command that writes
+    itself: all but what it leaves out, `--exclude=.git`); by name, or by a variable or a
+    substitution `made` one (made_there)."""
+    checked: list[str] = []
+    skip = False
+    for at, word in enumerate(words):
+        if skip:
+            skip = False
+        elif isinstance(word, Redirecting) and ">" in word[word.at :]:
+            target = word[word.at :].lstrip("<>&|")
+            skip = not target
+            checked.append(target or (words[at + 1] if at + 1 < len(words) else ""))
+    skip = False
+    for word in given:
+        if skip:
+            skip = False
+        elif isinstance(word, Redirecting):
+            skip = not word[word.at :].lstrip("<>&|")  # (Its file, read above or read only.)
+        elif LEAVES_OUT.match(word):
+            skip = LEAVES_OUT.fullmatch(word) is not None
+        else:
+            checked.append(word)
+    names, substituted = made
+    for word in checked:
+        if folder_named(word, folder) or (substituted and MADE_UP in word):
+            return True
+        if "$" in word and any(
+            (found.group(1) or found.group(2)) in names for found in VARIABLE.finditer(word)
+        ):
+            return True
+    return False
+
+
+def git_work(rest: Sequence[str]) -> bool:
+    """Whether a command is git's ordinary work (GIT_WORK, a plain init among it), whatever
+    repository it works in (`--git-dir`, `-C`: git_folder_elsewhere reads where), not set to run
+    a command (`-c`)."""
+    if not rest or program_of(rest[0]) != "git":
+        return False
+    sub, given, own = git_command_given(rest)
+    return sub in GIT_WORK and "-c" not in given and (sub != "init" or init_plain(own))
+
+
+def may_write(command: str) -> bool:
+    """Whether a command of a line, or of what its substitutions run, may write a file: that
+    line's check asks git for its hooks folder (git_folder_written, floor_needs_git)."""
+    lines, seen = [command], 0
+    while seen < len(lines):
+        line, seen = lines[seen], seen + 1
+        try:
+            parsed = shell_commands(line, True)
+        except TooComplexError:
+            return True
+        if parsed is None:
+            return True
+        for _, words in parsed[0]:
+            rest = unwrapped(list(words))[0] if words else []
+            program = program_of(rest[0]) if rest else ""
+            if words and (
+                writes_to_file(words)
+                or not (writes_nothing(rest) or program in GIT_FOLDER_SPARED or git_work(rest))
+            ):
+                return True
+        lines += parsed[1]
+        if len(lines) > MOST_NESTED * 8:
+            return True
+    return False
+
+
+def git_folder_named(text: str) -> bool:
+    """Whether a text names a `.git` or git's folder (`--git-dir`, GIT_DIR…), in time linear in
+    it."""
+    low = text.lower()
+    return ("git" in low) and bool(GIT_PART.search(text)) and not GIT_EXCLUDES.search(text)
+
+
+def folder_named(text: str, folder: str | None) -> bool:
+    """Whether a word or a line names a `.git` (but its ignore list), or the hooks folder
+    core.hooksPath sets (`folder`)."""
+    if git_folder_named(text) or hooks_named(text):
+        return True
+    return bool(folder) and bool(hooks_folder_pattern(folder).search(text))
+
+
+@functools.lru_cache(maxsize=8)
+def hooks_folder_pattern(folder: str) -> re.Pattern[str]:
+    """A hooks folder's path (`.husky`, `tools/hooks`) as a line names it: its parts, whole."""
+    parts = r"/+".join(re.escape(part) for part in folder.split("/") if part)
+    return re.compile(rf"(?:^|[\s/'\"=:;&|(`<>,{{]){parts}(?=[\s/'\";&|)`<>,}}]|$)", re.IGNORECASE)
+
+
+def hooks_folder_set(cwd: str) -> str:
+    """The hooks folder a checkout's git configuration sets (core.hooksPath), as a line names it:
+    a relative one as it is (husky's `.husky/_` as `.husky`, whose hooks it runs), an absolute
+    one by its last part; "" for none, or where git can't say. Asked of git once a folder during
+    a check (remotes_of)."""
+    cache = HOOKS_FOLDERS.get()
+    if cache is not None and cwd in cache:
+        return cache[cwd]
+    found = None
+    if cwd and not UNSETTLED.search(cwd):
+        found = git_output(["-C", cwd, "config", "--get", "core.hooksPath"], 4096)
+    folder = ""
+    if found is not None and found[0] == 0:
+        value = found[1].decode(errors="surrogateescape").strip().rstrip("/")
+        value = value.removesuffix("/_")
+        if value.startswith(("/", "~")):
+            value = value.rsplit("/", 1)[-1]
+        value = value.removeprefix("./")
+        folder = value if value.strip("./~") else ""
+    if cache is not None:
+        cache[cwd] = folder
+    return folder
 
 
 def floor_denial(
@@ -9635,6 +9848,7 @@ def floor_denial(
         (LIFTED, LIFTED.set(lifted)),
         (WANTED, WANTED.set(wanted)),
         (OWN_BRANCHES, OWN_BRANCHES.set(frozenset(own))),
+        (HOOKS_FOLDERS, HOOKS_FOLDERS.set({})),
     )
     try:
         if kind == "mcp":
@@ -10598,6 +10812,8 @@ def floor_needs_git(request: Any) -> bool:
     command = getattr(request, "full_command_text", "") or ""
     if getattr(request, "kind", "") != "shell":
         return False
+    if may_write(command):
+        return True  # (Its hooks folder: git_folder_written.)
     unquoted = squashed(command)
     if re.search(r"\bgh\b", unquoted):
         return True

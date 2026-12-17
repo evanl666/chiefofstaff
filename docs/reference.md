@@ -2224,10 +2224,15 @@ a repository the same line clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
-configuration that runs a command: `core.hooksPath`, a hook written into `.git/hooks` however the
-line names it, `--template` given to `git init` or `clone`, a `!` alias, a pager…; gh or git
-copied or renamed, a GraphQL query read from a file): the worker writes it plainly, and then it is
-read as any other. Reading the hooks and removing one still run. A function's body and an
+configuration that runs a command: `core.hooksPath`, a hook written into `.git/hooks` (named
+plainly, by a pattern or a variable, or as `git rev-parse` gives it) or into the folder your
+checkout's `core.hooksPath` sets (husky's `.husky`), anything a command writes into a `.git` it
+names or has `cd`'d into (its `config`, an archive unpacked there, a `.git` copied in, a gitfile),
+`--template` given to `git init` or `clone`, a `!` alias, a pager…; gh or git copied or renamed,
+a GraphQL query read from a file): the worker writes it plainly, and then it is read as any other.
+Reading the hooks and `.git`, removing a file there, git's own commands and `.git/info/exclude`
+still run; what a script or another program writes there without the line naming it isn't read
+(husky's own install). A function's body and an
 alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
 `function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
 x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole
@@ -2803,7 +2808,9 @@ the model.
   files or point git elsewhere (all but a `cd`, a program that only reads or prints, its output to
   no file, and git's ordinary work: a plain `init`, `add`, `commit`, `status`, `fetch`, `rebase`…),
   which covers a `.git` replaced however it's named, a gitfile, `git init --separate-git-dir` or
-  `clone`, archives, inline programs and the folder itself swapped; or `GIT_…` set on the push.
+  `clone`, archives, inline programs and the folder itself swapped; or `GIT_…` set on the push. (A
+  command that writes into a `.git` it names is refused at once, whatever it pushes: see *A line
+  the check can't read*.)
   Its card says it waits for what runs before it, and the worker is told to run the push in a line
   of its own, where it's judged as any push is. A push of the worker's own branch runs as ever.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for

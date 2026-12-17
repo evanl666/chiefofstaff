@@ -46,13 +46,18 @@
   are ended keeps its own.
 - **A long line that repeats one command is checked about as fast as plain words** (it took up to 4
   times as long: 30,000 `PATH=…;`, or 12,500 of the same braced words).
-- **A worker can't write a git hook.** A hook is code git runs at a later push, commit or
-  checkout, which Chief of Staff's check never reads. Setting `core.hooksPath` was refused, but
+- **A worker can't write a git hook, or into `.git`.** A hook is code git runs at a later push,
+  commit or checkout, which Chief of Staff's check never reads; so is a filter or a hooks folder
+  written into `.git/config`. Setting `core.hooksPath` was refused, but
   `echo … > .git/hooks/pre-push` (or `cp`, `ln`, `tee`, `chmod` there) and then `git push` ran it
-  unread. Now a line that writes into a repository's hooks folder, however it names it, or gives
-  `git init` or `git clone` a `--template` to copy hooks from, is refused the same way, and the
-  worker is told to run those commands itself. Reading the hooks (`ls`, `cat`) and removing one
-  still run.
+  unread. Now these are refused the same way, and the worker is told to run those commands itself: a
+  line that writes into the hooks folder (`.git/hooks`, named plainly, by a pattern or a variable,
+  or as `git rev-parse` gives it; or the folder your checkout's `core.hooksPath` sets, such as
+  husky's `.husky`); a command that writes into a `.git` it names, or after a `cd` there (its
+  `config`, an archive unpacked there, a `.git` copied in or a gitfile written, which waited for one
+  OK before); and `--template` given to `git init` or `git clone`. Reading them, removing a file
+  there, git's own commands and `.git/info/exclude` still run. What a script or another program
+  writes there without the line naming it, such as husky's own install, isn't read.
 - **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment,
   as `env` and `printenv` do, refused already. Chief of Staff puts no GitHub token in a worker's
   environment, but a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells

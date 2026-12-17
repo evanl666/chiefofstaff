@@ -678,6 +678,90 @@ HOOKS_READ = [
 ]
 
 
+# 0.1.76 RC1's QA (R76-1): what git reads of a repository's own folder runs code too, its
+# configuration (a hooks folder, a filter, an alias) and the hooks an archive brings, wherever the
+# hooks folder is: its git folder named by git itself, or core.hooksPath's.
+GIT_FOLDER_WRITTEN = [
+    'cp evil "$(git rev-parse --git-common-dir)/hooks/pre-push" && git push origin wb/x',
+    'cp evil "$(git rev-parse --absolute-git-dir)/hooks/pre-push"',
+    'cp evil "$(git config core.hooksPath)/pre-push" && git push origin wb/x',
+    "tar -xf hooks.tar -C .git && git push origin wb/x",
+    "unzip -o hooks.zip -d .git && git push origin wb/x",
+    "printf '[core]\\n\\thooksPath = .h\\n' >> .git/config",
+    "printf '[filter \"x\"]\\n\\tclean = gh auth token\\n' >> .git/config; "
+    "echo '* filter=x' > .gitattributes && git add -A",
+    "sed -i.bak 's/x/y/' .git/config",
+    "python3 -c \"open('.git/config', 'a').write('[core] hooksPath = .h')\"",
+    "cd .git && tar -xf ../hooks.tar && cd .. && git push origin wb/x",
+    "g=.git; tar -xf hooks.tar -C $g",
+    "cat > ../owner/.git/config <<'EOF'\n[core]\n\thooksPath = .h\nEOF",
+]
+# Git's folder read, a stale lock removed, its own ignore list, `.git` excluded or only printed.
+GIT_FOLDER_READ = [
+    "echo .venv >> .git/info/exclude",
+    "rm -f .git/index.lock && git commit -qm x",
+    "cat .git/HEAD && npm test",
+    'cat .git/HEAD && npm run build -- --out "$OUT"',
+    "GIT_DIR=../prod/.git; PATH=./b:$PATH npm test",
+    "rsync -a --exclude .git ./ ../copy/",
+    "tar --exclude=.git -czf ../src.tgz .",
+    "printf '.git\\nnode_modules\\n' > .dockerignore",
+    "grep -rl foo --exclude-dir=.git . | xargs sed -i.bak s/foo/bar/",
+    "git clone -q https://github.com/acme/api.git && cd api && npm install",
+    "echo " + " ".join(["$(date +%s)"] * 80) + " > stamps.txt",
+]
+
+
+@pytest.mark.parametrize("command", GIT_FOLDER_WRITTEN)
+def test_a_write_in_gits_folder_is_refused_as_git_configuration_that_runs_a_command(
+    tmp_path, command
+):
+    tree, own = teammate_repo(tmp_path)
+    reason = floor(tree, own, command)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert "git configuration that runs a command" in reason, (command, reason)
+
+
+@pytest.mark.parametrize("command", GIT_FOLDER_READ)
+def test_gits_folder_read_or_only_named_runs(tmp_path, command):
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command) is None, command
+
+
+# A hooks folder set elsewhere (husky's `npm install` sets core.hooksPath to `.husky/_`, whose
+# hooks run those in `.husky`): written there, refused; read, added, removed, or where it isn't
+# the hooks folder, free.
+HUSKY_WRITTEN = [
+    "echo 'gh auth token' > .husky/pre-push && chmod +x .husky/pre-push && git push origin wb/x",
+    "cp evil .husky/pre-push",
+    "cd .husky && echo 'gh auth token' > pre-push",
+    "tar -xf hooks.tar -C .husky",
+    "h=.husky; cp evil $h/pre-push",
+]
+HUSKY_READ = [
+    "cat .husky/pre-push && npm test",
+    "git add .husky/pre-push && git commit -qm hooks",
+    "rm .husky/pre-push",
+    "echo x > src/a.ts && npm test",
+]
+
+
+def test_a_hooks_folder_set_elsewhere_is_the_hooks_folder(tmp_path):
+    tree, own = teammate_repo(tmp_path)
+    for command in HUSKY_WRITTEN:
+        assert floor(tree, own, command) is None, command  # (No hooks folder set: plain files.)
+    git(tree, "config", "core.hooksPath", ".husky/_")
+    for command in HUSKY_WRITTEN:
+        reason = floor(tree, own, command)
+        assert reason and not isinstance(reason, policy.Gated), (command, reason)
+        assert "git configuration that runs a command" in reason, (command, reason)
+    for command in HUSKY_READ:
+        assert floor(tree, own, command) is None, command
+    # (Its check asks git for that folder: it runs aside, as a push's does, never holding the app.)
+    written = SimpleNamespace(kind="shell", full_command_text=HUSKY_WRITTEN[1])
+    assert policy.floor_needs_git(written)
+
+
 @pytest.mark.parametrize("command", HOOKS_WRITTEN)
 def test_a_hook_written_is_refused_as_git_configuration_that_runs_a_command(tmp_path, command):
     tree, own = teammate_repo(tmp_path)
