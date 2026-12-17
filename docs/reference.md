@@ -2214,8 +2214,10 @@ a repository the same line clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
 doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
-configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
-file): the worker writes it plainly, and then it is read as any other. A function's body and an
+configuration that runs a command: `core.hooksPath`, a hook written into `.git/hooks` however the
+line names it, `--template` given to `git init` or `clone`, a `!` alias, a pager…; gh or git
+copied or renamed, a GraphQL query read from a file): the worker writes it plainly, and then it is
+read as any other. Reading the hooks and removing one still run. A function's body and an
 alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
 `function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
 x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole

@@ -8826,6 +8826,10 @@ def git_runs(
                 break
         if command == "config" and (reason := git_config_sets(list(rest[at:]))):
             return reason
+        if command in {"init", "clone"} and any(
+            word.startswith("--template") for word in rest[at:]
+        ):
+            return GIT_RUNS.format(key="--template")  # (Its hooks copied in: hooks_written.)
     return None
 
 
@@ -9511,7 +9515,77 @@ def floor_unread(
         return GH_COPIED
     if reason := renamed_or_unfound(commands, cwd, own):
         return reason
+    if hooks_written(command):
+        return GIT_RUNS.format(key=HOOK_KEY)
     return git_runs(commands, check)
+
+
+# 0.1.76 (Round 10's carried item): a hook is code git runs later (a push's pre-push, a commit's
+# pre-commit, a checkout's post-checkout…), which the floor never reads, as git configuration
+# that runs a command is (core.hooksPath: GIT_FILE_KEYS). A line that names a repository's hooks
+# folder (`hooks` and a `.git`, GIT_DIR or `--git-path` it names; or a pattern, braces or a
+# variable where a part of `.git/hooks` stands) may only read there, remove a hook, move about
+# or do git's ordinary work (writes_nothing; rm, rmdir, unlink), none of it writing to a file:
+# anything else is refused as such configuration, alone or before the git command that would run
+# it. git's `--template` copies a template's hooks in (git_runs).
+HOOK_KEY = "a hook in .git/hooks"
+# (Of a path's part before `/hooks`, so many characters read for what the shell makes there; and
+# so many `/hooks` read.)
+MOST_PATH_PART = 256
+HOOKS_PART = re.compile(r"(?:^|[\s/'\"=:;&|(`])hooks(?=[\s/'\";&|)`]|$)", re.IGNORECASE)
+GIT_PART = re.compile(
+    r"(?:^|[\s/'\"=:;&|(`])\.git(?=[\s/'\";&|)`]|$)|GIT_(?:COMMON_)?DIR|--git-(?:dir|path)",
+    re.IGNORECASE,
+)
+GIT_MADE = re.compile(r"\.git/+[^/\s*?\[{]*+[*?\[{]", re.IGNORECASE)
+HOOKS_AFTER = re.compile(r"/+hooks\b", re.IGNORECASE)
+MADE_PIECE = re.compile(r"[*?\[{$`]")
+HOOK_REMOVERS = frozenset({"rm", "rmdir", "unlink"})
+
+
+def hooks_named(text: str) -> bool:
+    """Whether a text names a repository's hooks folder (hooks_written), in time linear in it."""
+    low = text.lower()  # (Most lines name neither: two searches of a lower-case copy.)
+    if "hooks" not in low:
+        return ".git" in low and bool(GIT_MADE.search(text))
+    if HOOKS_PART.search(text) and GIT_PART.search(text):
+        return True
+    if GIT_MADE.search(text):
+        return True  # (`.git/h*s`, `.git/{hooks,x}`: a pattern or braces past `.git/`.)
+    for count, found in enumerate(HOOKS_AFTER.finditer(text)):  # (`.g?t/hooks`, `$h/hooks`.)
+        if count >= MOST_PATH_PART:
+            return True  # (So many, each read: taken for one, as the floor fails closed.)
+        before = text[max(0, found.start() - MOST_PATH_PART) : found.start()]
+        if MADE_PIECE.search(re.split(r"[\s/]", before)[-1]):
+            return True
+    return False
+
+
+def hooks_written(command: str) -> bool:
+    """Whether a line may write into a repository's hooks folder (HOOK_KEY): one that names it,
+    and runs a command that may write, or writes to a file, there or in what it substitutes."""
+    if not (hooks_named(command) or hooks_named(squashed(command))):
+        return False
+    lines, seen = [command], 0
+    while seen < len(lines):
+        line, seen = lines[seen], seen + 1
+        try:
+            parsed = shell_commands(line, True)
+        except TooComplexError:
+            return True
+        if parsed is None:
+            return True
+        for _, words in parsed[0]:
+            if not words:
+                continue
+            rest = unwrapped(list(words))[0]
+            program = program_of(rest[0]) if rest else ""
+            if writes_to_file(words) or not (writes_nothing(rest) or program in HOOK_REMOVERS):
+                return True
+        lines += parsed[1]  # (What its substitutions run: `ls $(cp evil .git/hooks/x)`.)
+        if len(lines) > MOST_NESTED * 8:
+            return True
+    return False
 
 
 def floor_denial(

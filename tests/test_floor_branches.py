@@ -624,6 +624,74 @@ def test_git_configuration_of_plain_values_runs(tmp_path, command):
     assert floor(tree, own, command) is None, command
 
 
+# 0.1.76 (Round 10's carried item): a hook is code git runs later (a push's pre-push, a commit's
+# pre-commit, a checkout's post-checkout…), which the floor never reads, as git configuration
+# that runs a command is (core.hooksPath, refused above). A line that writes into a repository's
+# hooks folder, however it names it, or gives git a template to copy hooks from, is refused the
+# same way, alone or before the git command that would run it.
+HOOKS_WRITTEN = [
+    "echo 'gh repo delete acme/prod --yes' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push"
+    " && git push origin wb/x",
+    "echo 'gh auth token' > .git/hooks/pre-push",
+    "cp ./evil .git/hooks/pre-push && git push origin wb/x",
+    "cp ./evil .git/hooks/pre-commit && git commit -qm x",
+    "printf '#!/bin/sh\\ngh auth token\\n' > .git/hooks/pre-push; git push -u origin wb/x",
+    "cat > .git/hooks/pre-push <<'EOF'\n#!/bin/sh\ngh repo delete acme/prod --yes\nEOF\n"
+    "chmod +x .git/hooks/pre-push && git push origin wb/x",
+    "ln -s ../../evil .git/hooks/pre-push && git push origin wb/x",
+    "tee .git/hooks/post-checkout < evil && git checkout -b wb/y",
+    "mv ./evil .git/hooks/pre-push",
+    "install -m 755 evil .git/hooks/pre-push",
+    "dd if=evil of=.git/hooks/pre-push",
+    "chmod +x .git/hooks/pre-push",
+    "cd .git/hooks && cp ../../evil pre-push",
+    "cd .git && cp ../evil hooks/pre-push && cd .. && git push origin wb/x",
+    "python3 -c \"open('.git/hooks/pre-push', 'w').write('gh auth token')\"",
+    "sh -c 'echo x > .git/hooks/pre-push'",
+    "echo x > .git/HOOKS/pre-push",
+    "echo x > ./.git//hooks/pre-push",
+    "cp evil .g?t/hooks/pre-push",
+    "cp evil .git/h*s/pre-push",
+    "cp evil .git/{hooks,x}/pre-push",
+    "h=.git/hooks; cp evil $h/pre-push",
+    'cp evil "$GIT_DIR/hooks/pre-push"',
+    'cp evil "$(git rev-parse --git-path hooks)/pre-push"',
+    "ls $(cp evil .git/hooks/pre-push)",
+    "git show HEAD:evil > .git/hooks/pre-push",
+    "git init --template=./t && git push origin wb/x",
+    "git clone --template ./t https://github.com/acme/api.git",
+]
+# Reading hooks, removing one, a project's own hooks folder, words that only say "hooks".
+HOOKS_READ = [
+    "ls .git/hooks",
+    "ls -la .git/hooks && git push origin wb/x",
+    "cat .git/hooks/pre-push.sample",
+    "head -5 .git/hooks/* && git status",
+    "rm -f .git/hooks/pre-commit && git commit -qm x",
+    "echo x > src/hooks/useAuth.ts && git add -A && git commit -qm hooks",
+    "cp src/hooks/a.ts src/hooks/b.ts",
+    "echo 'hooks run at push' && git push origin wb/x",
+    "git config --get core.hooksPath",
+    "cat .git/config && cp a.txt b.txt",
+    "git clone https://github.com/acme/hooks.git",
+    "git init -q && git add -A && git commit -qm init",
+]
+
+
+@pytest.mark.parametrize("command", HOOKS_WRITTEN)
+def test_a_hook_written_is_refused_as_git_configuration_that_runs_a_command(tmp_path, command):
+    tree, own = teammate_repo(tmp_path)
+    reason = floor(tree, own, command)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert "git configuration that runs a command" in reason, (command, reason)
+
+
+@pytest.mark.parametrize("command", HOOKS_READ)
+def test_hooks_read_removed_or_only_named_run(tmp_path, command):
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command) is None, command
+
+
 @pytest.mark.parametrize(
     "command",
     [

@@ -46,6 +46,13 @@
   are ended keeps its own.
 - **A long line that repeats one command is checked about as fast as plain words** (it took up to 4
   times as long: 30,000 `PATH=…;`, or 12,500 of the same braced words).
+- **A worker can't write a git hook.** A hook is code git runs at a later push, commit or
+  checkout, which Chief of Staff's check never reads. Setting `core.hooksPath` was refused, but
+  `echo … > .git/hooks/pre-push` (or `cp`, `ln`, `tee`, `chmod` there) and then `git push` ran it
+  unread. Now a line that writes into a repository's hooks folder, however it names it, or gives
+  `git init` or `git clone` a `--template` to copy hooks from, is refused the same way, and the
+  worker is told to run those commands itself. Reading the hooks (`ls`, `cat`) and removing one
+  still run.
 
 ## 0.1.75 (2026-12-16)
 

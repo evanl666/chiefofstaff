@@ -2069,7 +2069,10 @@ def test_a_new_repositorys_first_push_runs_at_once_where_it_adds_the_remote(tmp_
 @pytest.mark.parametrize("command", INIT_HELD)
 def test_a_git_init_that_points_elsewhere_still_holds_the_push(command, created):
     reason = floor(command, created, repos=("evanl666/america-life",))
-    assert isinstance(reason, policy.Gated), (command, reason)
+    if "--template" in command:  # (0.1.76: its hooks copied in, refused at once: hooks_written.)
+        assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    else:
+        assert isinstance(reason, policy.Gated), (command, reason)
 
 
 @pytest.mark.parametrize("command", ROUTED)
