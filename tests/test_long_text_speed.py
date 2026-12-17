@@ -1095,6 +1095,59 @@ def test_a_run_of_functions_is_read_once_a_kind_of_its_parts(monkeypatch):
     assert counted["read"] <= 8 and counted["scripts"] <= 8, counted
 
 
+# What the floor's readers ask of each command of a line (its name, its assignments, what it
+# runs past env or xargs, the code it defines, whether it changes which program runs).
+COMMAND_READS = (
+    "command_name", "assigned", "unwrapped", "defined_values", "programs_changed",
+    "redirection_free",
+)  # fmt: skip
+
+
+def test_a_run_of_the_same_command_is_read_once_a_reader(monkeypatch):
+    """0.1.76 (v0.1.75's CI, Long texts at full size): a PATH set again and again took the floor
+    5.96 times what plain words took at 450,000 characters (LINE_COST 5), each of its 30,000
+    commands read anew by each of the floor's readers. A command that repeats the one before it
+    (its very words: a stretch the line repeats, read once) is read once a reader: counted,
+    whatever the machine."""
+    line = LINE_SHAPES["a PATH set again and again"](50_000)
+    counted = dict.fromkeys(COMMAND_READS, 0)
+
+    def counting(name, read):
+        def reading(*given, **options):
+            counted[name] += 1
+            return read(*given, **options)
+
+        return reading
+
+    for name in COMMAND_READS:
+        monkeypatch.setattr(policy, name, counting(name, getattr(policy, name)))
+    LINE_SCANS["the floor"](line)
+    assert all(count <= 32 for count in counted.values()), counted
+
+
+def test_a_word_given_again_is_read_once(monkeypatch):
+    """0.1.76: words of brace groups took the floor 3.2 times what plain words took at 450,000
+    characters, each of `cat`'s 12,500 words looked up on disk (gh_copied) and the place each of
+    its forms reaches read (credential_paths) anew. A word read already, with as much room left
+    for its braces, is read once: counted, whatever the machine."""
+    line = LINE_SHAPES["words of brace groups"](50_000)
+    counted = {"tool_of": 0, "path_reached": 0}
+    tool_of, path_reached = policy.tool_of, policy.path_reached
+
+    def looking(place):
+        counted["tool_of"] += 1
+        return tool_of(place)
+
+    def reaching(word, here):
+        counted["path_reached"] += 1
+        return path_reached(word, here)
+
+    monkeypatch.setattr(policy, "tool_of", looking)
+    monkeypatch.setattr(policy, "path_reached", reaching)
+    LINE_SCANS["the floor"](line)
+    assert counted["tool_of"] <= 8 and counted["path_reached"] <= 32, counted
+
+
 @pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in LINE_SHAPES])
 def test_a_workers_command_line_at_200k_and_450k(shape):
     """At 20,000 and 200,000 characters, then 45,000 and 450,000 (a line may hold 500,000)."""

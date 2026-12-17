@@ -229,6 +229,18 @@ def command_name(words: list[str]) -> tuple[str, int]:
     return (words[index], index + 1) if index < len(words) else ("", len(words))
 
 
+def same_words(words: Sequence[str], before: Sequence[str] | None) -> bool:
+    """Whether a command's words are the very words of the command before it, one by one: a
+    stretch a line repeats is read once (words_of), so a reader that read the one before passes
+    it at once where reading it again adds nothing (0.1.76: a PATH set again and again, 30,000
+    times, each command read anew by each reader)."""
+    if words is before:
+        return True
+    if not words or before is None or len(words) != len(before) or words[0] is not before[0]:
+        return False
+    return len(words) == 1 or all(word is was for word, was in zip(words, before, strict=True))
+
+
 def named(text: str) -> tuple[dict[str, int], dict[str, int]]:
     """How often each name stands in a text as a whole word, anywhere (in quotes, comments,
     heredocs too); and how often of those as a variable read (`$NAME`, `${NAME}`)."""
@@ -890,12 +902,28 @@ def text_words(text: str) -> tuple[str, ...]:
 def words_of(text: str) -> list[str]:
     """text_words' reading of a text: a long one a stretch at a time."""
     spaces = text.count(" ") + text.count("\t") + text.count("\r")
+    separators = sum(map(text.count, SEPARATORS))
     if (
         len(text) < STRETCH_FROM
-        or spaces + 2 * sum(map(text.count, SEPARATORS)) >= MOST_TOKENS
+        or spaces + separators >= MOST_TOKENS
         or (("=(" in text or "[" in text) and ACROSS.search(text))
     ):
         return words_read(text)
+    if spaces + 2 * separators < MOST_TOKENS:
+        return stretch_read(text)
+    # (By the count above, which takes each separator for a word's end too, it may hold
+    # MOST_TOKENS words: 30,000 `PATH=/x:$PATH;`, 0.1.76. Read a stretch at a time while under
+    # them; where that raises, or reaches them, the whole text is read as before, and says what
+    # it is.)
+    try:
+        return stretch_read(text, MOST_TOKENS)
+    except (ValueError, TooComplexError):
+        return words_read(text)
+
+
+def stretch_read(text: str, most: int | None = None) -> list[str]:
+    """words_of's reading of a text a stretch at a time; TooComplexError once it has `most`
+    words."""
     words: list[str] = []
     # (A short stretch the text holds again, read once: a run of `function f { ls; }` was read
     # one stretch at a time, each anew, 0.1.75.)
@@ -909,6 +937,8 @@ def words_of(text: str) -> list[str]:
             words += read.setdefault(stretch, words_read(stretch))
         if run:
             words.append(Separator(run))
+        if most is not None and len(words) >= most:
+            raise TooComplexError
     return words
 
 
@@ -1172,6 +1202,14 @@ def commands_parsed(
     current: list[str] = []
     joiner = ""
     index = 0
+    before: list[Any] = [None, None]  # (A command's words, and them without redirections.)
+
+    def free(words: list[str]) -> list[str]:
+        was = before[0]  # (Read once a run of the same: same_words.)
+        if not (was and words and words[0] is was[0] and same_words(words, was)):
+            before[:] = words, redirection_free(words)
+        return before[1]
+
     while index < len(tokens):
         word = tokens[index]
         index += 1
@@ -1190,11 +1228,11 @@ def commands_parsed(
             index += 1
             continue
         if current:
-            commands.append((joiner, current if whole else redirection_free(current)))
+            commands.append((joiner, current if whole else free(current)))
             current, joiner = [], ""
         joiner += word
     if current:
-        commands.append((joiner, current if whole else redirection_free(current)))
+        commands.append((joiner, current if whole else free(current)))
     elif whole and joiner:
         commands.append((joiner, []))
     return tuple((joiner, tuple(words)) for joiner, words in commands), tuple(inside)
@@ -3804,7 +3842,11 @@ def defined_values(words: Sequence[str]) -> list[str]:
 def definitions_unread(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
     """Whether a line defines code the floor can't read whole (defined_values: one that doesn't
     parse, which a later line may end): it fails closed."""
+    before = None
     for words, _ in commands:
+        if words is before:
+            continue  # (The same command again: line_commands keeps one entry for a run.)
+        before = words
         # (What defines none, read past at once: no assignment, no `alias`.)
         if not any(isinstance(word, Assignment) or word.endswith("alias") for word in words):
             continue
@@ -7835,16 +7877,33 @@ def line_standing(command: str) -> tuple[str, frozenset[int], int, frozenset[int
     given_at: set[int] = set()
     changed_at: set[int] = set()
     changed = False
+    # (The command before, and what it was read for: same_words.)
+    before: tuple[str, list[str], bool, str] | None = None
     for at, (joiner, words) in enumerate(parsed[0]):
-        piped = "|" in joiner.replace("||", "")
-        if "()" in joiner.replace(" ", "") or words[:1] == ["function"] or defined_values(words):
-            return WORDS_UNSAID, frozenset(), 0, frozenset(), frozenset()  # (Functions: RC6-3.)
-        given = any(input_given(word) for word in words if isinstance(word, Redirecting))
-        if (given or piped) and (not words or words[0] in COMPOUNDS or ")" in joiner):
-            return WORDS_UNSAID, frozenset(), 0, frozenset(), frozenset()
-        if given or piped:
+        if (
+            before
+            and before[1]
+            and words
+            and words[0] is before[1][0]
+            and joiner == before[0]
+            and same_words(words, before[1])
+        ):
+            _, _, taken, change = before
+        else:
+            piped = "|" in joiner.replace("||", "")
+            if (
+                "()" in joiner.replace(" ", "")
+                or words[:1] == ["function"]
+                or defined_values(words)
+            ):
+                return WORDS_UNSAID, frozenset(), 0, frozenset(), frozenset()  # (Functions: RC6-3.)
+            given = any(input_given(word) for word in words if isinstance(word, Redirecting))
+            if (given or piped) and (not words or words[0] in COMPOUNDS or ")" in joiner):
+                return WORDS_UNSAID, frozenset(), 0, frozenset(), frozenset()
+            taken, change = given or piped, programs_changed(words)
+            before = (joiner, words, taken, change)
+        if taken:
             given_at.add(at)
-        change = programs_changed(words)
         if changed or change == "own":
             changed_at.add(at)
         changed = changed or change == "line"
@@ -7925,7 +7984,11 @@ def gh_refusal(
     commands, inside = parsed
     unquoted = squashed(command)
     said = None
+    before = None  # (The command before, when it only set variables to plain words.)
     for index, (_, words) in enumerate(commands):
+        if before and words and words[0] is before[0] and same_words(words, before):
+            continue  # (Set again, as known and its code read already.)
+        before = None
         if inside and any(MADE_UP in word for word in words):
             said = said or said_commands(command)
             words = list(said[index]) if said else words  # (RC6-1: `"$(cat <<'EOF'` … `)"`.)
@@ -7939,6 +8002,7 @@ def gh_refusal(
             for text in defined_values(words):  # (`functions[f]='gh …'`: RC6-3.)
                 if reason := gh_refusal(text, own, depth + 1, known):
                     return reason
+            before = None if any(MADE_UP in word for word in words) else words
             continue
         name = program_of(rest[0])
         if name == "gh":
@@ -8126,6 +8190,13 @@ def made_up(name: str) -> bool:
 
 
 @functools.lru_cache(maxsize=64)
+def case_ends(joiner: str) -> bool:
+    """Whether what joins a command to the one before ends a case's patterns (CASE_ENDS: `;;`…),
+    asked once a joiner (a line of thousands of commands, 0.1.76)."""
+    return any(end in joiner for end in CASE_ENDS)
+
+
+@functools.lru_cache(maxsize=64)
 def line_commands(command: str) -> tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]:
     """Each simple command a line runs, in order: its words, and what it runs past `env`,
     `nice`, `xargs`… (unwrapped); and those it runs in turn (`sh -c`, `eval`, `$(…)`),
@@ -8141,16 +8212,23 @@ def line_commands(command: str) -> tuple[tuple[tuple[str, ...], tuple[str, ...]]
             return
         commands, inside = parsed
         patterns = False
+        # (The command before: its words, what it runs, its scripts, whether a case: same_words.)
+        before: tuple[list[str], tuple[tuple[str, ...], tuple[str, ...]], list[str], bool]
+        before = ([], ((), ()), [], False)
         for joiner, words in commands:
             # (A case's patterns, `;; *)`, `a|b)`: what the commands after `)` run is read.)
-            patterns = any(end in joiner for end in CASE_ENDS) or (patterns and joiner == "|")
+            patterns = case_ends(joiner) or (patterns and joiner == "|")
             if patterns:
                 continue
-            rest, xargs = unwrapped(words)
-            patterns = rest[:1] == ["case"]
-            found.append((tuple(words), tuple(rest)))
-            _, script = code_of(rest, False, xargs)
-            for inner in [*([] if script is None else [script]), *inner_scripts(words)]:
+            was = before[0]
+            if not (was and words and words[0] is was[0] and same_words(words, was)):
+                rest, xargs = unwrapped(words)
+                _, script = code_of(rest, False, xargs)
+                scripts = [*([] if script is None else [script]), *inner_scripts(words)]
+                before = (words, (tuple(words), tuple(rest)), scripts, rest[:1] == ["case"])
+            _, ran, scripts, patterns = before
+            found.append(ran)
+            for inner in scripts:
                 walk(inner, depth + 1)
         for body in inside:
             if ARITHMETIC.fullmatch(body):  # (`$((17*23))`: no command; `$(…)` in it runs.)
@@ -8174,7 +8252,11 @@ def names_unread(
     node npm; do $t`: but never git's or gh's), else read by what it is given (maybe_tool). A
     made-up word whose next words push or write to GitHub (`caffeinate $G push`) too."""
     known: dict[str, list[str]] = {}
+    before = None
     for words, rest in commands:
+        if words is before:
+            continue  # (The same again, line_commands' one entry: what it sets, set already.)
+        before = words
         if words[:1] == ("for",) and words[2:3] == ("in",):
             values = list(words[3:])
             literal = all(not UNSETTLED.search(value) for value in values)
@@ -8468,6 +8550,7 @@ def gh_copied(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], line:
     """Whether a line copies or links gh or git (a path that is theirs, or what a lookup of
     them makes: `cp "$(command -v gh)" ./g`; the line read for one only where that matters)."""
     looked_up: bool | None = None
+    looked: set[str] = set()  # (Each path looked up once: `cat` given thousands, 0.1.76.)
     for _, rest in commands:
         if not rest or program_of(rest[0]) not in TOOL_COPIERS:
             continue
@@ -8483,8 +8566,11 @@ def gh_copied(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], line:
                 continue
             if program_of(word) in {"gh", "git"} and word.startswith(("/", "~")):
                 return True
+            if word in looked:
+                continue
             if tool_of(str(Path(cwd) / Path(word).expanduser())):
                 return True
+            looked.add(word)
     return False
 
 
@@ -8508,7 +8594,11 @@ def renamed_or_unfound(
             paths[value] = path_folders(value, cwd)
         return paths[value]
 
+    before = None
     for words, rest in commands:
+        if words is before:
+            continue  # (The same again, line_commands' one entry: its PATH, set already.)
+        before = words
         given = assigned(words[: len(words) - len(rest)]) if len(words) > len(rest) else {}
         program = program_of(rest[0]) if rest else ""
         if not rest or program in {"export", "declare", "typeset", "readonly"}:
@@ -8695,7 +8785,11 @@ def git_runs(
     (GIT_EDITORS, `-c core.editor`) is read as a line of the line's own (`check`):
     `GIT_SEQUENCE_EDITOR="sed -i …" git rebase -i` runs, as `sed -i …` would."""
     exported: dict[str, str] = {}
+    before = None
     for words, rest in commands:
+        if words is before:
+            continue  # (The same again, line_commands' one entry: what it exports, exported.)
+        before = words
         given = assigned(words[: len(words) - len(rest)])
         if not rest or program_of(rest[0]) in {"export", "declare", "typeset", "readonly"}:
             exported |= given | (assigned(rest[1:]) if rest else {})
@@ -8789,8 +8883,12 @@ def spoken(command: str) -> str:
             current.append(token)
     segments.append((current, ""))
     kept: list[str] = []
+    before: tuple[list[str], str] = ([], "")  # (A command's name, read once a run: same_words.)
     for index, (words, after) in enumerate(segments):
-        name = program_of(command_name(redirection_free(words))[0]) if words else ""
+        was = before[0]
+        if not (was and words and words[0] is was[0] and same_words(words, was)):
+            before = (words, program_of(command_name(redirection_free(words))[0]) if words else "")
+        name = before[1]
         piped = "|" in after.replace("||", "")
         sink = ""
         if (
@@ -8853,9 +8951,11 @@ def credentials_read(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
     git (`git credential` whatever it asks, a helper run itself: `git credential-osxkeychain
     get`) or the keychain (`security` printing a GitHub item's password: KEYCHAIN_SECRETS with
     `-w`; `dump-keychain -d`, `export`), itself or through a runner (`uv run`, `xargs`)."""
+    before = None
     for _, rest in commands:
-        if not rest:
-            continue
+        if not rest or rest is before:
+            continue  # (The same command again: line_commands keeps one entry for a run.)
+        before = rest
         first = program_of(rest[0])
         for at in [0, *runs_at(rest, first)]:
             program = first if at == 0 else program_of(rest[at])
@@ -9037,7 +9137,11 @@ def credential_paths(
     room, xargs = [LINE_FORMS], handed and bool(XARGS.search(line))
     # (A word that turns git's redaction off says so in the line, unquoted: read only then.)
     traced = "git_trace_redact=" in unquoted
+    before = None  # (The command before, when it only set variables: read already.)
     for words, rest in commands:
+        if words is before:
+            continue  # (The same again: line_commands keeps one entry for a run.)
+        before = None if rest else words
         if traced and any(TRACE_UNREDACTED.match(word) for word in words):
             return GIT_TRACE_SHOWN
         if not rest and env_run(words):
@@ -9063,13 +9167,20 @@ def credential_paths(
         if here is None and not path_words("\n".join(given)):
             continue  # (No word of it a path path_reached reads, none with braces.)
         whole = reads_whole(name, given, xargs)
+        # (A word read with so much room left, none of its forms a credential's place: the room
+        # it left. Read again with as much, it reaches none again: `cat` given thousands, 0.1.76.)
+        read: dict[tuple[str, int], int] = {}
         for word in given:
             if word.startswith("-"):
+                continue
+            if (key := (word, room[0])) in read:
+                room[0] = read[key]
                 continue
             for form in brace_forms(word, room):
                 path = path_reached(form, here)
                 if path is not None and (credential_place(path) or (whole and holds_one(path))):
                     return GIT_CREDENTIALS
+            read[key] = room[0]
     return None
 
 
