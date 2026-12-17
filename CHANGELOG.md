@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.76 (unreleased)
+
+- **Review requests there too.** Coming from 0.1.74, a review request in a repository your
+  *GitHub reviews* didn't watch still starts no review by itself, as before. Settings now offers a
+  way out beside that line, under *Review others' PRs in*: **Review requests there too** has
+  those requests reviewed from now on, in every repository the line names, and says so once.
+  *Every new PR* stays as it is. Before, the only way to keep *Every new PR* and add requests
+  was to add or remove a repository. The Router's note names the action, then exactly what else
+  ends it.
+- **Confirm first or Automatic no longer lifts it by the way.** Changing how reviews are posted
+  used to end that carried-over rule too, and nothing said so. Now only *Review requests there
+  too*, a repository added or removed, or a change of which PRs it reviews ends it.
+
 ## 0.1.75 (2026-12-16)
 
 - **One place for reviews of others' PRs.** Settings → General → Pull requests now holds it all:
