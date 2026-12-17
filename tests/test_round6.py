@@ -36,6 +36,30 @@ def test_internal_ids_in_a_report_are_not_shown_to_the_owner():
     assert owner_words("Slack draft d4d31ea2f waits.", drafts) == "Slack draft waits."
 
 
+def test_a_list_item_that_was_only_an_id_is_left_out():
+    """0.1.72 RC5's live smoke (O-2): a worker's list of the strings it was asked to write, as
+    it wrote them, came out as three lone dashes: an item that held only ids owner_words leaves
+    out was left a bare "-". Such an item goes, its line with it; any other stays as it was."""
+    said = (
+        "Requested strings, exactly as written:\n\n- (ts 1794141072.949527)\n"
+        "- channel_id=#deploys\n- , thread_ts=1794189315.270463\n"
+        "- message ts 1794141072.949527\n- (d4d31ea2f, d939522b7)"
+    )
+    assert owner_words(said, set()) == (
+        "Requested strings, exactly as written:\n\n- the message\n- (d4d31ea2f, d939522b7)"
+    )
+    assert owner_words(said, {"d4d31ea2f", "d939522b7"}) == (
+        "Requested strings, exactly as written:\n\n- the message"
+    )
+    # Numbered or nested, with Windows' line ends; an item with more than its ids keeps the
+    # rest; an item the worker left empty, and one of a commit's hash, stay.
+    assert owner_words("1. (ts 1794141072.949527)\r\n2. Sent it.\r\n", set()) == "2. Sent it.\r\n"
+    nested = "- Sent:\n  * channel_id=#deploys\n  * in the thread"
+    assert owner_words(nested, set()) == "- Sent:\n  * in the thread"
+    kept = "- Sent (ts 1794141072.949527).\n-\n- (deadbeef1)"
+    assert owner_words(kept, {"d4d31ea2f"}) == "- Sent.\n-\n- (deadbeef1)"
+
+
 async def test_a_report_shows_the_owner_no_draft_ids_but_the_router_gets_them(tmp_path):
     harness = Harness(tmp_path / "data")
     runtime = await harness.connect()

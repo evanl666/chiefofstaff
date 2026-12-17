@@ -33,6 +33,10 @@
   worker's chat leave out: a Slack message's timestamp (`ts 1794141072.949527`),
   `channel_id=#deploys`, a draft's id. It shows the same words as the card now; the Router still
   gets the ids, to act on them. Lines from before stay as they were.
+- **No lone dashes in a report's lists.** An item of a worker's list that held only ids the owner
+  doesn't see (a Slack message's timestamp, `channel_id=#deploys`, a draft's id) showed as a bare
+  "-" on its card and in its chat. Such an item is left out now, its line with it, there and on
+  Home; any other item stays as it was.
 
 ## 0.1.75 (2026-12-16)
 

@@ -1446,12 +1446,18 @@ TS_MENTION = re.compile(
     r"(?<!\s)\s*+\b(?:message\s++)?(?:ts|thread_ts|thread)\s*+[=:]?+\s*+\d{10}\.\d{6}\b"
 )
 NAMING = {"the", "a", "this", "that", "your", "my", "its", "slack", "review", "reply"}
+# A list's item on a line of its own ("- ", "* ", "+ ", "1. ", "1) ", indented or not), and what
+# it says; and what in that may be an id owner_words leaves out (a draft's, a Slack message's).
+LIST_ITEM = re.compile(r"(?m)^[ \t]*+(?:[-*+]|\d{1,9}[.)])[ \t]++([^\n]+)(?:\n|\Z)")
+ID_LIKE = re.compile(rf"{DRAFT_ID}|\d{{10}}\.\d{{6}}|channel_id")
 
 
 def owner_words(text: str, drafts: set[str]) -> str:
     """A report as the owner reads it: without the ids of drafts (`drafts`, those that exist:
     not a commit hash that looks like one) and Slack timestamps, which mean nothing to them.
-    Only where an id is: nothing else of the text changes (`main()` stays)."""
+    Only where an id is: nothing else of the text changes (`main()` stays), but for a list's
+    item that held only such ids, which goes, its line with it (0.1.72 RC5's live smoke, O-2:
+    a bare "-" for each)."""
 
     def ours(*found: str) -> bool:
         return all(identifier in drafts for identifier in found)
@@ -1468,15 +1474,25 @@ def owner_words(text: str, drafts: set[str]) -> str:
             return f"{word} draft"  # "the draft d4d31ea2f" -> "the draft"
         return f"{word} the draft".lstrip() if word else "the draft"
 
-    text = IDS_IN_BRACKETS.sub(brackets, text)
-    text = ID_FIRST.sub(lambda m: "(" if ours(m.group(1)) else m.group(0), text)
-    text = ID_LISTED.sub(lambda m: "" if ours(m.group(1)) else m.group(0), text)
-    text = DRAFT_NAMED.sub(named, text)
-    text = DRAFT_NAMED_ZH.sub(lambda m: m.group(1) if ours(m.group(2)) else m.group(0), text)
-    text = SLACK_FIELDS.sub("", text)
-    return TS_MENTION.sub(
-        lambda m: "" if m.group(0).lstrip().startswith("(") else " the message", text
-    )
+    def without_ids(text: str) -> str:
+        text = IDS_IN_BRACKETS.sub(brackets, text)
+        text = ID_FIRST.sub(lambda m: "(" if ours(m.group(1)) else m.group(0), text)
+        text = ID_LISTED.sub(lambda m: "" if ours(m.group(1)) else m.group(0), text)
+        text = DRAFT_NAMED.sub(named, text)
+        text = DRAFT_NAMED_ZH.sub(lambda m: m.group(1) if ours(m.group(2)) else m.group(0), text)
+        text = SLACK_FIELDS.sub("", text)
+        return TS_MENTION.sub(
+            lambda m: "" if m.group(0).lstrip().startswith("(") else " the message", text
+        )
+
+    def item(match: re.Match) -> str:
+        said = match.group(1)
+        return "" if ID_LIKE.search(said) and not without_ids(said).strip() else match.group(0)
+
+    listed = LIST_ITEM.sub(item, text)
+    if listed != text and not text.endswith("\n"):
+        listed = listed.removesuffix("\n")  # (Its last line went: not the line end before it.)
+    return without_ids(listed)
 
 
 SLACK_TS = re.compile(r"\d{10}\.\d{6}")
