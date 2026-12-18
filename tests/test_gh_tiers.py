@@ -2178,10 +2178,13 @@ NEW_FOLDER = "https://github.com/evanl666/america-life.git"
 CD_FIRST_FREE = [
     "cd america-life && git init -q && git add -A && git commit -qm init && git remote add origin "
     f"{NEW_FOLDER} && git push -u origin main",
-    f"cd america-life; git init -q -b main; git remote add origin {NEW_FOLDER};"
-    " git push -u origin main",
+    f"cd america-life && git init -q -b main && git remote add origin {NEW_FOLDER}"
+    " && git push -u origin main",
 ]
 CD_FIRST_HELD = [
+    # (With `;` a `cd` that fails leaves the rest where the line ran: H-P2-1.)
+    f"cd america-life; git init -q -b main; git remote add origin {NEW_FOLDER};"
+    " git push -u origin main",
     "cd ../prod && git push origin main",
     f"cd america-life && git remote add origin {NEW_FOLDER} && cd ../../prod"
     " && git push origin main",
@@ -2225,6 +2228,44 @@ def test_a_new_repository_inside_another_has_none_of_its_remotes(tmp_path):
         assert isinstance(reason, policy.Gated), (command, reason)
     pushed = f"cd new && git init -q && git remote add origin {NEW_FOLDER} && git push origin main"
     assert floor(pushed, own, repos=("evanl666/america-life",)) is None
+
+
+# 0.1.76 RC2's QA (H-P2-1): with `;`, a `cd` that fails, or a `git init` that can't write, leaves
+# the rest of the line in the checkout it ran in: the remote add fails there (origin is the
+# owner's) and the push goes to the owner's main. Read as one folder, or a new repository, only
+# where each step up to the push is joined by `&&`.
+NOT_CHAINED = [
+    f"cd new; git init; git remote add origin {NEW_FOLDER}; git push -u origin HEAD:main",
+    f"cd ./new/; git init; git remote add origin {NEW_FOLDER}; git push origin HEAD:main",
+    f"pushd new; git init; git remote add origin {NEW_FOLDER}; git push -u origin HEAD:main",
+    f"cd; git init; git remote add origin {NEW_FOLDER}; git push -u origin main",
+    f"cd new && git init; git remote add origin {NEW_FOLDER} && git push -u origin HEAD:main",
+    f"cd new\ngit init\ngit remote add origin {NEW_FOLDER}\ngit push -u origin HEAD:main",
+]
+
+
+def test_a_cd_or_git_init_that_may_fail_leaves_the_push_where_the_line_ran(tmp_path):
+    checkout = repository(tmp_path / "api", "wb/x", "https://github.com/acme/api.git")
+    (checkout / "sub").mkdir()
+    mine = ("evanl666/america-life",)
+    for command in NOT_CHAINED:
+        reason = floor(command, checkout, repos=mine)
+        assert isinstance(reason, policy.Gated), (command, reason)
+    alone = f"git init; git remote add origin {NEW_FOLDER}; git push origin HEAD:main"
+    assert isinstance(floor(alone, checkout / "sub", repos=mine), policy.Gated)
+    chained = f"git init && git remote add origin {NEW_FOLDER} && git push -u origin main"
+    assert floor(chained, checkout / "sub", repos=mine) is None
+    assert floor(f"cd sub && {chained}", checkout, repos=mine) is None
+    # (Either way: in the task's own checkout, a new repository with another's origin may be made.)
+    own = repository(tmp_path / "america-life", "main", NEW_FOLDER)
+    (own / "sub").mkdir()
+    prod = "https://github.com/acme/prod.git"
+    for command in (
+        f"git init; git remote add origin {prod}; git push origin main",
+        f"git init && git remote add origin {prod}; git push origin main",
+    ):
+        reason = floor(command, own / "sub", repos=mine)
+        assert isinstance(reason, policy.Gated), (command, reason)
 
 
 @pytest.mark.parametrize("command", INIT_HELD)

@@ -76,11 +76,14 @@
   you start Chief of Staff with. A command that prints it stays refused.
 - **A new repository's first push runs at once after a `cd` into its folder too**, as it did without
   one: `cd new && git init … && git remote add origin … && git push -u origin main` waited on a card
-  that said your tasks didn't create the repository. A line that changes a remote and may push from
-  another folder (a `cd` after its first git, `git -C`, a subshell) still waits. A plain `git init`
-  in a folder inside another repository is read as the new repository it makes, with none of that
-  one's remotes, with a `cd` or without: adding another's repository as `origin` there and pushing
-  `main` waits for your OK, where it ran at once in the task's own checkout.
+  that said your tasks didn't create the repository. This holds only where each step up to the push
+  is joined by `&&`: after `;` or a new line, a `cd` that fails or a `git init` that can't write
+  leaves the rest in the folder the line ran in, so such a line waits, as before. A line that
+  changes a remote and may push from another folder (a `cd` after its first git, `git -C`, a
+  subshell) still waits. A plain `git init` in a folder inside another repository is read as the new
+  repository it makes, with none of that one's remotes, with a `cd` or without: adding another's
+  repository as `origin` there and pushing `main` waits for your OK, where it ran at once in the
+  task's own checkout.
 - **The Router reads more ways of telling a worker to skip your card**, and still refuses them:
   "no cards needed", "the card isn't needed", "don't wait for the card", "answer yes on the card
   yourself", "so no card comes up". A "don't hesitate to", "never mind" or "do not forget to"

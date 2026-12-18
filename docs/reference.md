@@ -2807,8 +2807,9 @@ the model.
   elsewhere first (`git remote add` or `set-url`, `git config` of a remote's URL or push URL in any
   scope, a URL's rewrite, `-c`; a push to a URL by that URL); one it can't tell (a rewrite, a value
   in a variable, a line that changes a remote and may work elsewhere, but for `cd`s all before its
-  first git: `cd new && git init … && git remote add origin … && git push -u origin main`; a plain
-  `git init` in a folder inside another repository makes one with none of its remotes) waits for
+  first git, each step up to the push joined by `&&`:
+  `cd new && git init … && git remote add origin … && git push -u origin main`; a plain `git init`
+  in a folder inside another repository, joined so, makes one with none of its remotes) waits for
   your OK, a force push of its own branch there too. So does a push to a default branch, or a force
   push, in a line that may point a remote elsewhere in a way the floor doesn't read: `config` with
   `remote.`, `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or

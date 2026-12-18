@@ -11174,8 +11174,27 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
     if added and ((moves and not moves_first(command)) or "*" in added):
         return {"*": ("?", "")}  # (Where it changes them, and what for, isn't told here.)
     if added and inits_here(commands):
-        added[FRESH] = ("init", "")
+        added[FRESH if chained_to_push(command) else FRESH_MAYBE] = ("init", "")
     return added
+
+
+def chained_to_push(command: str) -> bool:
+    """Whether each command of a line up to its last push is joined to the one before by `&&`,
+    so runs only where all before it did: a `cd` that fails, or a `git init` that can't write,
+    stops the line (0.1.76 RC2's QA, H-P2-1: after `;`, a newline, `||` or `&`, the rest runs in
+    the folder the line was in, a checkout of the owner's, its push to their origin)."""
+    parsed = shell_commands(command)
+    if parsed is None:
+        return False
+    commands = parsed[0]
+    pushes = [
+        at
+        for at, (_, words) in enumerate(commands)
+        if (rest := unwrapped(list(words))[0] if words else [])
+        and program_of(rest[0]) == "git"
+        and git_command_given(rest)[0] in {"push", "send-pack"}
+    ]
+    return bool(pushes) and all(joiner == "&&" for joiner, _ in commands[1 : pushes[-1] + 1])
 
 
 # A line's plain `git init` in the folder its pushes run in (line_remotes): in a folder with no
@@ -11183,6 +11202,9 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
 # remotes (push_repo; 0.1.76 RC2: `cd new && git init && git remote add origin <another's> && git
 # push origin main` in the task's own checkout was read as a push to its origin).
 FRESH = "\x00init"
+# The same where a step up to the push isn't joined by `&&` (H-P2-1): the `git init` may fail, the
+# rest running in the repository around the folder, or make the new one; read as either.
+FRESH_MAYBE = "\x00init?"
 
 
 def inits_here(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
@@ -11215,7 +11237,7 @@ GROUPED = re.compile(r"[(){}|`]")
 
 def moves_first(command: str) -> bool:
     """Whether a line's only moves are `cd`s or `pushd`s of their own, all before its first git
-    or gh, its commands one after another (`&&`, `;`, a line's end): its git works in one
+    or gh, each step up to its push joined by `&&` (chained_to_push): its git works in one
     folder, where the remotes it adds are those its pushes find (line_remotes; 0.1.76, the
     Copilot lane's `cd new && git init … && git remote add origin … && git push -u origin
     main`). What else runs before a push is M1's (writes_before_push)."""
@@ -11223,12 +11245,10 @@ def moves_first(command: str) -> bool:
     if any(OTHER_MOVES.search(text) or GROUPED.search(text) for text in (command, unquoted)):
         return False
     parsed = shell_commands(command)
-    if parsed is None or parsed[1]:
+    if parsed is None or parsed[1] or not chained_to_push(command):
         return False
     worked = False  # (Whether git or gh ran before.)
-    for joiner, words in parsed[0]:
-        if joiner not in {"", "&&", ";", "\n"}:
-            return False
+    for _, words in parsed[0]:
         rest = unwrapped(list(words))[0] if words else []
         program = program_of(rest[0]) if rest else ""
         if program in {"cd", "pushd"}:
@@ -11816,7 +11836,12 @@ def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
         return ""
     seen = remotes_of(push.folder)
     gitdir = Path(push.folder or ".") / ".git"
-    if FRESH in added and gitdir.is_absolute() and not (gitdir.is_symlink() or gitdir.exists()):
+    fresh = gitdir.is_absolute() and not (gitdir.is_symlink() or gitdir.exists())
+    if fresh and FRESH_MAYBE in added:
+        around = git_output(["-C", str(gitdir.parent), "rev-parse", "--git-dir"], 4096)
+        if around is None or around[0] == 0:
+            return ""  # (In another repository, the init may fail: which one, not told.)
+    if fresh and (FRESH in added or FRESH_MAYBE in added):
         seen = remotes_of(os.sep)  # (A new repository there: git's own settings, no remote.)
     if seen is None or "*" in added:
         return ""
