@@ -29,6 +29,8 @@ from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
     CREATED_PR_URL,
+    FLOOR_GLOBAL_CONFIG,
+    GLOBAL_CONFIG_RUNS,
     MERGING_ASKS,
     MOVE_UNREAD,
     NOT_CHECKED,
@@ -2160,6 +2162,8 @@ class Events:
             if reason:
                 return reason
             if found := await asyncio.to_thread(git_file_denial, row, path):
+                if found == GLOBAL_CONFIG_RUNS:
+                    return f"Denied: {found}. {FLOOR_GLOBAL_CONFIG}"
                 return (
                     f"Denied: {found}. Workers don't write there; leave that change to the owner."
                 )

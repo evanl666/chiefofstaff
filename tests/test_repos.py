@@ -7834,5 +7834,34 @@ async def test_every_path_a_write_names_is_checked(tmp_path, monkeypatch):
         await asyncio.to_thread(git_says, tree, "config", "core.hooksPath", "tools/hooks")
         assert await approved(copilot_write(tree / ".husky/pre-push"))
         assert not await approved(copilot_write(tree / "tools/hooks/pre-push"))
+        # Git's global configuration, a move's source or destination: refused, git config said.
+        home = tmp_path / "home"
+        monkeypatch.setenv("HOME", str(home))
+        for request in (
+            copilot_write(home / ".gitconfig"),
+            copilot_write(tree / "x", home / ".gitconfig"),
+        ):
+            reason = await runtime.events.write_denial(row, request)
+            assert reason and policy_module.GLOBAL_CONFIG_KEY in reason, reason
+            assert "git config --global" in reason, reason
     finally:
         await runtime.stop()
+
+
+def test_a_file_tool_s_write_to_git_s_global_configuration_is_refused(tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    (home / ".config" / "git").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    worker = {"role": "worker", "cwd": str(tmp_path)}
+    denial = policy_module.git_file_denial
+    for path in (
+        home / ".gitconfig",
+        home / ".config/git/config",
+        "~/.gitconfig",
+        home / ".GITCONFIG",
+    ):
+        assert policy_module.GLOBAL_CONFIG_KEY in (denial(worker, str(path)) or ""), path
+    for path in (home / ".gitconfig.bak", home / "notes/config", tmp_path / ".gitconfig"):
+        assert denial(worker, str(path)) is None, path

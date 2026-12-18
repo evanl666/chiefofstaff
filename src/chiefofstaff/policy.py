@@ -4983,6 +4983,8 @@ def git_file_denial(row: dict, path: str) -> str | None:
     target = Path(path).expanduser()
     if not target.is_absolute():
         target = Path(row["cwd"] or ".") / target
+    if global_config(str(target), global_configs(), ()):
+        return GLOBAL_CONFIG_RUNS
     spelled = [os.path.normpath(target), os.path.realpath(target)]
     for each in spelled:
         parts = [unicodedata.normalize("NFC", part).casefold() for part in Path(each).parts]
@@ -9768,6 +9770,112 @@ GIT_EXCLUDES = re.compile(r"\.git/+info/+exclude$", re.IGNORECASE)
 # where git goes: git_folder_elsewhere).
 GIT_FOLDER_SPARED = HOOK_REMOVERS | {"export", "declare", "typeset", "local", "readonly", "unset"}
 LEAVES_OUT = re.compile(r"--(?:exclude|ignore)[\w-]*", re.IGNORECASE)
+# 0.1.76 RC2: git's global configuration (`~/.gitconfig`; XDG's `git/config`, under
+# $XDG_CONFIG_HOME or `~/.config`; GIT_CONFIG_GLOBAL's file) sets what git runs in every
+# repository, as `.git/config` does in one (a hooks folder, a filter, fsmonitor…). Written but by
+# git config (whose keys that run a command are refused: git_runs), by a line's redirection or a
+# command it reads as writing (command_paths) or by a file tool (git_file_denial), it is refused
+# as a write in `.git` is: by its full path, as spelled (`~`, $HOME or $XDG_CONFIG_HOME first;
+# from where the line is, or its `cd` went) and resolved (a link to it).
+GLOBAL_CONFIG_KEY = "a write to git's global configuration"
+GLOBAL_CONFIG_RUNS = GIT_RUNS.format(key=GLOBAL_CONFIG_KEY)
+FLOOR_GLOBAL_CONFIG = (
+    "Read it with `git config --global --list` or cat, and set what you need with "
+    "`git config --global <key> <value>`: that is checked as any other (a key that runs a "
+    "command is refused there too)."
+)
+GLOBAL_CONFIG_UNREAD = (
+    "a program the floor doesn't read, given git's global configuration: what it does there "
+    "can't be told"
+)
+WORDS_SAID[GLOBAL_CONFIG_RUNS] = WORDS_SAID[GLOBAL_CONFIG_UNREAD] = FLOOR_GLOBAL_CONFIG
+GLOBAL_CODE = re.compile(r"\.gitconfig\b|\.config/+git/+config\b", re.IGNORECASE)
+SPELLED_HOME = re.compile(r"^(?:\$HOME|\$\{HOME\})(?=/|$)")
+SPELLED_XDG = re.compile(r"^(?:\$XDG_CONFIG_HOME|\$\{XDG_CONFIG_HOME\})(?=/|$)")
+
+
+def global_config_reason(
+    entered: str | None,
+    outputs: Sequence[str],
+    paths: tuple[list[str], list[str]] | None,
+    rest: Sequence[str],
+    configs: tuple[frozenset[str], frozenset[str]],
+) -> str | None:
+    """Why a command may not run for git's global configuration (the block above): it writes
+    there (a file it redirects to, a path its program writes, inline code that writes and names
+    it), or a program not read here is given it."""
+    bases = (entered_at(entered), FOLDER_BASE.get())
+    written = [*outputs, *(paths[0] if paths is not None else [])]
+    if any(global_config(word, configs, bases) for word in written):
+        return GLOBAL_CONFIG_RUNS
+    if paths is None:
+        given = given_words(rest)
+        return (
+            GLOBAL_CONFIG_UNREAD if any(global_config(w, configs, bases) for w in given) else None
+        )
+    if any(GLOBAL_CODE.search(code) and CODE_WRITES.search(code) for code in paths[1]):
+        return GLOBAL_CONFIG_RUNS
+    return None
+
+
+def global_configs() -> tuple[frozenset[str], frozenset[str]]:
+    """Git's global configuration files (the block above), as written and resolved: their paths
+    and their last parts, casefolded."""
+    home = Path("~").expanduser()
+    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    files = [home / ".gitconfig", xdg / "git" / "config"]
+    if chosen := os.environ.get("GIT_CONFIG_GLOBAL"):
+        files.append(Path(chosen).expanduser())
+    paths = frozenset(
+        found.casefold()
+        for file in files
+        for found in (os.path.normpath(file), os.path.realpath(file))
+    )
+    return paths, frozenset(path.rsplit("/", 1)[-1] for path in paths)
+
+
+def global_config(
+    word: str, configs: tuple[frozenset[str], frozenset[str]], bases: Iterable[str]
+) -> bool:
+    """Whether a path (a word) is git's global configuration (`configs`: global_configs): `~`,
+    $HOME or $XDG_CONFIG_HOME first, absolute, or from one of `bases`."""
+    paths, names = configs
+    if not word or word.rsplit("/", 1)[-1].casefold() not in names:
+        return False
+    path = spelled_path(word)
+    if not path:
+        return False
+    places = [path] if Path(path).is_absolute() else [str(Path(b) / path) for b in bases if b]
+    return any(
+        found.casefold() in paths
+        for place in places
+        for found in (os.path.normpath(place), os.path.realpath(place))
+    )
+
+
+def spelled_path(word: str | None) -> str:
+    """A path as the shell makes it of a word with `~`, $HOME or $XDG_CONFIG_HOME first (from
+    Chief of Staff's own); "" for one with another variable, a substitution or a pattern."""
+    if not word or "\n" in word:
+        return ""
+    home = str(Path("~").expanduser())
+    word = SPELLED_HOME.sub(lambda _: home, word, count=1)
+    if xdg := os.environ.get("XDG_CONFIG_HOME"):
+        word = SPELLED_XDG.sub(lambda _: xdg, word, count=1)
+    if UNSETTLED.search(word):
+        return ""
+    return str(Path(word).expanduser()) if word.startswith("~") else word
+
+
+def entered_at(entered: str | None) -> str:
+    """Where a line's last `cd` went (folder_reason), as a path; "" where it can't be read."""
+    path = spelled_path(entered)
+    if not path or Path(path).is_absolute():
+        return path
+    base = FOLDER_BASE.get()
+    return str(Path(base) / path) if base else ""
+
+
 # The hooks folder core.hooksPath sets, as a checkout's configuration gives it, a check a folder.
 HOOKS_FOLDERS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "HOOKS_FOLDERS", default=None
@@ -9805,6 +9913,7 @@ def folder_reason(command: str, cwd: str) -> str | None:
             return GIT_RUNS.format(key=GIT_FOLDER_KEY) if named else None
         commands, inside = parsed
         made: tuple[frozenset[str], bool] | None = None
+        configs: tuple[frozenset[str], frozenset[str]] | None = None
         entered = None  # (Where its last `cd` or `pushd` went.)
         before: Sequence[str] = ()  # (The command before: what a pipe gives this one.)
         for joiner, words in commands:
@@ -9813,6 +9922,7 @@ def folder_reason(command: str, cwd: str) -> str | None:
             source, before = (before if joiner == "|" else ()), rest
             if program in {"cd", "pushd", "popd"}:
                 entered = rest[-1] if program != "popd" and len(rest) > 1 else None
+                entered = "~" if program == "cd" and len(rest) == 1 else entered
                 continue
             if program in SHELLS and "-c" in rest[1:-1]:
                 lines.append(rest[rest.index("-c") + 1])  # (Its script: read as a line.)
@@ -9829,6 +9939,9 @@ def folder_reason(command: str, cwd: str) -> str | None:
             kind = written_kind(entered, outputs, paths, rest, piped, folder, made, named, fed)
             if kind:
                 return kind
+            configs = configs or global_configs()
+            if reason := global_config_reason(entered, outputs, paths, rest, configs):
+                return reason
         lines += inside
         if len(lines) > MOST_NESTED * 8:  # (So many read: one that names neither runs.)
             named = named or any(folder_named(text, folder or "") for text in texts)
@@ -9867,6 +9980,14 @@ def written_kind(
             if any(CODE_RUNS.search(word) for word in code):
                 return GIT_PATH_UNREAD
         return None
+    if (piped and fed) or there(given_words(rest), folder, made):
+        return GIT_PATH_UNREAD
+    return None
+
+
+def given_words(rest: Sequence[str]) -> list[str]:
+    """A command's words past its name, but what it leaves out (a find's exclusions; an
+    `--exclude…` or `--ignore…` option and its value given apart) and its redirections."""
     skipped = set(find_left_out(rest)) if program_of(rest[0]) == "find" else set()
     given: list[str] = []
     leaving = False
@@ -9879,9 +10000,7 @@ def written_kind(
             leaving = LEAVES_OUT.fullmatch(word) is not None
         else:
             given.append(word)
-    if (piped and fed) or there(plain_words(given), folder, made):
-        return GIT_PATH_UNREAD
-    return None
+    return plain_words(given)
 
 
 def plain_words(words: Sequence[str]) -> list[str]:

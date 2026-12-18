@@ -855,6 +855,44 @@ def test_a_find_that_may_take_git_s_folder_or_a_route_beside_it_is_refused(tmp_p
     assert written_or_unread(reason), (command, reason)
 
 
+# 0.1.76 RC2: git's global configuration sets what git runs in every repository, as .git/config
+# does in one: written but by git config, it is refused (a key that runs a command is refused by
+# git config too); found by its full path, however the line spells it.
+GLOBAL_CONFIG_WRITTEN = [
+    "printf '[core]\\n\\thooksPath = /tmp/h/hooks\\n' >> ~/.gitconfig",
+    "echo '[core]' >> ~/.config/git/config", "cp ../x ~/.gitconfig", "mv ../x ~/.GitConfig",
+    "sed -i '' s/a/b/ ~/.gitconfig", "echo x >> $HOME/.gitconfig",
+    'echo x >> "${{HOME}}/.gitconfig"', "tee -a ~/.gitconfig < x", "cd ~ && echo x >> .gitconfig",
+    "cd && echo x >> .gitconfig", "cat x >> {home}/.gitconfig", "cp ../.gitconfig {home}/",
+    "echo x > $XDG_CONFIG_HOME/git/config", "echo x >> {home}/dotfiles/gitconfig",
+    "python3 x.py ~/.gitconfig", "python3 -c \"open('{home}/.gitconfig', 'a').write('x')\"",
+]  # fmt: skip
+GLOBAL_CONFIG_KEPT = [
+    "cat ~/.gitconfig", "cp ~/.gitconfig /tmp/qa-x", "git config --global user.name x",
+    "echo x > .gitconfig", "echo x > ~/.gitconfig.bak", "echo x > ~/project/config",
+    "echo x > src/git/config", "cp ../x ~/notes/", "python3 x.py ~/notes/config",
+    "python3 -c \"print(open('/x/.gitconfig').read())\"",
+]  # fmt: skip
+
+
+def test_a_write_to_git_s_global_configuration_is_refused_but_by_git_config(tmp_path, monkeypatch):
+    tree, own = teammate_repo(tmp_path)
+    home = tmp_path / "home"
+    (home / "dotfiles").mkdir(parents=True)
+    (home / "dotfiles" / "gitconfig").write_text("")
+    (home / ".gitconfig").symlink_to(home / "dotfiles" / "gitconfig")  # (Its file, linked.)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
+    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
+    for command in GLOBAL_CONFIG_WRITTEN:
+        command = command.format(home=shlex.quote(str(home)))
+        reason = floor(tree, own, command)
+        assert reason and not isinstance(reason, policy.Gated), (command, reason)
+        assert "git's global configuration" in reason and "git config --global" in reason, reason
+    for command in GLOBAL_CONFIG_KEPT:
+        assert floor(tree, own, command) is None, command
+
+
 def written_or_unread(reason: str) -> bool:
     """Refused as a write there, or (0.1.76 RC2: a program the floor doesn't read, given a path
     there) as that, not as a write."""
