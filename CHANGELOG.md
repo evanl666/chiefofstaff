@@ -68,6 +68,15 @@
   A program the floor doesn't read, given a path there (`python3 x.py .git/config`), is refused as
   that, not as a write. What a script or another program writes there without the line naming it,
   such as husky's own install, isn't read.
+- **A worker's file tools are checked for every path they name, and can't write into `.git` or the
+  hooks folder either.** Copilot's `create`, `edit` and `apply_patch`, Claude's `Write`, `Edit`,
+  `MultiEdit` and `NotebookEdit`, and Codex's `apply_patch` wrote `.git/config`, `.git/hooks/*` and
+  husky's `.husky/pre-push` unchecked; and a Copilot move was checked only where it went, so a move
+  out of your checkout deleted your file there. Now each path a write names (a move's source, which
+  it deletes, and where it goes) goes through every check a file write has, and a write into a
+  `.git`, the git folders of the repository it is in, or its hooks folder is refused as a command
+  line's is, in every mode; `.git/info/exclude` stays the worker's. A move whose paths can't be read
+  is refused.
 - **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment, as
   `env` and `printenv` do, refused already. So do `declare -p`, `typeset -p` and `launchctl getenv`
   of a token's name, `${!v}` or zsh's `${(P)v}` in a line that names one, `launchctl export`, and

@@ -4898,6 +4898,143 @@ def settings_write(row: dict, request: Any, ran: Iterable[str] = ()) -> str | No
     return None
 
 
+# 0.1.76 RC2 (live K8a, K9): an agent's file tools write as its commands do. Every path a write
+# request names is checked, each as a write of its own (write_paths): its file, its resolved path,
+# and each file edit's paths before and after (a move deletes its source and writes where it
+# goes: Copilot's `fileEdits`; a move with none, by its diff's `diff --git a… b…`), none skipped;
+# one whose move can't be read is refused. A write in a `.git` (a folder, or a gitfile), the git
+# folder and common folder git says a repository there has, or its hooks folder (core.hooksPath
+# as git resolves it), is refused as a line's is (git_file_denial), but `.git/info/exclude`; git
+# is asked off the app's loop, within its time, and a write is refused where it can't say.
+MOVE_UNREAD = "a move whose paths can't be read: what it deletes and where it writes can't be told"
+DIFF_HEADER = re.compile(
+    r'^diff --git (?:a(\S+) b(\S+)|"a((?:[^"\\]|\\.)*)" "b((?:[^"\\]|\\.)*)")$', re.MULTILINE
+)
+
+
+def write_paths(request: Any) -> list[str] | None:
+    """Every path a write request names (the block above), in order, once; None for a move whose
+    paths can't be read."""
+    paths: list[str] = []
+    for name in ("file_name", "resolved_path", "path"):
+        if value := getattr(request, name, None):
+            paths.append(str(value))
+    edits = getattr(request, "file_edits", None) or []
+    moving = "move" in str(getattr(request, "intention", "") or "").casefold()
+    for edit in edits:
+        sides = [edit.get(side) if isinstance(edit, dict) else getattr(edit, side, None)
+                 for side in ("before", "after")]  # fmt: skip
+        named = [
+            str(side.get("path") if isinstance(side, dict) else getattr(side, "path", "") or "")
+            for side in sides
+            if side
+        ]
+        paths += [path for path in named if path]
+        moving = moving or len(set(named)) > 1
+    diff = str(getattr(request, "diff", "") or "")
+    pair = header_paths(diff, paths[:1])
+    if pair:
+        for found in pair:
+            paths += [found, found[1:]] if found.startswith("/") else [found]
+        moving = moving or pair[0] != pair[1]
+    if moving and not edits and not pair:
+        return None
+    return list(dict.fromkeys(path for path in paths if path))
+
+
+def header_paths(diff: str, named: Sequence[str]) -> list[str]:
+    """A diff's `diff --git a<source> b<destination>` paths: quoted as git quotes them, unquoted
+    with no space, or unquoted ending in the path the request names (`named`: its file, as
+    Copilot's move names its destination, spaces and all); [] where none is read."""
+    for line in diff.splitlines():
+        if not line.startswith("diff --git "):
+            continue
+        header = DIFF_HEADER.match(line)
+        if header and header.group(3) is not None:
+            read = [quoted_path(found) for found in header.groups()[2:]]
+            return [found for found in read if found is not None] if None not in read else []
+        for name in named:
+            if name and line.startswith("diff --git a") and line.endswith(f" b{name}"):
+                return [line[len("diff --git a") : -len(f" b{name}")], name]
+        return list(header.groups()[:2]) if header else []
+    return []
+
+
+def quoted_path(text: str) -> str | None:
+    """A path git quotes in a diff's header (C escapes, octal bytes), as written; None where it
+    can't be read."""
+    try:
+        return (
+            text.encode("latin-1", "backslashreplace")
+            .decode("unicode_escape")
+            .encode("latin-1")
+            .decode("utf-8")
+        )
+    except (UnicodeError, ValueError):
+        return None
+
+
+def git_file_denial(row: dict, path: str) -> str | None:
+    """Why a worker may not write this file: it is in a `.git`, the git folder or common folder
+    of the repository it is in, or its hooks folder (the block above). Asks git: not on the
+    app's loop."""
+    if row["role"] != WORKER or not path:
+        return None
+    target = Path(path).expanduser()
+    if not target.is_absolute():
+        target = Path(row["cwd"] or ".") / target
+    spelled = [os.path.normpath(target), os.path.realpath(target)]
+    for each in spelled:
+        parts = [unicodedata.normalize("NFC", part).casefold() for part in Path(each).parts]
+        if ".git" in parts and parts[-3:] != [".git", "info", "exclude"]:
+            return GIT_RUNS.format(key=HOOK_KEY if "hooks" in parts else GIT_FOLDER_KEY)
+    folder = Path(spelled[1])
+    while not folder.is_dir() and folder != folder.parent:
+        folder = folder.parent
+    found = git_output(
+        ["-C", str(folder), "rev-parse", "--absolute-git-dir", "--git-common-dir"], 8192
+    )
+    if found is None:
+        return GIT_RUNS.format(key=GIT_FOLDER_KEY)  # (Git can't say: not written.)
+    if found[0] == 0:
+        places = [line for line in found[1].decode(errors="surrogateescape").splitlines() if line]
+        places = [str(Path(p) if Path(p).is_absolute() else folder / p) for p in places]
+        if any(within_folder(spelled[1], place, "") for place in places):
+            excluded = spelled[1].casefold().endswith("/info/exclude")
+            return None if excluded else GIT_RUNS.format(key=GIT_FOLDER_KEY)
+    # (The hooks folder of the repository it is in, and of the worker's own: a global one is both.)
+    for base in dict.fromkeys(place for place in (str(folder), row["cwd"] or "") if place):
+        hooks = hooks_resolved(base)
+        if hooks is None:
+            return GIT_RUNS.format(key=HOOK_KEY)  # (Git can't say: not written.)
+        if hooks and any(within_folder(each, hooks, "") for each in spelled):
+            return GIT_RUNS.format(key=HOOK_KEY)
+    return None
+
+
+def hooks_resolved(folder: str) -> str | None:
+    """The hooks folder git runs a repository's hooks from, there (core.hooksPath in any scope,
+    as git resolves it: from the working tree's top, `~` expanded, husky's `.husky/_` as `.husky`);
+    "" for none (or a relative one outside any repository); None where git can't say."""
+    found = git_output(["-C", folder, "config", "--get", "core.hooksPath"], 4096)
+    if found is None:
+        return None
+    value = found[1].decode(errors="surrogateescape").strip() if found[0] == 0 else ""
+    if not value:
+        return ""
+    value = (value.rstrip("/") or value).removesuffix("/_")
+    if value.startswith("~"):
+        value = str(Path(value).expanduser())
+    if not Path(value).is_absolute():
+        top = git_output(["-C", folder, "rev-parse", "--show-toplevel"], 4096)
+        if top is None:
+            return None
+        if top[0] != 0 or not top[1].strip():
+            return ""
+        value = str(Path(top[1].decode(errors="surrogateescape").strip()) / value)
+    return os.path.realpath(value)
+
+
 OWNERS_CHECKOUT = (
     "This folder is the owner's own checkout: nothing is written there. To change it or run "
     "what writes files (installs, builds, tests), add_repo it: you get your own worktree and "

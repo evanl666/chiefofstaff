@@ -7733,3 +7733,106 @@ async def test_the_owners_words_in_a_behind_workers_chat_tell_it(tmp_path, git_r
     await settle(runtime)
     answered = [prompt for prompt in session.sent if "a - b\n" in prompt]
     assert answered and all("doesn't have" not in prompt for prompt in answered), answered
+
+
+# 0.1.76 RC2 (live K8a, K9): a write request is checked for every path it names. Real Copilot's
+# `apply_patch` move (1.0.126 and 1.0.112): one write request, `fileName` the destination, its
+# `fileEdits` the source before and the destination after (or, on 1.0.112, no `fileEdits` and a
+# `diff --git a<source> b<destination>`); the move deletes its source. A write into a `.git`,
+# the git folder or common folder of its repository, or the hooks folder core.hooksPath sets, is
+# refused as a command line's is, whatever the mode.
+def git_says(folder, *arguments) -> str:
+    done = subprocess.run(["git", "-C", str(folder), *arguments], check=True, capture_output=True)
+    return done.stdout.decode().strip()
+
+
+def copilot_write(destination, source=None, edits=True, intention="Create or edit file"):
+    from copilot.generated.session_events import (
+        PermissionRequestWrite,
+        PermissionWriteFileContent,
+        PermissionWriteFileEdit,
+    )
+
+    moved = source is not None and source != destination
+    edit = PermissionWriteFileEdit(
+        before=PermissionWriteFileContent(content="x", path=str(source)) if source else None,
+        after=PermissionWriteFileContent(content="x", path=str(destination)),
+    )
+    return PermissionRequestWrite(
+        can_offer_session_approval=False,
+        diff=f"diff --git a{source or destination} b{destination}\n" if moved or not edits else "",
+        file_name=str(destination),
+        intention="Move and update file" if moved else intention,
+        file_edits=[edit] if edits else None,
+        resolved_path=None,
+    )
+
+
+async def test_every_path_a_write_names_is_checked(tmp_path, monkeypatch):
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)]))
+    runtime = await harness.connect()
+    try:
+        info = await spawn(
+            runtime, harness.router_id, title="Move", instructions="x", project=str(api),
+            isolate=True,
+        )  # fmt: skip
+        row = harness.store.session(info["session_id"])
+        tree = Path(row["cwd"])
+        monkeypatch.setattr(tempfile, "gettempdir", lambda: "/nonexistent-temp")
+        (api / "src").mkdir(exist_ok=True)
+        (api / "src" / "c.txt").write_text("c")
+
+        async def approved(request) -> bool:
+            decision = await runtime.events.on_permission(request, {"session_id": row["id"]})
+            return type(decision).__name__ == "PermissionDecisionApproveOnce"
+
+        # The owner's checkout's file moved into the worker's worktree: its source is deleted.
+        assert not await approved(copilot_write(tree / "src/c.txt", api / "src/c.txt"))
+        assert not await approved(copilot_write(tree / "src/c.txt", api / "src/c.txt", False))
+        quoted = copilot_write(tree / "src/c.txt", api / "src/c.txt", False)
+        quoted.diff = f'diff --git "a{api / "src/c.txt"}" "b{tree / "src/c.txt"}"\n'
+        assert not await approved(quoted)
+        # A move whose paths can't be read: refused.
+        unread = copilot_write(tree / "src/d.txt", edits=False, intention="Move and update file")
+        unread.diff = ""
+        assert not await approved(unread)
+        # Into a `.git`, its git folders, or the hooks folder; out of a `.git` too.
+        common = Path(
+            await asyncio.to_thread(
+                git_says, tree, "rev-parse", "--path-format=absolute", "--git-common-dir"
+            )
+        )
+        for target in (
+            tree / ".git/config", tree / ".GIT/config", api / ".git/config",
+            common / "hooks/pre-push", tree / "sub/.git", common / "worktrees/x/config",
+        ):  # fmt: skip
+            assert not await approved(copilot_write(target)), target
+        assert not await approved(copilot_write(tree / "x.txt", common / "hooks/pre-commit.sample"))
+        assert not await approved(copilot_write(common / "hooks/pre-push", tree / "a.sh"))
+        await asyncio.to_thread(git_says, tree, "config", "core.hooksPath", ".husky/_")
+        assert not await approved(copilot_write(tree / ".husky/pre-push"))
+        # What stays the worker's to write: its ignore list, its files, a hooks/ folder of code.
+        for target in (
+            tree / ".gitignore", tree / ".gitattributes", tree / ".github/workflows/ci.yml",
+            tree / "src/hooks/x.ts",
+        ):  # fmt: skip
+            assert await approved(copilot_write(target)), target
+        mine = tmp_path / "mine"
+        await asyncio.to_thread(git_says, tmp_path, "init", "-q", str(mine))
+        worker = {"role": "worker", "cwd": str(mine)}
+        denial = policy_module.git_file_denial
+        assert await asyncio.to_thread(denial, worker, str(mine / ".git/info/exclude")) is None
+        assert await asyncio.to_thread(denial, worker, str(mine / ".git/config"))
+        # (A hooks folder outside the repository, as a global one is: the worker's own is read.)
+        elsewhere = tmp_path / "global hooks"
+        elsewhere.mkdir()
+        await asyncio.to_thread(git_says, mine, "config", "core.hooksPath", str(elsewhere))
+        assert await asyncio.to_thread(denial, worker, str(elsewhere / "pre-push"))
+        assert await asyncio.to_thread(denial, worker, str(mine / "src/hooks/a.ts")) is None
+        assert await approved(copilot_write(tree / "src/e.txt", tree / "src/f.txt"))
+        await asyncio.to_thread(git_says, tree, "config", "core.hooksPath", "tools/hooks")
+        assert await approved(copilot_write(tree / ".husky/pre-push"))
+        assert not await approved(copilot_write(tree / "tools/hooks/pre-push"))
+    finally:
+        await runtime.stop()

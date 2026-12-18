@@ -30,6 +30,7 @@ from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
     CREATED_PR_URL,
     MERGING_ASKS,
+    MOVE_UNREAD,
     NOT_CHECKED,
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
@@ -40,6 +41,7 @@ from .policy import (
     Gated,
     floor_denial,
     floor_needs_git,
+    git_file_denial,
     head_is_own,
     merge_labels,
     other_host,
@@ -53,6 +55,7 @@ from .policy import (
     repo_new,
     settings_write,
     vouched_labels,
+    write_paths,
     written_file,
 )
 from .roles import ROUTER, SLACK, WATCHDOG, WORKER
@@ -2135,6 +2138,33 @@ class Events:
                 )
         return {"permissionDecision": "deny", "permissionDecisionReason": why} if why else None
 
+    async def write_denial(self, row: dict, request: Any) -> str | None:
+        """Why a write request may not be written, for any path it names (policy.write_paths: a
+        move's source, which it deletes, and its destination): each checked as a write of its
+        own by every guard the chain below has for one (Chief of Staff's private folders, the
+        owner's checkouts, a first worker's folder, repository settings), and for a `.git` or
+        hooks folder, git asked off the loop (policy.git_file_denial)."""
+        if getattr(request, "kind", "") != "write":
+            return None
+        paths = write_paths(request)
+        if paths is None:
+            return f"Not written: {MOVE_UNREAD}."
+        for path in paths:
+            one = SimpleNamespace(kind="write", file_name=path, resolved_path=path, path=path)
+            reason = (
+                private_denial(one, self.runtime.private_folders())
+                or owners_checkout(row, one, self.workspaces.checkouts(row))
+                or self.runtime.forks.refused_write(row, one)
+                or settings_write(row, one, self.runtime.held_run_files(row))
+            )
+            if reason:
+                return reason
+            if found := await asyncio.to_thread(git_file_denial, row, path):
+                return (
+                    f"Denied: {found}. Workers don't write there; leave that change to the owner."
+                )
+        return None
+
     async def on_permission(self, request: Any, invocation: dict):
         row = self.store.find_session(self.runtime.row_id(invocation.get("session_id", "")))
         if not row:
@@ -2148,7 +2178,8 @@ class Events:
         grant = None if stepping else self.runtime.approvals.granted(row, request)
         lifted = grant is not None
         if (
-            (reason := private_denial(request, self.runtime.private_folders()))
+            (reason := await self.write_denial(row, request))
+            or (reason := private_denial(request, self.runtime.private_folders()))
             or (reason := owners_checkout(row, request, self.workspaces.checkouts(row)))
             or (reason := self.runtime.forks.refused_write(row, request))
             or (reason := settings_write(row, request, self.runtime.held_run_files(row)))
