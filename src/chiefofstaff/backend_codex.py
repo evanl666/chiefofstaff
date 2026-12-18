@@ -794,6 +794,10 @@ SETTINGS_EDIT = (
 # and goes on with at the next one: 0.173.0 and 0.178.0, live): what it asks for is declined, and
 # its worker hears so once for that turn's scripts, not once a command (a loop asks for each).
 STALE_SCRIPT = "this script was started before the owner's Stop, so its commands no longer run."
+# How long a step of such a script may go without a request of Chief of Staff's to decline
+# (Codex asks for one at once) before it shows as running: one Codex runs unasked (what the
+# owner's own Codex rules allow) can't be declined, and is not hidden until it ends.
+STALE_SHOWN_AFTER = 0.5
 
 
 # The repository's instructions, as Codex 0.167.2 reads them where it trusts a folder
@@ -995,6 +999,9 @@ class CodexBackend:
         self.parents: dict[str, str] = {}
         # The paths each file change touches, by item id (its approval does not name them).
         self.changes: dict[str, list[dict]] = {}
+        # MCP tool calls started and not ended, by item id: (thread, server, tool, turn). Their
+        # approval requests may not name the turn (stale).
+        self.mcp_calls: dict[str, tuple[str, str, str, str]] = {}
         # This process, as its usage's accounting epoch (5.8): its own id, from its start; and
         # the usage each thread resumed here restored (thread/tokenUsage/updated before the
         # resume's answer).
@@ -1410,6 +1417,15 @@ class CodexBackend:
             self.changes[item.get("id", "")] = list(item.get("changes") or [])
         elif method == "item/completed" and item.get("type") == "fileChange":
             self.changes.pop(item.get("id", ""), None)
+        if item.get("type") == "mcpToolCall" and method == "item/started":
+            self.mcp_calls[item.get("id", "")] = (
+                str(params.get("threadId") or ""),
+                str(item.get("server") or ""),
+                str(item.get("tool") or ""),
+                str(params.get("turnId") or ""),
+            )
+        elif item.get("type") == "mcpToolCall" and method == "item/completed":
+            self.mcp_calls.pop(item.get("id", ""), None)
         if item.get("type") == "subAgentActivity" and item.get("agentThreadId"):
             # A child thread (a subagent) of this one: its work is its worker's. Multi-agent v2
             # (as OpenAI's models choose) says a spawn only so: no spawnAgent call names it.
@@ -2729,9 +2745,12 @@ class CodexSession:
         self.stopped_turns: set[str] = set()
         self.stale_told: set[str] = set()
         self.child_turns_had: set[str] = set()
-        # What such a script started since (a command, an edit), by item id: shown only if it
-        # ran all the same (stale_item).
-        self.stale_items: dict[str, dict] = {}
+        # What such a script started since (a command, an edit, an MCP call), by item id, with
+        # its thread: shown only if it runs all the same (stale_item); and those declined.
+        self.stale_items: dict[str, tuple[dict, str]] = {}
+        self.stale_declined: set[str] = set()
+        # The MCP calls an approval request was read as being about (turn_of), until they end.
+        self.mcp_asked: set[str] = set()
         # The usage its thread restored when resumed in this process: its epoch's offset.
         self.restored: dict[str, dict] = {}
         # The ids of the messages Chief of Staff sent it (a message with another id, or none,
@@ -2803,6 +2822,8 @@ class CodexSession:
             "stale_told",
             "child_turns_had",
             "stale_items",
+            "stale_declined",
+            "mcp_asked",
             "asked_mcp",
             "docs_given",
             "docs_due",
@@ -3661,8 +3682,9 @@ class CodexSession:
     # Codex's requests
 
     async def request(self, method: str, params: dict, thread: str, told: int = 0) -> dict:
-        if (turn := params.get("turnId") or "") and turn in self.stopped_turns:
-            return await self.stale(method, turn)
+        turn, item = self.turn_of(method, params, thread)
+        if turn and turn in self.stopped_turns:
+            return await self.stale(method, turn, item)
         if not await self.known_turn(params.get("turnId") or "", thread):
             raise CodexError("Chief of Staff did not start this turn.")  # Declined, all of it.
         context = {"session_id": self.session_id, "sessionId": self.session_id}
@@ -3705,32 +3727,75 @@ class CodexSession:
         )
         raise CodexError(f"{method} is not supported by Chief of Staff.")
 
+    def turn_of(self, method: str, params: dict, thread: str) -> tuple[str, str]:
+        """The turn a request of Codex comes from, and the item it is about (where known). An
+        MCP call's approval names no item, and its turn only as Codex saw it then, if at all
+        ("active turn when observed"): it is about a call of that server's tool started and not
+        ended on its thread, not yet asked of (the newest of those of the turn it names, else
+        the newest), whose own turn its start said; a stopped one's wins. Else the turn it
+        names; else its thread's turn now."""
+        item = str(params.get("itemId") or "")
+        named = str(params.get("turnId") or "")
+        meta = mapping(params.get("_meta"))
+        if method == "mcpServer/elicitation/request" and meta.get("codex_approval_kind") == (
+            "mcp_tool_call"
+        ):
+            server, tool = params.get("serverName") or "", meta.get("tool_name") or ""
+            calls = [
+                (call, turn)
+                for call, (at, by, name, turn) in self.backend.mcp_calls.items()
+                if at == thread and by == server and (not tool or name == tool)
+                and call not in self.mcp_asked
+            ]  # fmt: skip
+            if calls:
+                call, turn = ([c for c in calls if c[1] == named] or calls)[-1]
+                self.mcp_asked.add(call)
+                return turn if named not in self.stopped_turns else named, call
+        if named:
+            return named, item
+        now = self.turn if thread == self.session_id else self.child_turns.get(thread)
+        return now or "", item
+
     def stale_item(self, method: str, params: dict, thread: str) -> bool:
         """Whether this is news of a step a script of a stopped turn took since (a command, an
-        edit: declined, stale), not shown: a loop's steps would fill its chat. One that ran all
-        the same (what the owner's own Codex rules allow runs without asking) shows once it
-        ended, started then ended; so does one Codex started before the stop and said after."""
+        edit, an MCP call), not shown: declined (stale), its steps would fill its chat. One that
+        asks nothing in time (STALE_SHOWN_AFTER: what the owner's own Codex rules allow runs
+        unasked, which no decline stops) shows as running then; one Codex started before the
+        stop and said after shows once it ended."""
         item = params.get("item") or {}
-        if item.get("type") not in {"commandExecution", "fileChange"}:
+        if item.get("type") not in {"commandExecution", "fileChange", "mcpToolCall"}:
             return False
         item_id = item.get("id", "")
         if method == "item/started":
-            if (params.get("turnId") or "") in self.stopped_turns and item_id not in self.items:
-                self.stale_items[item_id] = item
-                return True
-            return False
-        started = self.stale_items.pop(item_id, None)
-        if started is None:
-            return False
-        if item.get("status") == "declined":
+            if (params.get("turnId") or "") not in self.stopped_turns or item_id in self.items:
+                return False
+            self.stale_items[item_id] = (item, thread)
+            if item_id not in self.stale_declined:
+                asyncio.get_running_loop().call_later(STALE_SHOWN_AFTER, self.stale_runs, item_id)
             return True
-        self.item_started(started, thread)
+        self.mcp_asked.discard(item_id)
+        held = self.stale_items.pop(item_id, None)
+        if held is None:
+            return False
+        if item.get("status") == "declined" or item_id in self.stale_declined:
+            self.stale_declined.discard(item_id)
+            return True
+        self.item_started(*held)
         return False
 
-    async def stale(self, method: str, turn: str) -> dict:
+    def stale_runs(self, item_id: str):
+        """A step of a stopped script that asked nothing to decline: Codex runs it unasked. It
+        shows as running from now (the owner's Stop again ends what is left running)."""
+        if item_id in self.stale_declined or item_id not in self.stale_items:
+            return
+        self.item_started(*self.stale_items.pop(item_id))
+
+    async def stale(self, method: str, turn: str, item: str = "") -> dict:
         """What a script a stopped turn left running asks for (it goes on with a later turn):
         declined, without a check or a notice of its own; its worker told so once for that
         turn's scripts, in the turn it goes on in."""
+        if item:
+            self.stale_declined.add(item)
         if turn not in self.stale_told and self.turn:
             self.stale_told.add(turn)
             await self.tell(STALE_SCRIPT)
@@ -3739,6 +3804,8 @@ class CodexSession:
             return {"contentItems": [{"type": "inputText", "text": refused}], "success": False}
         if method == "item/permissions/requestApproval":
             return {"permissions": {}}
+        if method == "mcpServer/elicitation/request":
+            return {"action": "decline"}
         if method.endswith("/requestApproval"):
             return {"decision": "decline"}
         raise CodexError(f"Chief of Staff refused that: {STALE_SCRIPT}")

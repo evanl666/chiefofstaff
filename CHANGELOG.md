@@ -9,6 +9,11 @@
   update, though no update may fix it yet. They now also name the newest version known to work
   and how npm installs it (for example *Codex 0.173.0 is the newest version known to work (with
   npm: `npm install -g @openai/codex@0.173.0`)*).
+- **Stop covers a Codex script's MCP calls and unasked commands too.** After a Stop, what a script
+  started before it asks for is declined. An MCP call of it (a GitHub tool, say) is now told apart
+  by the call itself, also where Codex's request doesn't say which turn it came from, and no longer
+  shows in the chat. A command your own Codex rules let run without asking can't be declined: it
+  now shows as running, and Stop ends it, instead of staying out of sight until it finished.
 
 ## 0.1.76 (2026-12-17)
 

@@ -2696,8 +2696,9 @@ macOS too (`.github/workflows/compat.yml`, its versions from `scripts/compat_mat
   shell it started would run without Chief of Staff's checks, so it can't, and a Codex whose
   settings keep terminals on runs no worker. Each command runs on its own, checked. A script a
   worker's turn left running (Codex's current models run their commands from one, which goes on
-  with the worker's next turn) runs nothing after *Stop*: what it asks for is declined, not shown
-  in its chat, and the worker is told so once.
+  with the worker's next turn) runs nothing after *Stop*: what it asks for (a command, an edit, an
+  MCP call) is declined, not shown in its chat, and the worker is told so once. A command your own
+  Codex rules let run without asking can't be declined: it shows as running, and *Stop* ends it.
 - **Claude Code's own changes:** at a sandboxed worker's first command in a git repository, Claude
   Code adds `**/.claude/.cc-writes/` to your global git ignore file (`core.excludesFile`, else
   `~/.config/git/ignore`) unless git already ignores it, and makes an empty `.claude/.cc-writes/`

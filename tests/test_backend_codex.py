@@ -1933,6 +1933,88 @@ async def test_a_script_left_running_runs_nothing_after_a_stop(tmp_path, monkeyp
         await codex.stop()
 
 
+async def test_a_stopped_scripts_mcp_call_is_declined_with_no_turn_in_its_request(
+    tmp_path, monkeypatch
+):
+    """An MCP call's approval request names its turn only as Codex saw it then (optional:
+    "active turn when observed"). With none, the call's own turn, as its start said it, is read:
+    a script a stop ended calls a tool after the stop, and is declined unasked (not shown, its
+    worker told once); without a stop its call is asked of as any."""
+    monkeypatch.setenv("FAKE_CODEX_MCP_NO_TURN", "1")
+    monkeypatch.setenv("FAKE_CODEX_CONFIG", json.dumps({"mcp_servers": {"notes": {}}}))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    asked = []
+
+    def check(request, invocation):
+        asked.append((request.kind, request.server_name, request.tool_name))
+        return PermissionDecisionApproveOnce()
+
+    try:
+        session, turn = await opened(codex, tmp_path, ask_first=True, on_permission_request=check)
+        await session.send(
+            "Leave a script calling the MCP tool write of notes. Reply with just: on"
+        )
+        await turn.wait()
+        await session.send("Reply with just: next")  # Not stopped: asked of, as any call.
+        await turn.wait()
+        assert asked == [("mcp", "notes", "write")] * 2
+        await session.abort()
+        seen = len(turn.events)
+        for word in ("after", "later"):
+            await session.send(f"Reply with just: {word}")
+            await turn.wait()
+        assert len(asked) == 2, "nothing of the stopped script asked the owner's checks"
+        shown = [e.type.value for e in turn.events[seen:] if e.type.value.startswith("tool.")]
+        assert not shown, "nothing of it shown"
+        assert [d.content for d in turn.data("assistant.message")][-2:] == ["after", "later"]
+        assert len(session.stale_told) == 1
+    finally:
+        await codex.stop()
+
+
+async def test_a_stopped_scripts_command_that_runs_unasked_shows_while_it_runs(
+    tmp_path, monkeypatch
+):
+    """A command a stopped script runs without asking (what the owner's own Codex rules allow
+    runs so): it can't be declined, so it is not hidden until it ends: it shows as running."""
+    monkeypatch.setenv("FAKE_CODEX_UNASKED", "shell")
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    ran = tmp_path / "ran.txt"
+    times: list[tuple[float, str, str]] = []
+    try:
+        session, turn = await opened(codex, tmp_path)
+        session.on(
+            lambda event: (
+                times.append(
+                    (
+                        time.monotonic(),
+                        event.type.value,
+                        str(getattr(event.data, "tool_call_id", "")),
+                    )
+                )
+                if event.type.value in {"tool.execution_start", "tool.execution_complete"}
+                else None
+            )
+        )
+        command = f"sleep 1.5; echo x >> {shlex.quote(str(ran))}"
+        await session.send(f"Leave a script running `{command}`. Then reply with just: left")
+        await turn.wait()
+        await session.abort()
+        mark = len(times)
+        await session.send("Reply with just: next")
+        await turn.wait()
+        assert ran.read_text() == "x\nx\n", "it ran after the stop (unasked: not declined)"
+        started = {call: at for at, kind, call in times[mark:] if kind == "tool.execution_start"}
+        ended = {call: at for at, kind, call in times[mark:] if kind == "tool.execution_complete"}
+        assert len(started) == 1 and started.keys() == ended.keys(), times[mark:]
+        call = next(iter(started))
+        assert ended[call] - started[call] > 0.8, "shown as it ran, not only once it ended"
+    finally:
+        await codex.stop()
+
+
 @pytest.mark.parametrize(
     "cleaned", ["failed 143", "failed 137", "failed -1", "failed null", "completed -1"]
 )
