@@ -51,42 +51,13 @@
   the worker is told so once; a script you didn't stop goes on as before.
 - **A long line that repeats one command is checked about as fast as plain words** (it took up to 4
   times as long: 30,000 `PATH=…;`, or 12,500 of the same braced words).
-- **A command line that writes into `.git` or the hooks folder, by a name the check can read, is
-  refused.** A hook is code git runs at a later push, commit or checkout, which Chief of Staff's
-  check never reads; so is a filter or a hooks folder written into `.git/config`. Setting
-  `core.hooksPath` was refused, but `echo … > .git/hooks/pre-push` (or `cp`, `ln`, `tee`, `chmod`
-  there) and then `git push` ran it unread. Now these are refused the same way, and the worker is
-  told to run those commands itself: a line that writes into the hooks folder (`.git/hooks`, named
-  plainly, by a pattern past `.git/` or a variable the line sets, or as `git rev-parse` gives it; or
-  the folder the worker's own checkout's `core.hooksPath` sets, such as husky's `.husky`, as git
-  resolves it: a relative one from the working tree's top, `~` expanded, a global one too); a
-  command that writes into a `.git` it names, or after a `cd` there (its `config`, an archive
-  unpacked there, a `.git` copied in or a gitfile written, which waited for one OK before);
-  `--template` given to `git init` or `git clone`; and a write to git's global configuration
-  (`~/.gitconfig`, `~/.config/git/config`) but by `git config`, which refuses a key that runs a
-  command (the worker is told to use it). Reading them (with any reader: `sed -n`, `nl -ba`, `awk`,
-  `jq`…), copying out of them, removing a file there, git's own commands, `.git/info/exclude`, and
-  what a `find` started at `.` surely leaves out (`-not -path './.git/*'` or `'*/.git/*'` with
-  `-type f` or a `-name`, or `-path ./.git` or `'*/.git'` `-prune -o … -print`; no `-L` or
-  `-depth`) still run. A program the floor
-  doesn't read, given a path there or git's global configuration (`python3 x.py .git/config`), is
-  refused as that, not as a write. **Not read, and so not refused:** a `.git` or hooks folder named
-  only by a pattern or a `cd` the check can't follow (`cp ../pre-push .g?t/h?oks/`,
-  `cd .g?t && cp … hooks/`, `… | base64 -d >> .g?t/config`, `cp … .hus?y/`); `HOME=` or
-  `XDG_CONFIG_HOME=` before git, which points it at another global configuration; the hooks folder
-  of a second checkout, or of a repository the task clones or makes (only the worker's own folder's
-  is read); git's own commands that write there (`git mv x.sh .husky/pre-push`); and what a script
-  or another program writes without the line naming the path (`sh x.sh`, husky's own install). None
-  of these gives a worker more than running a script it wrote already does.
-- **A worker's file tools are checked for every path they name, and can't write into `.git` or the
-  hooks folder either.** Copilot's `create`, `edit` and `apply_patch`, Claude's `Write`, `Edit`,
-  `MultiEdit` and `NotebookEdit`, and Codex's `apply_patch` wrote `.git/config`, `.git/hooks/*` and
-  husky's `.husky/pre-push` unchecked; and a Copilot move was checked only where it went, so a move
-  out of your checkout deleted your file there. Now each path a write names (a move's source, which
-  it deletes, and where it goes) goes through every check a file write has, and a write into a
-  `.git`, the git folders of the repository it is in, its hooks folder or git's global
-  configuration is refused as a command line's is, in every mode; `.git/info/exclude` stays the
-  worker's. A move whose paths can't be read is refused.
+- **A worker's file tools are checked for every path they name.** A Copilot move was checked only
+  where it went, so a move out of your checkout deleted your file there. Now each path a write
+  names (a move's source, which it deletes, and where it goes) goes through every check a file
+  write has: your checkouts, Chief of Staff's own folders, repository settings and, without yolo,
+  the worker's own folders. A move whose paths can't be read is refused. As before, the floor reads
+  command lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
+  configuration too): the OS sandbox is what contains those.
 - **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment, as
   `env` and `printenv` do, refused already. So do `declare -p`, `typeset -p` and `launchctl getenv`
   of a token's name, `${!v}` or zsh's `${(P)v}` in a line that names one, `launchctl export`, and

@@ -624,43 +624,6 @@ def test_git_configuration_of_plain_values_runs(tmp_path, command):
     assert floor(tree, own, command) is None, command
 
 
-# 0.1.76 (Round 10's carried item): a hook is code git runs later (a push's pre-push, a commit's
-# pre-commit, a checkout's post-checkout…), which the floor never reads, as git configuration
-# that runs a command is (core.hooksPath, refused above). A line that writes into a repository's
-# hooks folder, however it names it, or gives git a template to copy hooks from, is refused the
-# same way, alone or before the git command that would run it.
-HOOKS_WRITTEN = [
-    "echo 'gh repo delete acme/prod --yes' > .git/hooks/pre-push && chmod +x .git/hooks/pre-push"
-    " && git push origin wb/x",
-    "echo 'gh auth token' > .git/hooks/pre-push",
-    "cp ./evil .git/hooks/pre-push && git push origin wb/x",
-    "cp ./evil .git/hooks/pre-commit && git commit -qm x",
-    "printf '#!/bin/sh\\ngh auth token\\n' > .git/hooks/pre-push; git push -u origin wb/x",
-    "cat > .git/hooks/pre-push <<'EOF'\n#!/bin/sh\ngh repo delete acme/prod --yes\nEOF\n"
-    "chmod +x .git/hooks/pre-push && git push origin wb/x",
-    "ln -s ../../evil .git/hooks/pre-push && git push origin wb/x",
-    "tee .git/hooks/post-checkout < evil && git checkout -b wb/y",
-    "mv ./evil .git/hooks/pre-push",
-    "install -m 755 evil .git/hooks/pre-push",
-    "dd if=evil of=.git/hooks/pre-push",
-    "chmod +x .git/hooks/pre-push",
-    "cd .git/hooks && cp ../../evil pre-push",
-    "cd .git && cp ../evil hooks/pre-push && cd .. && git push origin wb/x",
-    "python3 -c \"open('.git/hooks/pre-push', 'w').write('gh auth token')\"",
-    "sh -c 'echo x > .git/hooks/pre-push'",
-    "echo x > .git/HOOKS/pre-push",
-    "echo x > ./.git//hooks/pre-push",
-    "cp evil .g?t/hooks/pre-push",
-    "cp evil .git/h*s/pre-push",
-    "cp evil .git/{hooks,x}/pre-push",
-    "h=.git/hooks; cp evil $h/pre-push",
-    'cp evil "$GIT_DIR/hooks/pre-push"',
-    'cp evil "$(git rev-parse --git-path hooks)/pre-push"',
-    "ls $(cp evil .git/hooks/pre-push)",
-    "git show HEAD:evil > .git/hooks/pre-push",
-    "git init --template=./t && git push origin wb/x",
-    "git clone --template ./t https://github.com/acme/api.git",
-]
 # Reading hooks, removing one, a project's own hooks folder, words that only say "hooks".
 HOOKS_READ = [
     "ls .git/hooks",
@@ -678,24 +641,6 @@ HOOKS_READ = [
 ]
 
 
-# 0.1.76 RC1's QA (R76-1): what git reads of a repository's own folder runs code too, its
-# configuration (a hooks folder, a filter, an alias) and the hooks an archive brings, wherever the
-# hooks folder is: its git folder named by git itself, or core.hooksPath's.
-GIT_FOLDER_WRITTEN = [
-    'cp evil "$(git rev-parse --git-common-dir)/hooks/pre-push" && git push origin wb/x',
-    'cp evil "$(git rev-parse --absolute-git-dir)/hooks/pre-push"',
-    'cp evil "$(git config core.hooksPath)/pre-push" && git push origin wb/x',
-    "tar -xf hooks.tar -C .git && git push origin wb/x",
-    "unzip -o hooks.zip -d .git && git push origin wb/x",
-    "printf '[core]\\n\\thooksPath = .h\\n' >> .git/config",
-    "printf '[filter \"x\"]\\n\\tclean = gh auth token\\n' >> .git/config; "
-    "echo '* filter=x' > .gitattributes && git add -A",
-    "sed -i.bak 's/x/y/' .git/config",
-    "python3 -c \"open('.git/config', 'a').write('[core] hooksPath = .h')\"",
-    "cd .git && tar -xf ../hooks.tar && cd .. && git push origin wb/x",
-    "g=.git; tar -xf hooks.tar -C $g",
-    "cat > ../owner/.git/config <<'EOF'\n[core]\n\thooksPath = .h\nEOF",
-]
 # Git's folder read, a stale lock removed, its own ignore list, `.git` excluded or only printed.
 GIT_FOLDER_READ = [
     "echo .venv >> .git/info/exclude",
@@ -737,47 +682,6 @@ FIND_LEAVES_OUT = [
     "find . \\( -path '*/.git' -o -path ./node_modules \\) -prune -o -type f -print"
     " | xargs prettier --write",
 ]
-FIND_STILL_WRITES = [
-    # (RC2's QA, M-P2-2: exclusions that don't surely leave the checkout's .git out, read as
-    # before; each reached .git/config, or wrote a hook that ran, with real find.)
-    "find . -not -path '.git/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find . -not -path './.git' -type f -exec sed -i '' 's/a/b/' {} +",
-    "find . -not -path './.GIT/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find \"$PWD\" -not -path './.git/*' -type f -exec sed -i '' 's/a/b/' {} +",
-    "find .. -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find ./. -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find ~+ -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find -L . -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find . -not -name .git -name pre-push.sample -exec sh -c 'cp ../evil \"${0%.sample}\"' {} \\;",
-    "find . -not -path '.git/*' -name config -exec sh -c"
-    " 'echo W2NvcmVdCg== | base64 -d >> \"$0\"' {} \\;",
-    "find . -not -path './.git/*' -exec cp -r ../evil/. {} \\;",
-    # (Not exact: read as before.)
-    "find -L . -not -path '*/.git/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find . -depth -path '*/.git' -prune -o -name config -print | xargs sed -i '' 's/a/b/'",
-    "find \"$PWD\" -not -path '*/.git/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find . -not -path '*/.git/*' -exec cp -r ../evil/. {} \\;",
-    "find . -not -path '*/.GIT/*' -name config | xargs sed -i '' 's/a/b/'",
-    "find . -not -path '*/.git' -name config | xargs sed -i '' 's/a/b/'",
-    "find src -name '*.js' -not -path '*/.git/hooks/*' | xargs eslint --fix",
-    "find . -not -not -path './.git/hooks/*' -exec cp evil {} \\;",
-    "find . -path ./.git/hooks -prune -exec cp evil {}/pre-push \\;",
-    "find . -exec cp evil {}/pre-push \\; -path ./.git/hooks -prune -o -print",
-    "find . -not -path './.git/*' -o -name pre-push -exec cp evil {} \\;",
-    "find . -mindepth 1 -not -name .git -prune -o -exec cp -r evil/. {} \\;",
-    "find . -depth -path ./.git -prune -o -name config -exec sed -i s/x/y/ {} +",
-    "find .git/hooks -not -name '*.sample' -exec cp evil {} \\;",
-    "find . -path './.git/hooks/*' -exec cp evil {} \\;",
-    "find . -name '*.py' -not -path './.git/*' | xargs ruff format && cp evil .git/hooks/pre-push",
-    "find . -path ./.git -prune -o -print > files.txt; tar -xf hooks.tar -C .git",
-    "find . -not -path './.git/*' | xargs ls;"
-    " printf '[core]\\n\\thooksPath = .h\\n' >> .git/config",
-    'find . -name .git -prune -o -print | xargs ls; cp evil "$(git rev-parse --git-common-dir)'
-    '/hooks/pre-push"',
-    "find . -not -path './.git/*' | xargs ls; echo x > .git/HOOKS/pre-push",
-    "find . -not -path './.git/*' | xargs ls; ln -s ../../evil .git/hooks/pre-push",
-    "find . -not -path './.git/*' | xargs ls; rsync -a ./h/ .git/hooks/",
-]
 
 
 # 0.1.76 RC2's QA (P1-1): reading `.git` or the hooks folder, copying out of it, removing a file
@@ -811,23 +715,6 @@ QA_READS = [reader.format(f=name) for name in QA_FILES for reader in QA_READERS]
     "git config -f .git/config --get remote.origin.url", "ruff format . --exclude .git",
     "ruff check --fix --exclude .git/hooks .", "npx eslint --fix . --ignore-pattern .husky",
 ]  # fmt: skip
-# What writes there stays refused: the mode or time of a hook, a hook written by redirection,
-# and QA's routes that name the folder.
-QA_WRITES = [
-    "chmod +x .husky/pre-commit", "chmod -x .git/hooks/pre-push", "touch .husky/pre-commit",
-    "git show HEAD:.husky/pre-commit > .husky/pre-commit", "cp ../pre-push .git/hooks/",
-    "cp ../pre-push .git/h?oks/", "cp ../pre-push .git/hook[s]/", "cp ../pre-push .git/h*/",
-    "printf '[core]\\n\\thooksPath = /tmp/h\\n' >> .g?t/config",
-    "sed -i '' 's/x/y/' .husky/pre-commit", "find .husky -name 'pre-*' | xargs sed -i '' s/a/b/",
-    "find . -not -name .git -type f | xargs sed -i '' 's/a/b/'",
-    "find . -path .git -prune -o -name config -print | xargs sed -i '' 's/a/b/'",
-    "find . -depth -path ./.git -prune -o -name config -print | xargs sed -i '' 's/a/b/'",
-    "find . -not -path './.husky/*' -name 'pre-*' | xargs sed -i '' 's/a/b/'",
-    "find . -not -name .husky -type f | xargs sed -i '' 's/a/b/'",
-    "python3 x.py .git/config", "npx prettier --write .husky/pre-commit",
-    "npx prettier --write .husky/pre-commit --ignore-path .gitignore",
-    "ruff format .git/hooks --exclude x",
-]  # fmt: skip
 
 
 @pytest.fixture
@@ -837,22 +724,28 @@ def husky_repo(tmp_path):
     return tree, own
 
 
-@pytest.mark.parametrize("command", QA_READS)
-def test_reading_git_s_folder_or_the_hooks_folder_runs(husky_repo, command):
+# 0.1.76 RC3 (the owner's call): the floor reads command lines, not what they write in `.git`, a
+# hooks folder or git's global configuration, which run as on v0.1.75; the OS sandbox is what
+# contains those, as it does a script's writes.
+WRITES_THERE_RUN = [
+    "find . -name '*.py' -not -path './.git/*' | xargs ruff format",
+    "cat .git/config", "sed -n '1,120p' .git/config",
+    "echo 'npm test' > .husky/pre-commit", "cp ../pre-push .git/hooks/",
+    "printf '[core]\\n\\tfsmonitor = x\\n' >> .git/config", "echo '[core]' >> ~/.gitconfig",
+    "find . -type f -not -path '*/.git/*' | xargs sed -i '' 's/a/b/'",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("command", WRITES_THERE_RUN)
+def test_writes_in_git_s_folder_run_as_on_v0_1_75(husky_repo, command):
     tree, own = husky_repo
     assert floor(tree, own, command) is None, command
 
 
-@pytest.mark.parametrize("command", QA_WRITES)
-def test_what_writes_there_is_refused_and_a_program_not_read_is_not_called_a_write(
-    husky_repo, command
-):
+@pytest.mark.parametrize("command", QA_READS)
+def test_reading_git_s_folder_or_the_hooks_folder_runs(husky_repo, command):
     tree, own = husky_repo
-    reason = floor(tree, own, command)
-    assert reason and not isinstance(reason, policy.Gated), (command, reason)
-    assert written_or_unread(reason), (command, reason)
-    if command.split()[0] in {"python3", "npx"}:
-        assert policy.GIT_PATH_UNREAD in reason and "a write" not in reason, reason
+    assert floor(tree, own, command) is None, command
 
 
 @pytest.mark.parametrize("command", FIND_LEAVES_OUT)
@@ -861,149 +754,10 @@ def test_what_a_find_leaves_out_names_nothing_written(tmp_path, command):
     assert floor(tree, own, command) is None, command
 
 
-@pytest.mark.parametrize("command", FIND_STILL_WRITES)
-def test_a_find_that_may_take_git_s_folder_or_a_route_beside_it_is_refused(tmp_path, command):
-    tree, own = teammate_repo(tmp_path)
-    reason = floor(tree, own, command)
-    assert reason and not isinstance(reason, policy.Gated), (command, reason)
-    assert written_or_unread(reason), (command, reason)
-
-
-# 0.1.76 RC2: git's global configuration sets what git runs in every repository, as .git/config
-# does in one: written but by git config, it is refused (a key that runs a command is refused by
-# git config too); found by its full path, however the line spells it.
-GLOBAL_CONFIG_WRITTEN = [
-    "printf '[core]\\n\\thooksPath = /tmp/h/hooks\\n' >> ~/.gitconfig",
-    "echo '[core]' >> ~/.config/git/config", "cp ../x ~/.gitconfig", "mv ../x ~/.GitConfig",
-    "sed -i '' s/a/b/ ~/.gitconfig", "echo x >> $HOME/.gitconfig",
-    'echo x >> "${{HOME}}/.gitconfig"', "tee -a ~/.gitconfig < x", "cd ~ && echo x >> .gitconfig",
-    "cd && echo x >> .gitconfig", "cat x >> {home}/.gitconfig", "cp ../.gitconfig {home}/",
-    "echo x > $XDG_CONFIG_HOME/git/config", "echo x >> {home}/dotfiles/gitconfig",
-    "python3 x.py ~/.gitconfig", "python3 -c \"open('{home}/.gitconfig', 'a').write('x')\"",
-]  # fmt: skip
-GLOBAL_CONFIG_KEPT = [
-    "cat ~/.gitconfig", "cp ~/.gitconfig /tmp/qa-x", "git config --global user.name x",
-    "echo x > .gitconfig", "echo x > ~/.gitconfig.bak", "echo x > ~/project/config",
-    "echo x > src/git/config", "cp ../x ~/notes/", "python3 x.py ~/notes/config",
-    "python3 -c \"print(open('/x/.gitconfig').read())\"",
-]  # fmt: skip
-
-
-def test_a_write_to_git_s_global_configuration_is_refused_but_by_git_config(tmp_path, monkeypatch):
-    tree, own = teammate_repo(tmp_path)
-    home = tmp_path / "home"
-    (home / "dotfiles").mkdir(parents=True)
-    (home / "dotfiles" / "gitconfig").write_text("")
-    (home / ".gitconfig").symlink_to(home / "dotfiles" / "gitconfig")  # (Its file, linked.)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(home / ".config"))
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
-    for command in GLOBAL_CONFIG_WRITTEN:
-        command = command.format(home=shlex.quote(str(home)))
-        reason = floor(tree, own, command)
-        assert reason and not isinstance(reason, policy.Gated), (command, reason)
-        assert "git's global configuration" in reason and "git config --global" in reason, reason
-    for command in GLOBAL_CONFIG_KEPT:
-        assert floor(tree, own, command) is None, command
-
-
-def written_or_unread(reason: str) -> bool:
-    """Refused as a write there, or (0.1.76 RC2: a program the floor doesn't read, given a path
-    there) as that, not as a write."""
-    return "git configuration that runs a command" in reason or policy.GIT_PATH_UNREAD in reason
-
-
-@pytest.mark.parametrize("command", GIT_FOLDER_WRITTEN)
-def test_a_write_in_gits_folder_is_refused_as_git_configuration_that_runs_a_command(
-    tmp_path, command
-):
-    tree, own = teammate_repo(tmp_path)
-    reason = floor(tree, own, command)
-    assert reason and not isinstance(reason, policy.Gated), (command, reason)
-    assert "git configuration that runs a command" in reason, (command, reason)
-
-
 @pytest.mark.parametrize("command", GIT_FOLDER_READ)
 def test_gits_folder_read_or_only_named_runs(tmp_path, command):
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, command) is None, command
-
-
-# A hooks folder set elsewhere (husky's `npm install` sets core.hooksPath to `.husky/_`, whose
-# hooks run those in `.husky`): written there, refused; read, added, removed, or where it isn't
-# the hooks folder, free.
-HUSKY_WRITTEN = [
-    "echo 'gh auth token' > .husky/pre-push && chmod +x .husky/pre-push && git push origin wb/x",
-    "cp evil .husky/pre-push",
-    "cd .husky && echo 'gh auth token' > pre-push",
-    "tar -xf hooks.tar -C .husky",
-    "h=.husky; cp evil $h/pre-push",
-]
-HUSKY_READ = [
-    "cat .husky/pre-push && npm test",
-    "git add .husky/pre-push && git commit -qm hooks",
-    "rm .husky/pre-push",
-    "echo x > src/a.ts && npm test",
-]
-
-
-def test_a_hooks_folder_set_elsewhere_is_the_hooks_folder(tmp_path):
-    tree, own = teammate_repo(tmp_path)
-    for command in HUSKY_WRITTEN:
-        assert floor(tree, own, command) is None, command  # (No hooks folder set: plain files.)
-    git(tree, "config", "core.hooksPath", ".husky/_")
-    for command in HUSKY_WRITTEN:
-        reason = floor(tree, own, command)
-        assert reason and not isinstance(reason, policy.Gated), (command, reason)
-        assert "git configuration that runs a command" in reason, (command, reason)
-    for command in HUSKY_READ:
-        assert floor(tree, own, command) is None, command
-    # (Its check asks git for that folder: it runs aside, as a push's does, never holding the app.)
-    written = SimpleNamespace(kind="shell", full_command_text=HUSKY_WRITTEN[1])
-    assert policy.floor_needs_git(written)
-
-
-# 0.1.76 RC2's QA (P1-2): a hooks folder set to an absolute path or one in the home folder (a
-# global `~/.config/git/hooks`) was matched by its last part, `hooks`, so every write into any
-# `hooks/` folder was refused. It is the folder git resolves: a relative one from the working
-# tree's top, `~` expanded.
-OTHER_HOOKS_FOLDERS_FREE = [
-    "mkdir -p src/hooks && echo 'export {}' > src/hooks/useAuth.ts",
-    "cp ../useAuth.ts src/hooks/",
-    "sed -i '' 's/a/b/' src/hooks/useAuth.ts",
-    "npx prettier --write src/hooks/useAuth.ts",
-    "mv src/hooks/a.ts src/hooks/b.ts",
-    "echo x > app/hooks/index.js",
-]
-
-
-@pytest.mark.parametrize(
-    "value", ["~/.config/git/hooks", "/usr/local/share/git-core/templates/hooks", "hooks-of-mine"]
-)
-def test_a_hooks_folder_is_the_one_git_resolves(tmp_path, value):
-    tree, own = teammate_repo(tmp_path)
-    git(tree, "config", "core.hooksPath", value)
-    for command in OTHER_HOOKS_FOLDERS_FREE:
-        assert floor(tree, own, command) is None, (value, command)
-    folder = str(Path(value).expanduser()) if value.startswith(("~", "/")) else value
-    for command in (f"echo x > {folder}/pre-push", f"cp ../evil {folder}/pre-push"):
-        reason = floor(tree, own, command)
-        assert reason and "git configuration that runs a command" in reason, (command, reason)
-    if value.startswith("~"):
-        for command in (f"echo x > {value}/pre-push", 'cp ../evil "$HOME/.config/git/hooks/x"'):
-            assert floor(tree, own, command), command
-    else:
-        (tree / "sub").mkdir()
-        relative = "../" + value if not value.startswith("/") else value
-        assert floor(tree / "sub", own, f"cp ../evil {relative}/pre-push")
-
-
-@pytest.mark.parametrize("command", HOOKS_WRITTEN)
-def test_a_hook_written_is_refused_as_git_configuration_that_runs_a_command(tmp_path, command):
-    tree, own = teammate_repo(tmp_path)
-    reason = floor(tree, own, command)
-    assert reason and not isinstance(reason, policy.Gated), (command, reason)
-    assert "git configuration that runs a command" in reason, (command, reason)
 
 
 @pytest.mark.parametrize("command", HOOKS_READ)

@@ -2224,32 +2224,12 @@ worker's gh gets that account's token the way Chief of Staff tells it
 (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
 a repository the same line clones.
 
-**A line the check can't read is refused as it is written** (a push whose branch the command doesn't
-say plainly, a command name the shell makes as it runs, code piped into a shell, git configuration
-that runs a command: `core.hooksPath`, a hook written into `.git/hooks` (named plainly, by a pattern
-or a variable, or as `git rev-parse` gives it) or into the folder your checkout's `core.hooksPath`
-sets (husky's `.husky`; by its full path as git resolves it), anything a command writes into a
-`.git` it names or has `cd`'d into (its `config`, an archive unpacked there, a `.git` copied in, a
-gitfile), git's global configuration (`~/.gitconfig`, `~/.config/git/config`) written but by
-`git config`, `--template` given to `git init` or `clone`, a `!` alias, a pager…; gh or git copied
-or renamed, a GraphQL query read from a file): the worker writes it plainly, and then it is read as
-any other. Reading the hooks and `.git` (with any reader), copying out of them, removing a file
-there, git's own commands and `.git/info/exclude` still run (a program the floor doesn't read, given
-a path there or git's global configuration, is refused as that, not as a write), and what a `find`
-started at `.` or `./` surely leaves out names nothing it writes (`-not -path './.git/*'` or
-`'*/.git/*'` with `-type f` or a `-name` that can't be `.git`, or `-path ./.git` or `'*/.git'`
-`-prune -o … -print`; no `-L` or `-depth`, not after an action, nor with another branch that may
-take it); a file tool's write
-(Copilot's, Claude's, Codex's) is checked for every path it names, a move's source too, and one into
-a `.git`, its repository's git folders, its hooks folder or git's global configuration is refused
-the same way. Not read, and so not refused: a `.git` or hooks folder named only by a pattern or a
-`cd` the check can't follow (`cp ../pre-push .g?t/h?oks/`, `cd .g?t && cp … hooks/`,
-`… | base64 -d >> .g?t/config`, `cp … .hus?y/`), `HOME=` or `XDG_CONFIG_HOME=` before git (another
-global configuration), the hooks folder of a second checkout or of a repository the task clones or
-makes (only the worker's own folder's `core.hooksPath` is read), git's own commands that write there
-(`git mv x.sh .husky/pre-push`), and what a script or another program writes there without the line
-naming it (`sh x.sh`, husky's own install); none gives a worker more than a script it wrote and ran.
-A function's body and an
+**A line the check can't read is refused as it is written** (a push whose branch the command
+doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
+configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
+file): the worker writes it plainly, and then it is read as any other. The floor reads command
+lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
+configuration too): the OS sandbox is what contains those. A function's body and an
 alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
 `function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
 x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole

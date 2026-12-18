@@ -29,8 +29,6 @@ from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
     CREATED_PR_URL,
-    FLOOR_GLOBAL_CONFIG,
-    GLOBAL_CONFIG_RUNS,
     MERGING_ASKS,
     MOVE_UNREAD,
     NOT_CHECKED,
@@ -43,7 +41,6 @@ from .policy import (
     Gated,
     floor_denial,
     floor_needs_git,
-    git_file_denial,
     head_is_own,
     merge_labels,
     other_host,
@@ -2144,8 +2141,7 @@ class Events:
         """Why a write request may not be written, for any path it names (policy.write_paths: a
         move's source, which it deletes, and its destination): each checked as a write of its
         own by every guard the chain below has for one (Chief of Staff's private folders, the
-        owner's checkouts, a first worker's folder, repository settings), and for a `.git` or
-        hooks folder, git asked off the loop (policy.git_file_denial)."""
+        owner's checkouts, a first worker's folder, repository settings)."""
         if getattr(request, "kind", "") != "write":
             return None
         paths = write_paths(request)
@@ -2161,12 +2157,6 @@ class Events:
             )
             if reason:
                 return reason
-            if found := await asyncio.to_thread(git_file_denial, row, path):
-                if found == GLOBAL_CONFIG_RUNS:
-                    return f"Denied: {found}. {FLOOR_GLOBAL_CONFIG}"
-                return (
-                    f"Denied: {found}. Workers don't write there; leave that change to the owner."
-                )
         return None
 
     async def on_permission(self, request: Any, invocation: dict):

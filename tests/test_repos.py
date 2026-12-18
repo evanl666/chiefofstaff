@@ -7797,57 +7797,15 @@ async def test_every_path_a_write_names_is_checked(tmp_path, monkeypatch):
         unread = copilot_write(tree / "src/d.txt", edits=False, intention="Move and update file")
         unread.diff = ""
         assert not await approved(unread)
-        # Into a `.git`, its git folders, or the hooks folder; out of a `.git` too.
-        common = Path(
-            await asyncio.to_thread(
-                git_says, tree, "rev-parse", "--path-format=absolute", "--git-common-dir"
-            )
-        )
-        for target in (
-            tree / ".git/config", tree / ".GIT/config", api / ".git/config",
-            common / "hooks/pre-push", tree / "sub/.git", common / "worktrees/x/config",
-        ):  # fmt: skip
-            assert not await approved(copilot_write(target)), target
-        assert not await approved(copilot_write(tree / "x.txt", common / "hooks/pre-commit.sample"))
-        assert not await approved(copilot_write(common / "hooks/pre-push", tree / "a.sh"))
+        # (0.1.76 RC3: a write into `.git` or a hooks folder runs, as on v0.1.75: a file tool's
+        # edit of husky's `.husky/pre-commit` in a husky repository too.)
         await asyncio.to_thread(git_says, tree, "config", "core.hooksPath", ".husky/_")
-        assert not await approved(copilot_write(tree / ".husky/pre-push"))
-        # (A hooks folder outside `.git` is not `.git/hooks`: said as a write there.)
-        husky = await runtime.events.write_denial(row, copilot_write(tree / ".husky/pre-push"))
-        assert husky and policy_module.GIT_FOLDER_KEY in husky, husky
-        assert policy_module.HOOK_KEY not in husky, husky
-        # What stays the worker's to write: its ignore list, its files, a hooks/ folder of code.
         for target in (
-            tree / ".gitignore", tree / ".gitattributes", tree / ".github/workflows/ci.yml",
-            tree / "src/hooks/x.ts",
+            tree / ".husky/pre-commit", tree / ".gitignore", tree / ".gitattributes",
+            tree / ".github/workflows/ci.yml", tree / "src/hooks/x.ts",
         ):  # fmt: skip
             assert await approved(copilot_write(target)), target
-        mine = tmp_path / "mine"
-        await asyncio.to_thread(git_says, tmp_path, "init", "-q", str(mine))
-        worker = {"role": "worker", "cwd": str(mine)}
-        denial = policy_module.git_file_denial
-        assert await asyncio.to_thread(denial, worker, str(mine / ".git/info/exclude")) is None
-        assert await asyncio.to_thread(denial, worker, str(mine / ".git/config"))
-        # (A hooks folder outside the repository, as a global one is: the worker's own is read.)
-        elsewhere = tmp_path / "global hooks"
-        elsewhere.mkdir()
-        await asyncio.to_thread(git_says, mine, "config", "core.hooksPath", str(elsewhere))
-        assert await asyncio.to_thread(denial, worker, str(elsewhere / "pre-push"))
-        assert await asyncio.to_thread(denial, worker, str(mine / "src/hooks/a.ts")) is None
         assert await approved(copilot_write(tree / "src/e.txt", tree / "src/f.txt"))
-        await asyncio.to_thread(git_says, tree, "config", "core.hooksPath", "tools/hooks")
-        assert await approved(copilot_write(tree / ".husky/pre-push"))
-        assert not await approved(copilot_write(tree / "tools/hooks/pre-push"))
-        # Git's global configuration, a move's source or destination: refused, git config said.
-        home = tmp_path / "home"
-        monkeypatch.setenv("HOME", str(home))
-        for request in (
-            copilot_write(home / ".gitconfig"),
-            copilot_write(tree / "x", home / ".gitconfig"),
-        ):
-            reason = await runtime.events.write_denial(row, request)
-            assert reason and policy_module.GLOBAL_CONFIG_KEY in reason, reason
-            assert "git config --global" in reason, reason
     finally:
         await runtime.stop()
 
@@ -7976,22 +7934,3 @@ def test_a_move_from_outside_the_worker_s_folders_is_refused_as_a_write_there(
     git_style.diff = "diff --git a/src/a.txt b/src/b.txt\n"  # (git's own `a/`, `b/`: relative.)
     assert denial(worker, git_style) is None
     assert "outside your working directory" in (denial(worker, copilot_write(outside)) or "")
-
-
-def test_a_file_tool_s_write_to_git_s_global_configuration_is_refused(tmp_path, monkeypatch):
-    home = tmp_path / "home"
-    (home / ".config" / "git").mkdir(parents=True)
-    monkeypatch.setenv("HOME", str(home))
-    monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
-    monkeypatch.delenv("GIT_CONFIG_GLOBAL", raising=False)
-    worker = {"role": "worker", "cwd": str(tmp_path)}
-    denial = policy_module.git_file_denial
-    for path in (
-        home / ".gitconfig",
-        home / ".config/git/config",
-        "~/.gitconfig",
-        home / ".GITCONFIG",
-    ):
-        assert policy_module.GLOBAL_CONFIG_KEY in (denial(worker, str(path)) or ""), path
-    for path in (home / ".gitconfig.bak", home / "notes/config", tmp_path / ".gitconfig"):
-        assert denial(worker, str(path)) is None, path

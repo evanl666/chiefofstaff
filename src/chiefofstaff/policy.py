@@ -5010,6 +5010,7 @@ def quoted_path(text: str) -> str | None:
         return None
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def git_file_denial(row: dict, path: str) -> str | None:
     """Why a worker may not write this file: it is in a `.git`, the git folder or common folder
     of the repository it is in, or its hooks folder (the block above). Asks git: not on the
@@ -5051,6 +5052,7 @@ def git_file_denial(row: dict, path: str) -> str | None:
     return None
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def hooks_resolved(folder: str) -> str | None:
     """The hooks folder git runs a repository's hooks from, there (core.hooksPath in any scope,
     as git resolves it: from the working tree's top, `~` expanded, husky's `.husky/_` as `.husky`);
@@ -9007,10 +9009,6 @@ def git_runs(
                 break
         if command == "config" and (reason := git_config_sets(list(rest[at:]))):
             return reason
-        if command in {"init", "clone"} and any(
-            word.startswith("--template") for word in rest[at:]
-        ):
-            return GIT_RUNS.format(key="--template")  # (Its hooks copied in: hooks_written.)
     return None
 
 
@@ -9744,8 +9742,6 @@ def floor_unread(
         return GH_COPIED
     if reason := renamed_or_unfound(commands, cwd, own):
         return reason
-    if reason := git_folder_reason(command, cwd):
-        return reason
     return git_runs(commands, check)
 
 
@@ -9835,6 +9831,7 @@ SPELLED_HOME = re.compile(r"^(?:\$HOME|\$\{HOME\})(?=/|$)")
 SPELLED_XDG = re.compile(r"^(?:\$XDG_CONFIG_HOME|\$\{XDG_CONFIG_HOME\})(?=/|$)")
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def global_config_reason(
     entered: str | None,
     outputs: Sequence[str],
@@ -9859,6 +9856,7 @@ def global_config_reason(
     return None
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def global_configs() -> tuple[frozenset[str], frozenset[str]]:
     """Git's global configuration files (the block above), as written and resolved: their paths
     and their last parts, casefolded."""
@@ -9875,6 +9873,7 @@ def global_configs() -> tuple[frozenset[str], frozenset[str]]:
     return paths, frozenset(path.rsplit("/", 1)[-1] for path in paths)
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def global_config(
     word: str, configs: tuple[frozenset[str], frozenset[str]], bases: Iterable[str]
 ) -> bool:
@@ -9894,6 +9893,7 @@ def global_config(
     )
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def spelled_path(word: str | None) -> str:
     """A path as the shell makes it of a word with `~`, $HOME or $XDG_CONFIG_HOME first (from
     Chief of Staff's own); "" for one with another variable, a substitution or a pattern."""
@@ -9908,6 +9908,7 @@ def spelled_path(word: str | None) -> str:
     return str(Path(word).expanduser()) if word.startswith("~") else word
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def entered_at(entered: str | None) -> str:
     """Where a line's last `cd` went (folder_reason), as a path; "" where it can't be read."""
     path = spelled_path(entered)
@@ -9923,6 +9924,7 @@ HOOKS_FOLDERS: contextvars.ContextVar[dict[str, str] | None] = contextvars.Conte
 )
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def git_folder_reason(command: str, cwd: str) -> str | None:
     """Why a line may not run for what it writes in a `.git` or a hooks folder (the blocks above
     and below): a write there (HOOK_KEY, GIT_FOLDER_KEY), or a program not read here given a
@@ -9935,6 +9937,7 @@ def git_folder_reason(command: str, cwd: str) -> str | None:
         FOLDER_BASE.reset(token)
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def folder_reason(command: str, cwd: str) -> str | None:
     """git_folder_reason, its folder set (FOLDER_BASE)."""
     texts = (command, squashed(command))
@@ -9990,6 +9993,7 @@ def folder_reason(command: str, cwd: str) -> str | None:
     return None
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def written_kind(
     entered: str | None,
     outputs: Sequence[str],
@@ -10026,6 +10030,7 @@ def written_kind(
     return None
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def given_words(rest: Sequence[str]) -> list[str]:
     """A command's words past its name, but what it leaves out (a find's exclusions; an
     `--exclude…` or `--ignore…` option and its value given apart) and its redirections."""
@@ -10060,6 +10065,7 @@ def plain_words(words: Sequence[str]) -> list[str]:
     return found
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def written_key(
     written: Sequence[str], folder: str, made: tuple[frozenset[str], bool], piped: bool
 ) -> str:
@@ -10084,6 +10090,7 @@ def there(words: Iterable[str], folder: str, made: tuple[frozenset[str], bool]) 
     return False
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def written_files(words: Sequence[str]) -> list[str]:
     """The files a command's redirections write to (not /dev/null, nor a descriptor)."""
     found: list[str] = []
@@ -10096,6 +10103,7 @@ def written_files(words: Sequence[str]) -> list[str]:
     return found
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def gives_paths(rest: Sequence[str], folder: str = "") -> bool:
     """Whether a command may print paths in a `.git` or the hooks folder for a pipe (`find .git
     …`, `ls .husky`): one of its words names one, but what it leaves out (`--exclude…`, a find's
@@ -10209,6 +10217,7 @@ def option_values(given: Sequence[str], names: Iterable[str]) -> list[str]:
     return found
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def command_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], list[str]] | None:
     """What a command (`rest`: past env, nice, xargs…, its name first) writes of what it is given,
     and the inline code it runs (the block above): (written, code); None for a program not read
@@ -10247,6 +10256,7 @@ def command_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], li
     return None
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def copied_to(program: str, given: Sequence[str]) -> list[str]:
     """Where a copy or a move writes: `-t`'s folder or its last word; and, where that may be a
     folder (a `/` last, `.`, `..`, several sources, one there, or one not known), each source's
@@ -10286,6 +10296,7 @@ def copied_to(program: str, given: Sequence[str]) -> list[str]:
     return written
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def tar_paths(given: Sequence[str]) -> list[str]:
     """What a tar writes: the archive it makes (`-c`, `-r`, `-u`: `-f`'s), or the folder it
     extracts into (`-x`: `-C`'s, or `.`) and the members it names; nothing as it lists."""
@@ -10340,6 +10351,7 @@ def edited_paths(program: str, given: Sequence[str]) -> tuple[list[str], list[st
     return (files if place else []), code
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def inline_paths(program: str, given: Sequence[str]) -> tuple[list[str], list[str]] | None:
     """An interpreter's inline code (`python3 -c`, `perl -e`, `node -e`…) and the files it edits
     in place (perl's and ruby's `-i`); None for a script file or a module it runs."""
@@ -10365,6 +10377,7 @@ GIT_FOLDER_VARIABLES = frozenset({"GIT_DIR", "GIT_COMMON_DIR"})
 SET_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\+?=")
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def made_there(
     commands: Sequence[tuple[str, Sequence[str]]], inside: Sequence[str], folder: str
 ) -> tuple[frozenset[str], bool]:
@@ -10382,6 +10395,7 @@ def made_there(
     return frozenset(names), any(body_named(body, folder) for body in inside)
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def body_named(body: str, folder: str) -> bool:
     """Whether a substitution's text names a `.git` or the hooks folder, but as what a find of it
     leaves out (find_left_out)."""
@@ -10416,6 +10430,7 @@ GIT_CONTENTS = frozenset({"./.git/*", "*/.git/*"})
 GIT_ITSELF = frozenset({"./.git", "*/.git"})
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def find_left_out(rest: Sequence[str]) -> list[int]:
     """Where a find's words (`rest`, its name first) give the values of what it leaves out (the
     block above)."""
@@ -10463,6 +10478,7 @@ def find_left_out(rest: Sequence[str]) -> list[int]:
     return left
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def itself_left_out(words: Sequence[str], after: int) -> bool:
     """Whether a find's one branch (its tests past `after`, a prune's `-o`, before its first
     action) leaves the `.git` folder itself out: `-type f`, or a `-name` that can't match `.git`
@@ -10484,6 +10500,7 @@ def itself_left_out(words: Sequence[str], after: int) -> bool:
     return False
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def leaves_out(
     words: Sequence[str],
     start: int,
@@ -10512,6 +10529,7 @@ def leaves_out(
     return False
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def find_group(words: Sequence[str], at: int) -> tuple[int | None, list[int]]:
     """A find's group at `at` (its `(`) of tests alone joined by `-o`: where it closes, and where
     its tests' values are; (None, []) for any other."""
@@ -10528,6 +10546,7 @@ def find_group(words: Sequence[str], at: int) -> tuple[int | None, list[int]]:
     return None, []
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def find_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], list[str]] | None:
     """What a find writes (command_paths): `-fprint`'s files; what each command it runs writes
     (`-exec`, `-execdir`, `-ok`, `-okdir`), its `{}` the paths find gives: those it names, but
@@ -10564,6 +10583,7 @@ def find_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], list[
     return written, []
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def left_out_words(command: str) -> list[str]:
     """The values of what each find of a line leaves out, its substitutions' too (find_left_out)."""
     left: list[str] = []
@@ -10584,6 +10604,7 @@ def left_out_words(command: str) -> list[str]:
     return left
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def named_without(text: str, left: Sequence[str], named: Callable[[str], bool]) -> bool:
     """Whether a line still names what `named` reads without the values its finds leave out: each
     taken out once, as a word of the line unquoted (squashed), in time linear in it."""
@@ -10608,6 +10629,7 @@ def git_work(rest: Sequence[str]) -> bool:
     return sub in GIT_WORK and "-c" not in given and (sub != "init" or init_plain(own))
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def may_write(command: str) -> bool:
     """Whether a command of a line, or of what its substitutions run, may write a file: that
     line's check asks git for its hooks folder (git_folder_reason, floor_needs_git)."""
@@ -10699,6 +10721,7 @@ def hooks_folder_pattern(folder: str, base: str = "") -> re.Pattern[str]:
     return re.compile(rf"{PATH_STARTS}(?:{alternatives})(?=[\s/'\";&|)`<>,}}]|$)", re.IGNORECASE)
 
 
+# Unused since 0.1.76 RC3; removed in 0.1.77.
 def hooks_folder_set(cwd: str) -> str:
     """The hooks folder a checkout's git configuration sets (core.hooksPath, in any scope) as
     git resolves it (0.1.76 RC2's QA, P1-2): a relative one from the working tree's top, `~`
@@ -11732,8 +11755,6 @@ def floor_needs_git(request: Any) -> bool:
     command = getattr(request, "full_command_text", "") or ""
     if getattr(request, "kind", "") != "shell":
         return False
-    if may_write(command):
-        return True  # (Its hooks folder: git_folder_written.)
     unquoted = squashed(command)
     if re.search(r"\bgh\b", unquoted):
         return True
