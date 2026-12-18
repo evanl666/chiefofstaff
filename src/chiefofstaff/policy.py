@@ -9621,6 +9621,8 @@ def hooks_written(command: str) -> bool:
     and runs a command that may write, or writes to a file, there or in what it substitutes."""
     if not (hooks_named(command) or hooks_named(squashed(command))):
         return False
+    if (left := left_out_words(command)) and not named_without(command, left, hooks_named):
+        return False  # (Named only as what a find leaves out: find_left_out.)
     lines, seen = [command], 0
     while seen < len(lines):
         line, seen = lines[seen], seen + 1
@@ -9671,6 +9673,8 @@ def git_folder_written(command: str, cwd: str) -> bool:
     and names one, so or after a `cd` into one."""
     texts = (command, squashed(command))
     named = any(git_folder_named(text) for text in texts)
+    if named and (left := left_out_words(command)):
+        named = named_without(command, left, git_folder_named)
     if not named and not cwd:
         return False
     lines, seen, folder = [command], 0, None
@@ -9700,7 +9704,11 @@ def git_folder_written(command: str, cwd: str) -> bool:
                 made = made_there(commands, inside, folder)
             if entered is not None and written_there([entered], [entered], folder, made):
                 return True
-            if written_there(words, [] if reads else rest[1:], folder, made):
+            given = [] if reads else rest[1:]
+            if given and program == "find":  # (Not what it leaves out: find_left_out.)
+                skipped = set(find_left_out(rest))
+                given = [word for at, word in enumerate(rest) if at and at not in skipped]
+            if written_there(words, given, folder, made):
                 return True
         lines += inside
         if len(lines) > MOST_NESTED * 8:  # (So many read: one that names neither runs.)
@@ -9727,7 +9735,136 @@ def made_there(
             found = SET_NAME.match(word) if isinstance(word, Assignment) or setting else None
             if found and folder_named(word[found.end() :], folder):
                 names.add(found.group(1))
-    return frozenset(names), any(folder_named(body, folder) for body in inside)
+    return frozenset(names), any(body_named(body, folder) for body in inside)
+
+
+def body_named(body: str, folder: str) -> bool:
+    """Whether a substitution's text names a `.git` or the hooks folder, but as what a find of it
+    leaves out (find_left_out)."""
+    if not folder_named(body, folder):
+        return False
+    left = left_out_words(body)
+    return not left or named_without(body, left, lambda text: folder_named(text, folder))
+
+
+# 0.1.76 RC2: what a find leaves out names nothing it acts on or prints, as an `--exclude…` value
+# names nothing written (`find . -name '*.py' -not -path './.git/*' | xargs ruff format`): a test
+# of a path or a name negated once (`-not -path V`, `! -name V`, `! \( … \)`) where find has
+# one branch (no `-o` after it, a prune's alone before it), not pruned itself; or one pruned
+# before another branch that acts or prints (`-path V -prune -o … -print`, `\( -path a -o -path
+# b \) -prune -o …`; never with `-depth`, where nothing is pruned); none after an action or an
+# output. Every other word of the line is read as ever.
+FIND_TESTS = frozenset(
+    {"-path", "-ipath", "-name", "-iname", "-wholename", "-iwholename", "-regex", "-iregex"}
+)
+FIND_NOT = frozenset({"-not", "!"})
+FIND_OR = frozenset({"-o", "-or", ","})
+FIND_ACTS = FIND_RUNS | {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-print",
+                         "-print0", "-printf", "-ls"}  # fmt: skip
+FIND_DEEP = frozenset({"-depth", "-d", "-delete"})
+
+
+def find_left_out(rest: Sequence[str]) -> list[int]:
+    """Where a find's words (`rest`, its name first) give the values of what it leaves out (the
+    block above)."""
+    words, depth, last_or, branched, last_act = list(rest), 0, -1, False, -1
+    for at, word in enumerate(words):
+        if word in FIND_TESTS and words[at + 1 : at + 2] in (["("], [")"]):
+            return []  # (A parenthesis as a value: not read as one here.)
+        depth += (word == "(") - (word == ")")
+        if word in FIND_OR and depth == 0:
+            last_or = at
+            branched = branched or words[at - 1] != "-prune"
+        if word in FIND_ACTS:
+            last_act = at
+    if depth:
+        return []
+    deep = bool(FIND_DEEP & set(words))
+    ors = (last_or, branched, last_act)
+    left: list[int] = []
+    at, depth = 1, 0
+    while at < len(words) and words[at] not in FIND_ACTS:
+        word = words[at]
+        if word in FIND_TESTS and at + 1 < len(words):
+            if not depth and leaves_out(words, at, at + 2, ors, deep):
+                left.append(at + 1)
+            at += 2
+            continue
+        if word == "(":
+            end, values = find_group(words, at)
+            if end is not None and not depth and leaves_out(words, at, end + 1, ors, deep):
+                left += values
+                at = end + 1
+                continue
+        depth += (word == "(") - (word == ")")
+        at += 1
+    return left
+
+
+def leaves_out(
+    words: Sequence[str], start: int, end: int, ors: tuple[int, bool, int], deep: bool
+) -> bool:
+    """Whether a find's test (or group of tests) from `start` to `end` leaves out what it matches
+    (find_left_out): negated once, of one branch; or pruned before a branch that acts. `ors`:
+    where find's last `-o` is, whether one isn't a prune's, and where its last action is."""
+    last_or, branched, last_act = ors
+    if words[start - 1] in FIND_NOT:
+        if words[start - 2] in FIND_NOT or words[end : end + 1] == ["-prune"]:
+            return False
+        return not branched and last_or < start
+    if words[end : end + 1] == ["-prune"] and words[end + 1 : end + 2] in (["-o"], ["-or"]):
+        return not deep and last_act > end + 1
+    return False
+
+
+def find_group(words: Sequence[str], at: int) -> tuple[int | None, list[int]]:
+    """A find's group at `at` (its `(`) of tests alone joined by `-o`: where it closes, and where
+    its tests' values are; (None, []) for any other."""
+    values: list[int] = []
+    at += 1
+    while at + 1 < len(words) and words[at] in FIND_TESTS:
+        values.append(at + 1)
+        at += 2
+        if words[at : at + 1] == [")"]:
+            return at, values
+        if words[at : at + 1] not in (["-o"], ["-or"]):
+            break
+        at += 1
+    return None, []
+
+
+def left_out_words(command: str) -> list[str]:
+    """The values of what each find of a line leaves out, its substitutions' too (find_left_out)."""
+    left: list[str] = []
+    lines, seen = [command], 0
+    while seen < len(lines) and seen <= MOST_NESTED * 8:
+        line, seen = lines[seen], seen + 1
+        try:
+            parsed = shell_commands(line, True)
+        except TooComplexError:
+            return left
+        if parsed is None:
+            return left
+        for _, words in parsed[0]:
+            rest = unwrapped(list(words))[0] if words else []
+            if rest and program_of(rest[0]) == "find":
+                left += [rest[at] for at in find_left_out(rest)]
+        lines += parsed[1]
+    return left
+
+
+def named_without(text: str, left: Sequence[str], named: Callable[[str], bool]) -> bool:
+    """Whether a line still names what `named` reads without the values its finds leave out: each
+    taken out once, as a word of the line unquoted (squashed), in time linear in it."""
+    count = collections.Counter(squashed(value) for value in left)
+    kept = []
+    for word in squashed(text).split():
+        key = word.strip(";&|()<>")
+        if count[key] > 0:
+            count[key] -= 1
+        else:
+            kept.append(word)
+    return named(" ".join(kept))
 
 
 def written_there(

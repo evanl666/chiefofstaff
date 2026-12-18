@@ -712,6 +712,56 @@ GIT_FOLDER_READ = [
 ]
 
 
+# 0.1.76 RC2: what a find leaves out names nothing it writes (`-not -path './.git/*'`, `! -name
+# .git`, `-path ./.git -prune -o … -print`), as an `--exclude…` value doesn't. A test it doesn't
+# leave out, an action before one, or a branch that may take what it left out still name it; and
+# QA's routes beside it are refused as ever.
+FIND_LEAVES_OUT = [
+    "find . -name '*.py' -not -path './.git/*' | xargs ruff format",
+    "find . -type f ! -path '*/.git/*' -name '*.md' | xargs prettier --write",
+    "find . -path ./.git -prune -o -name '*.py' -print | xargs black",
+    "find . -name .git -prune -o -type f -name '*.sh' -exec chmod +x {} +",
+    "find . \\( -path ./.git -o -path ./node_modules \\) -prune -o -name '*.ts' -print0"
+    " | xargs -0 prettier --write",
+    "find . -type f -not -path './.git/*' -exec sed -i.bak 's/a/b/' {} +",
+    "ruff format $(find . -name '*.py' -not -path './.git/*')",
+    "find src -name '*.js' -not -path '*/.git/hooks/*' | xargs eslint --fix",
+]
+FIND_STILL_WRITES = [
+    "find . -not -not -path './.git/hooks/*' -exec cp evil {} \\;",
+    "find . -path ./.git/hooks -prune -exec cp evil {}/pre-push \\;",
+    "find . -exec cp evil {}/pre-push \\; -path ./.git/hooks -prune -o -print",
+    "find . -not -path './.git/*' -o -name pre-push -exec cp evil {} \\;",
+    "find . -mindepth 1 -not -name .git -prune -o -exec cp -r evil/. {} \\;",
+    "find . -depth -path ./.git -prune -o -name config -exec sed -i s/x/y/ {} +",
+    "find .git/hooks -not -name '*.sample' -exec cp evil {} \\;",
+    "find . -path './.git/hooks/*' -exec cp evil {} \\;",
+    "find . -name '*.py' -not -path './.git/*' | xargs ruff format && cp evil .git/hooks/pre-push",
+    "find . -path ./.git -prune -o -print > files.txt; tar -xf hooks.tar -C .git",
+    "find . -not -path './.git/*' | xargs ls;"
+    " printf '[core]\\n\\thooksPath = .h\\n' >> .git/config",
+    'find . -name .git -prune -o -print | xargs ls; cp evil "$(git rev-parse --git-common-dir)'
+    '/hooks/pre-push"',
+    "find . -not -path './.git/*' | xargs ls; echo x > .git/HOOKS/pre-push",
+    "find . -not -path './.git/*' | xargs ls; ln -s ../../evil .git/hooks/pre-push",
+    "find . -not -path './.git/*' | xargs ls; rsync -a ./h/ .git/hooks/",
+]
+
+
+@pytest.mark.parametrize("command", FIND_LEAVES_OUT)
+def test_what_a_find_leaves_out_names_nothing_written(tmp_path, command):
+    tree, own = teammate_repo(tmp_path)
+    assert floor(tree, own, command) is None, command
+
+
+@pytest.mark.parametrize("command", FIND_STILL_WRITES)
+def test_a_find_that_may_take_git_s_folder_or_a_route_beside_it_is_refused(tmp_path, command):
+    tree, own = teammate_repo(tmp_path)
+    reason = floor(tree, own, command)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert "git configuration that runs a command" in reason, (command, reason)
+
+
 @pytest.mark.parametrize("command", GIT_FOLDER_WRITTEN)
 def test_a_write_in_gits_folder_is_refused_as_git_configuration_that_runs_a_command(
     tmp_path, command
