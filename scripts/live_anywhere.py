@@ -26,7 +26,8 @@ D1  `chiefofstaff --demo`: ready, the Router answers, a worker starts (all scrip
     nice -n 15 uv run python scripts/live_anywhere.py [X|D] [X1 X3 …]
 
 Codex's model is its default, or LIVE_CODEX_MODEL's. The owner's Codex files are recorded before
-and checked after (scripts/owner_files.py). Ports 21010-21013 (LIVE_ANYWHERE_PORT moves them).
+and checked after (scripts/owner_files.py), and the Codex threads the shard made are archived in
+the owner's Codex at its end. Ports 21010-21013 (LIVE_ANYWHERE_PORT moves them).
 Its folders are made by `tempfile` (set TMPDIR, or LIVE_AGENTS_ROOT, to keep them elsewhere).
 """
 
@@ -436,6 +437,7 @@ async def run_codex_alone(wanted: set[str]) -> tuple[list, dict]:
             (root.parent / f"cos-anywhere-X-{int(time.time())}.log").write_text(
                 (root / "log").read_text()
             )
+        await la.archive_threads(ctx)
     owner_files("check", record)
     log(f"the owner's files: unchanged ({root})")
     return results, notes

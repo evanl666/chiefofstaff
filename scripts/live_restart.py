@@ -15,13 +15,14 @@ message was never answered.
       seconds
 
 A scenario whose answer came before the restart (a quick model) is tried again with another
-question, restarting sooner (1 s, then 0.5 s). Copilot signs in with COPILOT_GITHUB_TOKEN, or the
-gh CLI's token when that is not set, in a Copilot home of its own; the Router's model is
-LIVE_RESTART_MODEL (LIVE_COPILOT_MODEL, else claude-haiku-5.5). Codex's model is its default, or
-LIVE_CODEX_MODEL's; the owner's Codex files are recorded before and checked after
-(scripts/owner_files.py). The stop ends the agents' processes Chief of Staff ran before it exits
-(checked). Ports 21560-21561 (LIVE_RESTART_PORT moves them). Folders are made by `tempfile` (set
-TMPDIR to keep them elsewhere). About 3 minutes a scenario.
+question, restarting sooner (1 s, then 0.5 s). Copilot signs in with COPILOT_GITHUB_TOKEN, which
+the run is given (never read from `gh auth token`: with the tests' stand-in gh first on the PATH
+there is none), in a Copilot home of its own; the Router's model is LIVE_RESTART_MODEL
+(LIVE_COPILOT_MODEL, else claude-haiku-5.5). Codex's model is its default, or LIVE_CODEX_MODEL's;
+the owner's Codex files are recorded before and checked after (scripts/owner_files.py), and the
+Codex threads it made are archived in the owner's Codex. The stop ends the agents' processes
+Chief of Staff ran before it exits (checked). Ports 21560-21561 (LIVE_RESTART_PORT moves them).
+Folders are made by `tempfile` (set TMPDIR to keep them elsewhere). About 3 minutes a scenario.
 
     nice -n 15 uv run python scripts/live_restart.py [C1] [X1]
 """
@@ -39,6 +40,7 @@ sys.path.insert(0, str(Path(__file__).parent))
 sys.path.insert(1, str(Path(__file__).parent.parent / "tests"))
 import live_e2e
 from agent_paths import without_agents
+from live_agents import archive_codex_threads
 from live_e2e import App, log, transcript, wait_for
 
 from chiefofstaff.store import Store
@@ -231,16 +233,18 @@ async def scenario(name: str, root: Path, token: str) -> str:
         return await restart_mid_turn(app, name, agent)
     finally:
         await app.stop()
+        if agent == "codex":
+            await archive_codex_threads(data / "chiefofstaff.db")
 
 
 async def main():
     wanted = [name for name in sys.argv[1:] if name in {"C1", "X1"}] or ["C1", "X1"]
-    token = (
-        os.environ.get("COPILOT_GITHUB_TOKEN")
-        or subprocess.run(
-            ["gh", "auth", "token"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-    )
+    token = os.environ.get("COPILOT_GITHUB_TOKEN", "").strip()
+    if not token:
+        print("COPILOT_GITHUB_TOKEN is not set: give the run the owner's Copilot token "
+              "(`COPILOT_GITHUB_TOKEN=$(gh auth token --user <login>)` with the real gh).",
+              file=sys.stderr)  # fmt: skip
+        return 2
     results: dict[str, str] = {}
     with tempfile.TemporaryDirectory(prefix="cos-live-restart-") as temporary:
         root = Path(temporary).resolve()

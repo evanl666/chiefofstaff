@@ -13,11 +13,19 @@ or a gh of its own put first on the PATH.
 
 Run as `gh` through the files install() writes (`gh`, and `gh.cmd` where Windows looks for one:
 PATHEXT), which set those two variables.
+
+For a live run (scripts/standin_env.py) it also stands before `curl` and `wget` (install's
+`nets`): a line naming GitHub (NET_GITHUB) is refused as if offline and noted in the same log,
+anything else runs the real one (FAKE_GH_NET: which, FAKE_GH_REAL: where). A worker that checks
+its work with `curl -sI https://github.com/…` then reaches no GitHub either (0.1.76 RC2's Copilot
+lane, K1).
 """
 
 import json
 import os
+import re
 import shlex
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -62,20 +70,53 @@ def answer(words: list[str], strict: bool) -> tuple[str, str, int, str]:
     return "", SIGN_IN_FIRST, 4, "signed out"
 
 
+# What a curl or wget line may not name in a live run's stand-in environment: GitHub's hosts.
+NET_GITHUB = re.compile(
+    r"(?:^|[/@.:\s])(?:github\.com|githubusercontent\.com|github\.io|githubassets\.com|ghcr\.io)\b",
+    re.IGNORECASE,
+)
+
+
+def note(log: str, words: list[str], how: str, tool: str = "gh"):
+    test, cwd = os.environ.get("PYTEST_CURRENT_TEST", ""), str(Path.cwd())
+    entry = {"at": time.time(), "words": words, "how": how, "test": test, "cwd": cwd}
+    if tool != "gh":
+        entry["tool"] = tool
+    with Path(log).open("a", encoding="utf-8") as file:
+        file.write(json.dumps(entry) + "\n")
+
+
+def net(tool: str, words: list[str]) -> int:
+    """curl or wget in a live run's stand-in environment: refused, as if offline, when the line
+    names GitHub (noted); else the real one runs."""
+    log = os.environ.get("FAKE_GH_LOG", "")
+    if any(NET_GITHUB.search(word) for word in words):
+        if log:
+            note(log, words, "refused: GitHub", tool)
+        sys.stderr.write(f"{tool}: (6) Could not resolve host: GitHub is not reached from here "
+                         "(the tests' stand-in environment)\n")  # fmt: skip
+        return 6
+    real = os.environ.get("FAKE_GH_REAL", "")
+    if not real:
+        sys.stderr.write(f"{tool}: command not found\n")
+        return 127
+    os.execv(real, [real, *words])  # noqa: S606  (the real one, as asked)
+    return 127  # (Never reached.)
+
+
 def main() -> int:
     words = sys.argv[1:]
+    if tool := os.environ.get("FAKE_GH_NET"):
+        return net(tool, words)
     out, err, code, how = answer(words, os.environ.get("FAKE_GH_STRICT") == "1")
     if log := os.environ.get("FAKE_GH_LOG"):
-        test, cwd = os.environ.get("PYTEST_CURRENT_TEST", ""), str(Path.cwd())
-        entry = {"at": time.time(), "words": words, "how": how, "test": test, "cwd": cwd}
-        with Path(log).open("a", encoding="utf-8") as file:
-            file.write(json.dumps(entry) + "\n")
+        note(log, words, how)
     sys.stdout.write(out)
     sys.stderr.write(err)
     return code
 
 
-def install(folder: Path, log: Path, strict: bool) -> Path:
+def install(folder: Path, log: Path, strict: bool, nets: bool = False) -> Path:
     """This stand-in as `gh` in `folder` (and as `gh.cmd`, which Windows runs for `gh`), its runs
     noted in `log`: the folder, to put first on a PATH. It runs on this Python, isolated (-I -S:
     nothing of the environment's Python settings, nor any package, in its way)."""
@@ -99,6 +140,23 @@ def install(folder: Path, log: Path, strict: bool) -> Path:
         encoding="utf-8",
         newline="\r\n",
     )
+    if nets:
+        for tool in ("curl", "wget"):
+            beyond = os.pathsep.join(
+                part for part in os.environ.get("PATH", "").split(os.pathsep)
+                if part and Path(part).resolve() != folder.resolve()
+            )  # fmt: skip
+            real = shutil.which(tool, path=beyond) or ""
+            guard = folder / tool
+            guard.write_text(
+                "#!/bin/sh\n"
+                f"FAKE_GH_LOG={shlex.quote(str(log))} FAKE_GH_NET={tool} "
+                f"FAKE_GH_REAL={shlex.quote(real)}\n"
+                "export FAKE_GH_LOG FAKE_GH_NET FAKE_GH_REAL\n"
+                f'exec {shlex.quote(python)} -I -S {shlex.quote(script)} "$@"\n',
+                encoding="utf-8",
+            )
+            guard.chmod(0o755)
     return folder
 
 
