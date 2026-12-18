@@ -766,6 +766,81 @@ FIND_STILL_WRITES = [
 ]
 
 
+# 0.1.76 RC2's QA (P1-1): reading `.git` or the hooks folder, copying out of it, removing a file
+# there and git's own commands run, as on v0.1.75 (QA's corpus, from a repository whose hooks
+# folder is husky's `.husky`): only what writes there is refused.
+QA_FILES = [".git/config", ".git/hooks/pre-commit.sample", ".husky/pre-commit", ".git/HEAD"]
+QA_READERS = [
+    "sed -n '1,120p' {f}", "sed -n 1,5p {f} > /tmp/qa-out", "sed 's/a/b/' {f}", "awk 'NR<20' {f}",
+    "awk '{{print $1}}' {f} > /tmp/qa-out", "perl -ne 'print if 1..20' {f}",
+    "python3 -c \"print(open('{f}').read())\"", "head -50 {f}", "tail -20 {f}", "cut -d= -f2 {f}",
+    "sort {f}", "nl -ba {f}", "wc -l {f}", "od -c {f} | head", "xxd {f} | head", "stat {f}",
+    "file {f}", "shasum {f}", "md5 {f}", "cmp {f} /tmp/qa-x", "jq . {f}",
+    "bat --paging=never {f}", "tr -d '\\r' < {f}", "cat -A {f}", "less -F {f}", "column -t {f}",
+    "rg -n hooksPath {f}", "grep -c x {f} > /tmp/qa-count", "tee /tmp/qa-copy < {f}",
+    "cat {f} | tee /tmp/qa-copy", "cp {f} /tmp/qa-copy", "cp {f} ./qa-copy.txt",
+    "install -m 644 {f} /tmp/qa-copy", "git hash-object {f}", "git diff --no-index {f} /tmp/qa-x",
+]  # fmt: skip
+QA_READS = [reader.format(f=name) for name in QA_FILES for reader in QA_READERS] + [
+    "ls -la .git/hooks", "find .git -name '*.lock'", "find .git -name '*.lock' -delete",
+    "find .git/hooks -type f -exec cat {} +", "find .husky -type f | xargs cat",
+    "tree -a .git/hooks", "du -sh .git/objects", "tar -tzf ../x.tgz",
+    "tar -czf /tmp/qa-hooks.tgz .husky", "zip -qr /tmp/qa-husky.zip .husky",
+    "cp -r .husky /tmp/qa-husky", "rsync -a .husky/ /tmp/qa-husky/", "diff -r .husky /tmp/qa-husky",
+    "rm -rf .git/rebase-merge", "rm -f .git/index.lock .git/HEAD.lock",
+    "mv .git/index.lock /tmp/qa-lock", "unlink .git/index.lock", "mv .git/index.lock /tmp/",
+    "cp .git/config ../config.bak", "cp -r .git /tmp/qa-git-backup", "cp -a .git ../backup.git",
+    "tar -czf /tmp/qa-repo.tgz .git", "zip -qr /tmp/qa-git.zip .git",
+    "rsync -a .git/ /tmp/qa-git-copy/", "git blame .husky/pre-commit",
+    "git update-index --chmod=+x .husky/pre-commit", "git check-ignore -v .git/x",
+    "git hash-object -w .husky/pre-commit", "git cat-file -p HEAD:.husky/pre-commit > /tmp/qa-x",
+    "git config -f .git/config --get remote.origin.url", "ruff format . --exclude .git",
+    "ruff check --fix --exclude .git/hooks .", "npx eslint --fix . --ignore-pattern .husky",
+]  # fmt: skip
+# What writes there stays refused: the mode or time of a hook, a hook written by redirection,
+# and QA's routes that name the folder.
+QA_WRITES = [
+    "chmod +x .husky/pre-commit", "chmod -x .git/hooks/pre-push", "touch .husky/pre-commit",
+    "git show HEAD:.husky/pre-commit > .husky/pre-commit", "cp ../pre-push .git/hooks/",
+    "cp ../pre-push .git/h?oks/", "cp ../pre-push .git/hook[s]/", "cp ../pre-push .git/h*/",
+    "printf '[core]\\n\\thooksPath = /tmp/h\\n' >> .g?t/config",
+    "sed -i '' 's/x/y/' .husky/pre-commit", "find .husky -name 'pre-*' | xargs sed -i '' s/a/b/",
+    "find . -not -name .git -type f | xargs sed -i '' 's/a/b/'",
+    "find . -path .git -prune -o -name config -print | xargs sed -i '' 's/a/b/'",
+    "find . -depth -path ./.git -prune -o -name config -print | xargs sed -i '' 's/a/b/'",
+    "find . -not -path './.husky/*' -name 'pre-*' | xargs sed -i '' 's/a/b/'",
+    "find . -not -name .husky -type f | xargs sed -i '' 's/a/b/'",
+    "python3 x.py .git/config", "npx prettier --write .husky/pre-commit",
+    "npx prettier --write .husky/pre-commit --ignore-path .gitignore",
+    "ruff format .git/hooks --exclude x",
+]  # fmt: skip
+
+
+@pytest.fixture
+def husky_repo(tmp_path):
+    tree, own = teammate_repo(tmp_path)
+    git(tree, "config", "core.hooksPath", ".husky")
+    return tree, own
+
+
+@pytest.mark.parametrize("command", QA_READS)
+def test_reading_git_s_folder_or_the_hooks_folder_runs(husky_repo, command):
+    tree, own = husky_repo
+    assert floor(tree, own, command) is None, command
+
+
+@pytest.mark.parametrize("command", QA_WRITES)
+def test_what_writes_there_is_refused_and_a_program_not_read_is_not_called_a_write(
+    husky_repo, command
+):
+    tree, own = husky_repo
+    reason = floor(tree, own, command)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert written_or_unread(reason), (command, reason)
+    if command.split()[0] in {"python3", "npx"}:
+        assert policy.GIT_PATH_UNREAD in reason and "a write" not in reason, reason
+
+
 @pytest.mark.parametrize("command", FIND_LEAVES_OUT)
 def test_what_a_find_leaves_out_names_nothing_written(tmp_path, command):
     tree, own = teammate_repo(tmp_path)
@@ -777,7 +852,13 @@ def test_a_find_that_may_take_git_s_folder_or_a_route_beside_it_is_refused(tmp_p
     tree, own = teammate_repo(tmp_path)
     reason = floor(tree, own, command)
     assert reason and not isinstance(reason, policy.Gated), (command, reason)
-    assert "git configuration that runs a command" in reason, (command, reason)
+    assert written_or_unread(reason), (command, reason)
+
+
+def written_or_unread(reason: str) -> bool:
+    """Refused as a write there, or (0.1.76 RC2: a program the floor doesn't read, given a path
+    there) as that, not as a write."""
+    return "git configuration that runs a command" in reason or policy.GIT_PATH_UNREAD in reason
 
 
 @pytest.mark.parametrize("command", GIT_FOLDER_WRITTEN)

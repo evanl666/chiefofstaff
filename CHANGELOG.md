@@ -60,11 +60,13 @@
   or as `git rev-parse` gives it; or the folder your checkout's `core.hooksPath` sets, such as
   husky's `.husky`); a command that writes into a `.git` it names, or after a `cd` there (its
   `config`, an archive unpacked there, a `.git` copied in or a gitfile written, which waited for one
-  OK before); and `--template` given to `git init` or `git clone`. Reading them, removing a file
-  there, git's own commands, `.git/info/exclude`, and what a `find` started at `.` surely leaves out
-  (`-not -path './.git/*'` with `-type f` or a `-name`, or `-path ./.git -prune -o … -print`; no
-  `-L` or `-depth`) still run. What a script or another program writes there without the line naming
-  it, such as husky's own install, isn't read.
+  OK before); and `--template` given to `git init` or `git clone`. Reading them (with any reader:
+  `sed -n`, `nl -ba`, `awk`, `jq`…), copying out of them, removing a file there, git's own commands,
+  `.git/info/exclude`, and what a `find` started at `.` surely leaves out (`-not -path './.git/*'`
+  with `-type f` or a `-name`, or `-path ./.git -prune -o … -print`; no `-L` or `-depth`) still run.
+  A program the floor doesn't read, given a path there (`python3 x.py .git/config`), is refused as
+  that, not as a write. What a script or another program writes there without the line naming it,
+  such as husky's own install, isn't read.
 - **`ps -E`, `ps eww` and `/proc/<pid>/environ` never run either.** They print the environment, as
   `env` and `printenv` do, refused already. So do `declare -p`, `typeset -p` and `launchctl getenv`
   of a token's name, `${!v}` or zsh's `${(P)v}` in a line that names one, `launchctl export`, and

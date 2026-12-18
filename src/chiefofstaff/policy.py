@@ -9564,10 +9564,8 @@ def floor_unread(
         return GH_COPIED
     if reason := renamed_or_unfound(commands, cwd, own):
         return reason
-    if hooks_written(command):
-        return GIT_RUNS.format(key=HOOK_KEY)
-    if git_folder_written(command, cwd):
-        return GIT_RUNS.format(key=GIT_FOLDER_KEY)
+    if reason := git_folder_reason(command, cwd):
+        return reason
     return git_runs(commands, check)
 
 
@@ -9617,35 +9615,6 @@ def hooks_named(text: str) -> bool:
     return False
 
 
-def hooks_written(command: str) -> bool:
-    """Whether a line may write into a repository's hooks folder (HOOK_KEY): one that names it,
-    and runs a command that may write, or writes to a file, there or in what it substitutes."""
-    if not (hooks_named(command) or hooks_named(squashed(command))):
-        return False
-    if (left := left_out_words(command)) and not named_without(command, left, hooks_named):
-        return False  # (Named only as what a find leaves out: find_left_out.)
-    lines, seen = [command], 0
-    while seen < len(lines):
-        line, seen = lines[seen], seen + 1
-        try:
-            parsed = shell_commands(line, True)
-        except TooComplexError:
-            return True
-        if parsed is None:
-            return True
-        for _, words in parsed[0]:
-            if not words:
-                continue
-            rest = unwrapped(list(words))[0]
-            program = program_of(rest[0]) if rest else ""
-            if writes_to_file(words) or not (writes_nothing(rest) or program in HOOK_REMOVERS):
-                return True
-        lines += parsed[1]  # (What its substitutions run: `ls $(cp evil .git/hooks/x)`.)
-        if len(lines) > MOST_NESTED * 8:
-            return True
-    return False
-
-
 # 0.1.76 RC1's QA (R76-1): what git reads of a repository's own folder runs code as hooks do: its
 # configuration (`.git/config`: a hooks folder, a filter, an alias…), the hooks an archive brings
 # into `.git`. So a command that writes in a `.git` (a file it redirects to there, or a command
@@ -9668,53 +9637,421 @@ HOOKS_FOLDERS: contextvars.ContextVar[dict[str, str] | None] = contextvars.Conte
 )
 
 
-def git_folder_written(command: str, cwd: str) -> bool:
-    """Whether a line may write in a `.git`, or in the hooks folder its checkout's configuration
-    sets (the block above): one of its commands, or of what its substitutions run, that writes
-    and names one, so or after a `cd` into one."""
+def git_folder_reason(command: str, cwd: str) -> str | None:
+    """Why a line may not run for what it writes in a `.git` or a hooks folder (the blocks above
+    and below): a write there (HOOK_KEY, GIT_FOLDER_KEY), or a program not read here given a
+    path there (GIT_PATH_UNREAD); None for one that only reads, copies out, removes, or does
+    git's own work."""
     texts = (command, squashed(command))
-    named = any(git_folder_named(text) for text in texts)
+    named = any(folder_named(text, "") for text in texts)
     if named and (left := left_out_words(command)):
-        named = named_without(command, left, git_folder_named)
+        named = named_without(command, left, lambda text: folder_named(text, ""))
     if not named and not cwd:
-        return False
+        return None
     lines, seen, folder = [command], 0, None
     while seen < len(lines):
         line, seen = lines[seen], seen + 1
         try:
             parsed = shell_commands(line, True)
         except TooComplexError:
-            return named
+            return GIT_RUNS.format(key=GIT_FOLDER_KEY) if named else None
         if parsed is None:
-            return named
+            return GIT_RUNS.format(key=GIT_FOLDER_KEY) if named else None
         commands, inside = parsed
         made: tuple[frozenset[str], bool] | None = None
         entered = None  # (Where its last `cd` or `pushd` went.)
-        for _, words in commands:
-            rest = unwrapped(list(words))[0] if words else []
+        before: Sequence[str] = ()  # (The command before: what a pipe gives this one.)
+        for joiner, words in commands:
+            rest, fed = unwrapped(list(words)) if words else ([], False)
             program = program_of(rest[0]) if rest else ""
+            source, before = (before if joiner == "|" else ()), rest
             if program in {"cd", "pushd", "popd"}:
                 entered = rest[-1] if program != "popd" and len(rest) > 1 else None
                 continue
-            reads = writes_nothing(rest) or program in GIT_FOLDER_SPARED or git_work(rest)
-            if not words or (reads and not writes_to_file(words)):
+            if program in SHELLS and "-c" in rest[1:-1]:
+                lines.append(rest[rest.index("-c") + 1])  # (Its script: read as a line.)
                 continue
-            if folder is None:  # (Asked of git once a line writes at all.)
+            paths = command_paths(rest, fed)
+            outputs = written_files(words)
+            if not outputs and paths is not None and not paths[0] and not paths[1]:
+                continue
+            if folder is None:  # (Asked of git once a line may write at all.)
                 folder = hooks_folder_set(cwd)
             if made is None:
                 made = made_there(commands, inside, folder)
-            if entered is not None and written_there([entered], [entered], folder, made):
-                return True
-            given = [] if reads else rest[1:]
-            if given and program == "find":  # (Not what it leaves out: find_left_out.)
-                skipped = set(find_left_out(rest))
-                given = [word for at, word in enumerate(rest) if at and at not in skipped]
-            if written_there(words, given, folder, made):
-                return True
+            piped = bool(source) and gives_paths(source, folder)
+            kind = written_kind(entered, outputs, paths, rest, piped, folder, made, named, fed)
+            if kind:
+                return kind
         lines += inside
         if len(lines) > MOST_NESTED * 8:  # (So many read: one that names neither runs.)
-            return named or any(folder_named(text, folder or "") for text in texts)
+            named = named or any(folder_named(text, folder or "") for text in texts)
+            return GIT_RUNS.format(key=GIT_FOLDER_KEY) if named else None
+    return None
+
+
+def written_kind(
+    entered: str | None,
+    outputs: Sequence[str],
+    paths: tuple[list[str], list[str]] | None,
+    rest: Sequence[str],
+    piped: bool,
+    folder: str,
+    made: tuple[frozenset[str], bool],
+    named: bool = False,
+    fed: bool = False,
+) -> str | None:
+    """Why a command may not run (git_folder_reason): it writes in a `.git` or the hooks folder
+    (a file it redirects to, a path its program writes, after a `cd` there, or paths a pipe gives
+    it, STDIN_PATHS; a pattern written where the line names one, `named`); or a program not read
+    here (`paths` None) is given a path there."""
+    written = list(outputs) + (paths[0] if paths is not None else [])
+    inside = entered is not None and there([entered], folder, made)
+    if inside and (written or paths is None or bool(paths[1])):
+        return GIT_RUNS.format(key=GIT_FOLDER_KEY)  # (After a `cd` into one: all of it.)
+    if piped and STDIN_PATHS in written:
+        return written_key([STDIN_PATHS], folder, made, piped)
+    if there(written, folder, made) or (named and any(EXPANDS.search(word) for word in written)):
+        return written_key(written, folder, made, piped)
+    if paths is not None:
+        code = paths[1]
+        if code and there(code, folder, made):
+            if any(CODE_WRITES.search(word) for word in code):
+                return GIT_RUNS.format(key=GIT_FOLDER_KEY)
+            if any(CODE_RUNS.search(word) for word in code):
+                return GIT_PATH_UNREAD
+        return None
+    skipped = set(find_left_out(rest)) if program_of(rest[0]) == "find" else set()
+    given: list[str] = []
+    leaving = False
+    for at, word in enumerate(rest):
+        if not at or at in skipped:
+            continue
+        if leaving:
+            leaving = False  # (An `--exclude`'s value, given apart: what it leaves out.)
+        elif LEAVES_OUT.match(word):
+            leaving = LEAVES_OUT.fullmatch(word) is not None
+        else:
+            given.append(word)
+    if (piped and fed) or there(plain_words(given), folder, made):
+        return GIT_PATH_UNREAD
+    return None
+
+
+def plain_words(words: Sequence[str]) -> list[str]:
+    """A command's words but its redirections (and the files they name)."""
+    found: list[str] = []
+    skip = False
+    for word in words:
+        if skip:
+            skip = False
+        elif isinstance(word, Redirecting):
+            skip = not word[word.at :].lstrip("<>&|")
+            if word[: word.at]:
+                found.append(word[: word.at])  # (`a>b`: `a` is a word.)
+        else:
+            found.append(word)
+    return found
+
+
+def written_key(
+    written: Sequence[str], folder: str, made: tuple[frozenset[str], bool], piped: bool
+) -> str:
+    """A write's reason: a hook's, where a path written names the hooks folder, else .git's."""
+    hooks = any(hooks_named(word) for word in written if word != STDIN_PATHS)
+    return GIT_RUNS.format(key=HOOK_KEY if hooks else GIT_FOLDER_KEY)
+
+
+def there(words: Iterable[str], folder: str, made: tuple[frozenset[str], bool]) -> bool:
+    """Whether any of these words names a `.git` or the hooks folder: by name, or by a variable
+    or a substitution `made` one (made_there)."""
+    names, substituted = made
+    for word in words:
+        if word == STDIN_PATHS:
+            continue
+        if folder_named(word, folder) or (substituted and MADE_UP in word):
+            return True
+        if "$" in word and any(
+            (found.group(1) or found.group(2)) in names for found in VARIABLE.finditer(word)
+        ):
+            return True
     return False
+
+
+def written_files(words: Sequence[str]) -> list[str]:
+    """The files a command's redirections write to (not /dev/null, nor a descriptor)."""
+    found: list[str] = []
+    for at, word in enumerate(words):
+        if not isinstance(word, Redirecting) or ">" not in word[word.at :]:
+            continue
+        target = word[word.at :].lstrip("<>&|") or (words[at + 1] if at + 1 < len(words) else "")
+        if target not in OUTPUT_SINKS and not target.isdigit() and target != "-":
+            found.append(target)
+    return found
+
+
+def gives_paths(rest: Sequence[str], folder: str = "") -> bool:
+    """Whether a command may print paths in a `.git` or the hooks folder for a pipe (`find .git
+    …`, `ls .husky`): one of its words names one, but what it leaves out (`--exclude…`, a find's
+    exclusions)."""
+    if not rest:
+        return False
+    skipped = set(find_left_out(rest)) if program_of(rest[0]) == "find" else set()
+    return any(
+        folder_named(word, folder)
+        for at, word in enumerate(rest)
+        if at
+        and at not in skipped
+        and not LEAVES_OUT.match(word)
+        and not isinstance(word, Redirecting)
+    )
+
+
+# 0.1.76 RC2's QA (P1-1): reading `.git` or a hooks folder is not writing there. What a command
+# writes of what it is given, as its program does (command_paths): nothing, for what only reads
+# (READ_ONLY: `sed -n`, `nl -ba`, `awk`, `jq`, `less`…, but sort's `-o`, uniq's and xxd's second
+# file), removes (`rm`, `find … -delete`) or is git's own work (but `clone`, or an `init` that
+# puts its .git elsewhere); the last word of what copies or moves (`cp`, `mv`, `install`, `rsync`,
+# or `-t`'s), its sources only read, so a copy out of `.git` runs, but a source that is a `.git`
+# copied into a folder writes one there; every word of what links (`ln`, `cp -l`/`-s`: an alias of
+# a path there writes it) and what writes or marks each file it is given (`tee`, `touch`,
+# `chmod`…); dd's `of=`; tar's, zip's and unzip's archive or folder; files edited in place (sed's,
+# perl's, ruby's `-i`, gawk's `-i inplace`), and inline code (`python3 -c`, `perl -e`, `node -e`,
+# awk's and sed's scripts) read for a write (CODE_WRITES) or for running more (CODE_RUNS). Any other
+# program may do anything with any path it is given: one given a path in `.git` or the hooks
+# folder is refused for that (GIT_PATH_UNREAD), not as a write. Paths a pipe gives `xargs`'s
+# command (STDIN_PATHS) are where the command before names (`find .git/hooks … | xargs cp evil`).
+GIT_PATH_UNREAD = (
+    "a program the floor doesn't read, given a path in .git or the hooks folder: what it does "
+    "there can't be told"
+)
+FLOOR_GIT_PATH = (
+    "Read such a file with cat, sed -n, head or grep, or copy it out with cp, and run other "
+    "programs on the copy."
+)
+WORDS_SAID[GIT_PATH_UNREAD] = FLOOR_GIT_PATH
+STDIN_PATHS = "\x00stdin"
+READ_ONLY = frozenset(
+    "cat head tail less more nl cut sort uniq od hexdump xxd strings wc stat file shasum sha1sum "
+    "sha224sum sha256sum sha384sum sha512sum md5 md5sum cksum b2sum sum cmp diff jq yq bat column "
+    "tr grep egrep fgrep zgrep rg ag ack ls tree du readlink realpath basename dirname test [ [[ "
+    "echo printf true false : expand unexpand fold fmt pr rev tac paste join comm look pwd date "
+    "sleep which type uname whoami id base64 iconv zcat gzcat bzcat xzcat diff3 sdiff".split()
+)
+OUTPUT_OPTIONS = {
+    "sort": ("-o", "--output"),
+    "base64": ("-o", "--output"),
+    "iconv": ("-o", "--output"),
+}
+SECOND_WRITTEN = frozenset({"uniq", "xxd"})
+REMOVES = frozenset({"rm", "rmdir", "unlink", "srm"})
+COPIES = frozenset({"cp", "gcp", "install", "ginstall", "mv", "gmv", "rsync", "ditto", "scp"})
+COPY_VALUED = frozenset(
+    "-t --target-directory -S --suffix -m --mode -o --owner -g --group -B -e --rsh --rsync-path "
+    "-f --filter --include --exclude --exclude-from --include-from --files-from -T --temp-dir "
+    "--partial-dir --backup-dir --chmod --log-file --password-file --port --timeout "
+    "--compare-dest --copy-dest --link-dest --max-size --min-size -P -i -F -c -l -J".split()
+)
+LINKS = frozenset({"ln", "gln", "link"})
+WRITES_ALL = frozenset(
+    {"tee", "touch", "mkdir", "chmod", "chown", "chgrp", "truncate", "chflags", "xattr",
+     "setfacl", "mkfifo", "mknod", "shred"}
+)  # fmt: skip
+SEDS = frozenset({"sed", "gsed"})
+AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
+INLINE = {"python": "c", "python2": "c", "python3": "c", "pypy": "c", "pypy3": "c",
+          "perl": "eE", "ruby": "e", "node": "ep", "nodejs": "ep", "deno": "", "bun": "e",
+          "php": "r"}  # fmt: skip
+CODE_WRITES = re.compile(
+    r"write|['\"](?:[wax]b?\+?|r\+b?|rb\+)['\"]|copy|cpSync|move|rename|replace|link|chmod|"
+    r"mkdir|makedirs|unlink|remove|rmtree|truncate|append|>",
+    re.IGNORECASE,
+)
+CODE_RUNS = re.compile(
+    r"system|popen|exec|spawn|subprocess|eval|__import__|getattr|child_process|\bfs\b|\bos\b|"
+    r"shutil|pathlib|\bPath\b|`",
+)
+
+
+def operands(given: Sequence[str], valued: Iterable[str] = ()) -> list[str]:
+    """A command's words that are no option, nor an option's value (`valued`: those that take
+    the next word; `--x=v` and `-tDIR` hold their own)."""
+    valued, found, at = set(valued), [], 0
+    while at < len(given):
+        word = given[at]
+        if word == "--":
+            return found + list(given[at + 1 :])
+        if word.startswith("-") and word != "-":
+            at += 2 if word in valued else 1
+            continue
+        found.append(word)
+        at += 1
+    return found
+
+
+def option_values(given: Sequence[str], names: Iterable[str]) -> list[str]:
+    """The values these options are given (`-o x`, `-ox`, `--output=x`, `--output x`)."""
+    found: list[str] = []
+    for at, word in enumerate(given):
+        for name in names:
+            if word == name and at + 1 < len(given):
+                found.append(given[at + 1])
+            elif name.startswith("--") and word.startswith(name + "="):
+                found.append(word[len(name) + 1 :])
+            elif not name.startswith("--") and word.startswith(name) and len(word) > len(name):
+                found.append(word[len(name) :])
+    return found
+
+
+def command_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], list[str]] | None:
+    """What a command (`rest`: past env, nice, xargs…, its name first) writes of what it is given,
+    and the inline code it runs (the block above): (written, code); None for a program not read
+    here. `fed`: xargs gives it paths of its input too (STDIN_PATHS)."""
+    if not rest:
+        return [], []
+    program, given = program_of(rest[0]), plain_words(rest[1:]) + ([STDIN_PATHS] if fed else [])
+    if program in READ_ONLY:
+        written = option_values(given, OUTPUT_OPTIONS.get(program, ()))
+        return written + (operands(given)[1:2] if program in SECOND_WRITTEN else []), []
+    if program in REMOVES or program in GIT_FOLDER_SPARED or program == "find":
+        return ([], []) if program != "find" else find_paths(rest, fed)
+    if program == "git":
+        sub, _, own = git_command_given(rest)
+        if sub == "clone" or (sub == "init" and not init_plain(own)):
+            return list(own), []
+        return [], []
+    if program in LINKS:
+        return operands(given), []
+    if program in COPIES:
+        return copied_to(program, given), []
+    if program in WRITES_ALL:
+        return operands(given), []
+    if program == "dd":
+        return [word[3:] for word in given if word.startswith("of=")], []
+    if program in {"tar", "gtar", "bsdtar"}:
+        return tar_paths(given), []
+    if program == "zip":
+        return operands(given, {"-x", "-i", "-b", "-n", "-t", "-tt", "-P", "-Z"})[:1], []
+    if program == "unzip":
+        return option_values(given, ("-d",)) or ["."] if "-l" not in given else [], []
+    if program in SEDS or program in AWKS:
+        return edited_paths(program, given)
+    if program in INLINE:
+        return inline_paths(program, given)
+    return None
+
+
+def copied_to(program: str, given: Sequence[str]) -> list[str]:
+    """Where a copy or a move writes: `-t`'s folder or its last word; and, where that may be a
+    folder (a `/` last, `.`, `..`, several sources, one there, or one not known), each source's
+    last part there (a `.git` copied into `.` writes `./.git`). cp's `-l` and `-s` link: all."""
+    if program in {"cp", "gcp"} and any(
+        word in {"-l", "-s", "--link", "--symbolic-link"}
+        or (word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & {"l", "s"})
+        for word in given
+    ):
+        return operands(given, COPY_VALUED)
+    targets = option_values(given, ("-t", "--target-directory"))
+    paths = operands(given, COPY_VALUED)
+    if targets:
+        destination, sources = targets[-1], paths
+    elif len(paths) >= 2:
+        destination, sources = paths[-1], paths[:-1]
+    else:
+        return []
+    folder = (
+        destination.endswith("/")
+        or destination in {".", "..", "~"}
+        or len(sources) > 1
+        or bool(targets)
+        or UNSETTLED.search(destination) is not None
+        or Path(destination).expanduser().is_dir()
+    )
+    written = [destination]
+    contents = program in {"rsync", "ditto"}  # (A source's `/` last: what it holds.)
+    if folder:
+        written += [
+            f"{destination.rstrip('/')}/{source.rstrip('/').rsplit('/', 1)[-1]}"
+            for source in sources
+            if source.rstrip("/")
+            and not source.endswith("/.")
+            and not (contents and source.endswith("/"))
+        ]
+    return written
+
+
+def tar_paths(given: Sequence[str]) -> list[str]:
+    """What a tar writes: the archive it makes (`-c`, `-r`, `-u`: `-f`'s), or the folder it
+    extracts into (`-x`: `-C`'s, or `.`) and the members it names; nothing as it lists."""
+    letters, files, folders, at = "", [], [], 0
+    while at < len(given):
+        word = given[at]
+        if word.startswith("--"):
+            name, has, value = word.partition("=")
+            if name in {"--file", "--directory"}:
+                value = value if has else (given[at + 1] if at + 1 < len(given) else "")
+                (files if name == "--file" else folders).append(value)
+                at += 0 if has else 1
+            letters += {"--create": "c", "--extract": "x", "--get": "x", "--append": "r",
+                        "--update": "u", "--list": "t"}.get(name, "")  # fmt: skip
+        elif word.startswith("-") or at == 0:
+            cluster = word.lstrip("-")
+            for index, letter in enumerate(cluster):
+                if letter in "fC":
+                    value = cluster[index + 1 :] or (given[at + 1] if at + 1 < len(given) else "")
+                    (files if letter == "f" else folders).append(value)
+                    at += 0 if cluster[index + 1 :] else 1
+                    break
+                letters += letter
+        at += 1
+    if "x" in letters:
+        piped = [STDIN_PATHS] if not files or "-" in files else []  # (Its archive: a pipe's.)
+        return (
+            (folders or ["."]) + operands(given[1:], {"-f", "-C", "--file", "--directory"}) + piped
+        )
+    if set(letters) & set("cru"):
+        return [file for file in files if file != "-"]
+    return []
+
+
+def edited_paths(program: str, given: Sequence[str]) -> tuple[list[str], list[str]]:
+    """sed's or awk's files written in place (sed's `-i`, `-I`, `--in-place`; gawk's `-i
+    inplace`), and its script (code: sed's `w`, awk's `>` write)."""
+    scripts = option_values(given, ("-e", "--expression"))
+    if program in AWKS:
+        valued = {"-v", "-F", "-f", "-i", "-l", "-E"}
+        place = "inplace" in option_values(given, ("-i",))
+    else:
+        valued = {"-e", "--expression", "-f", "--file", "-l"}
+        place = any(word.startswith(("-i", "-I", "--in-place")) for word in given) or any(
+            word[:1] == "-" and word[1:2] != "-" and "i" in word[1:] for word in given
+        )
+    files = operands([word for word in given if word != ""], valued)
+    if not scripts and files and not option_values(given, ("-f", "--file")):
+        scripts, files = files[:1], files[1:]
+    code = [script + (" write" if program in SEDS and SED_WRITES.search(script) else "")
+            for script in scripts]  # fmt: skip
+    return (files if place else []), code
+
+
+def inline_paths(program: str, given: Sequence[str]) -> tuple[list[str], list[str]] | None:
+    """An interpreter's inline code (`python3 -c`, `perl -e`, `node -e`…) and the files it edits
+    in place (perl's and ruby's `-i`); None for a script file or a module it runs."""
+    letters = INLINE[program]
+    code: list[str] = []
+    place = False
+    for at, word in enumerate(given):
+        if word[:1] != "-" or (word.startswith("--") and word not in {"--eval", "--print"}):
+            continue
+        cluster = word[1:] if not word.startswith("--") else ""
+        place = place or (program in {"perl", "ruby"} and "i" in cluster)
+        runs = word in {"--eval", "--print"} or (bool(cluster) and cluster[-1] in letters)
+        if runs and at + 1 < len(given):
+            code.append(given[at + 1])
+    if not code:
+        return None
+    files = [word for word in operands(given) if word not in code]
+    return (files if place else []), code
 
 
 # Variables that hold a git folder, set or not in the line.
@@ -9882,6 +10219,42 @@ def find_group(words: Sequence[str], at: int) -> tuple[int | None, list[int]]:
     return None, []
 
 
+def find_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], list[str]] | None:
+    """What a find writes (command_paths): `-fprint`'s files; what each command it runs writes
+    (`-exec`, `-execdir`, `-ok`, `-okdir`), its `{}` the paths find gives: those it names, but
+    what it leaves out (find_left_out); None where such a command is one not read here."""
+    words = list(rest)
+    skipped = set(find_left_out(words))
+    runs: list[tuple[int, int]] = []
+    at = 1
+    while at < len(words):
+        if words[at] in FIND_RUNS:
+            end = at + 1
+            while end < len(words) and words[end] not in {";", "+"}:
+                end += 1
+            runs.append((at, end))
+            at = end
+        at += 1
+    inside = {place for start, end in runs for place in range(start, end + 1)}
+    named = [  # (What find gives its commands as `{}`: under these, as its tests take them.)
+        words[place]
+        for place in range(1, len(words))
+        if place not in skipped and place not in inside and not words[place].startswith("-")
+    ]
+    written: list[str] = []
+    for at, word in enumerate(words):
+        if word in {"-fprint", "-fprint0", "-fprintf", "-fls"} and at + 1 < len(words):
+            written.append(words[at + 1])
+    for start, end in runs:
+        inner = command_paths(words[start + 1 : end])
+        if inner is None:
+            return None
+        written += [path for path in inner[0] if "{}" not in path]
+        if any("{}" in path for path in inner[0]) or inner[1]:
+            written += named
+    return written, []
+
+
 def left_out_words(command: str) -> list[str]:
     """The values of what each find of a line leaves out, its substitutions' too (find_left_out)."""
     left: list[str] = []
@@ -9916,43 +10289,6 @@ def named_without(text: str, left: Sequence[str], named: Callable[[str], bool]) 
     return named(" ".join(kept))
 
 
-def written_there(
-    words: Sequence[str], given: Sequence[str], folder: str, made: tuple[frozenset[str], bool]
-) -> bool:
-    """Whether a command that writes names a `.git` or the hooks folder (git_folder_written): as
-    a file it writes by redirection, or among the words it is `given` (a command that writes
-    itself: all but what it leaves out, `--exclude=.git`); by name, or by a variable or a
-    substitution `made` one (made_there)."""
-    checked: list[str] = []
-    skip = False
-    for at, word in enumerate(words):
-        if skip:
-            skip = False
-        elif isinstance(word, Redirecting) and ">" in word[word.at :]:
-            target = word[word.at :].lstrip("<>&|")
-            skip = not target
-            checked.append(target or (words[at + 1] if at + 1 < len(words) else ""))
-    skip = False
-    for word in given:
-        if skip:
-            skip = False
-        elif isinstance(word, Redirecting):
-            skip = not word[word.at :].lstrip("<>&|")  # (Its file, read above or read only.)
-        elif LEAVES_OUT.match(word):
-            skip = LEAVES_OUT.fullmatch(word) is not None
-        else:
-            checked.append(word)
-    names, substituted = made
-    for word in checked:
-        if folder_named(word, folder) or (substituted and MADE_UP in word):
-            return True
-        if "$" in word and any(
-            (found.group(1) or found.group(2)) in names for found in VARIABLE.finditer(word)
-        ):
-            return True
-    return False
-
-
 def git_work(rest: Sequence[str]) -> bool:
     """Whether a command is git's ordinary work (GIT_WORK, a plain init among it), whatever
     repository it works in (`--git-dir`, `-C`: git_folder_elsewhere reads where), not set to run
@@ -9965,7 +10301,7 @@ def git_work(rest: Sequence[str]) -> bool:
 
 def may_write(command: str) -> bool:
     """Whether a command of a line, or of what its substitutions run, may write a file: that
-    line's check asks git for its hooks folder (git_folder_written, floor_needs_git)."""
+    line's check asks git for its hooks folder (git_folder_reason, floor_needs_git)."""
     lines, seen = [command], 0
     while seen < len(lines):
         line, seen = lines[seen], seen + 1
@@ -9976,12 +10312,12 @@ def may_write(command: str) -> bool:
         if parsed is None:
             return True
         for _, words in parsed[0]:
-            rest = unwrapped(list(words))[0] if words else []
-            program = program_of(rest[0]) if rest else ""
-            if words and (
-                writes_to_file(words)
-                or not (writes_nothing(rest) or program in GIT_FOLDER_SPARED or git_work(rest))
-            ):
+            rest, fed = unwrapped(list(words)) if words else ([], False)
+            if rest and program_of(rest[0]) in SHELLS and "-c" in rest[1:-1]:
+                lines.append(rest[rest.index("-c") + 1])
+                continue
+            paths = command_paths(rest, fed)
+            if written_files(words) or paths is None or paths[0] or paths[1]:
                 return True
         lines += parsed[1]
         if len(lines) > MOST_NESTED * 8:

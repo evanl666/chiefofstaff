@@ -2232,12 +2232,13 @@ checkout's `core.hooksPath` sets (husky's `.husky`), anything a command writes i
 names or has `cd`'d into (its `config`, an archive unpacked there, a `.git` copied in, a gitfile),
 `--template` given to `git init` or `clone`, a `!` alias, a pager…; gh or git copied or renamed,
 a GraphQL query read from a file): the worker writes it plainly, and then it is read as any other.
-Reading the hooks and `.git`, removing a file there, git's own commands and `.git/info/exclude`
-still run, and what a `find` started at `.` or `./` surely leaves out names nothing it writes
-(`-not -path './.git/*'` with `-type f` or a `-name` that can't be `.git`, or
-`-path ./.git -prune -o … -print`; no `-L` or `-depth`, not after an action, nor with another branch
-that may take it); what a script or another program writes there without the line naming it isn't
-read (husky's own install). A function's body and an
+Reading the hooks and `.git` (with any reader), copying out of them, removing a file there, git's
+own commands and `.git/info/exclude` still run (a program the floor doesn't read, given a path
+there, is refused as that, not as a write), and what a `find` started at `.` or `./` surely leaves
+out names nothing it writes (`-not -path './.git/*'` with `-type f` or a `-name` that can't be
+`.git`, or `-path ./.git -prune -o … -print`; no `-L` or `-depth`, not after an action, nor with
+another branch that may take it); what a script or another program writes there without the line
+naming it isn't read (husky's own install). A function's body and an
 alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
 `function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
 x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole
