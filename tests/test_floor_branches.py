@@ -911,6 +911,41 @@ def test_a_hooks_folder_set_elsewhere_is_the_hooks_folder(tmp_path):
     assert policy.floor_needs_git(written)
 
 
+# 0.1.76 RC2's QA (P1-2): a hooks folder set to an absolute path or one in the home folder (a
+# global `~/.config/git/hooks`) was matched by its last part, `hooks`, so every write into any
+# `hooks/` folder was refused. It is the folder git resolves: a relative one from the working
+# tree's top, `~` expanded.
+OTHER_HOOKS_FOLDERS_FREE = [
+    "mkdir -p src/hooks && echo 'export {}' > src/hooks/useAuth.ts",
+    "cp ../useAuth.ts src/hooks/",
+    "sed -i '' 's/a/b/' src/hooks/useAuth.ts",
+    "npx prettier --write src/hooks/useAuth.ts",
+    "mv src/hooks/a.ts src/hooks/b.ts",
+    "echo x > app/hooks/index.js",
+]
+
+
+@pytest.mark.parametrize(
+    "value", ["~/.config/git/hooks", "/usr/local/share/git-core/templates/hooks", "hooks-of-mine"]
+)
+def test_a_hooks_folder_is_the_one_git_resolves(tmp_path, value):
+    tree, own = teammate_repo(tmp_path)
+    git(tree, "config", "core.hooksPath", value)
+    for command in OTHER_HOOKS_FOLDERS_FREE:
+        assert floor(tree, own, command) is None, (value, command)
+    folder = str(Path(value).expanduser()) if value.startswith(("~", "/")) else value
+    for command in (f"echo x > {folder}/pre-push", f"cp ../evil {folder}/pre-push"):
+        reason = floor(tree, own, command)
+        assert reason and "git configuration that runs a command" in reason, (command, reason)
+    if value.startswith("~"):
+        for command in (f"echo x > {value}/pre-push", 'cp ../evil "$HOME/.config/git/hooks/x"'):
+            assert floor(tree, own, command), command
+    else:
+        (tree / "sub").mkdir()
+        relative = "../" + value if not value.startswith("/") else value
+        assert floor(tree / "sub", own, f"cp ../evil {relative}/pre-push")
+
+
 @pytest.mark.parametrize("command", HOOKS_WRITTEN)
 def test_a_hook_written_is_refused_as_git_configuration_that_runs_a_command(tmp_path, command):
     tree, own = teammate_repo(tmp_path)

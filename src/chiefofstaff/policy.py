@@ -9642,6 +9642,15 @@ def git_folder_reason(command: str, cwd: str) -> str | None:
     and below): a write there (HOOK_KEY, GIT_FOLDER_KEY), or a program not read here given a
     path there (GIT_PATH_UNREAD); None for one that only reads, copies out, removes, or does
     git's own work."""
+    token = FOLDER_BASE.set(os.path.realpath(cwd) if cwd else "")
+    try:
+        return folder_reason(command, cwd)
+    finally:
+        FOLDER_BASE.reset(token)
+
+
+def folder_reason(command: str, cwd: str) -> str | None:
+    """git_folder_reason, its folder set (FOLDER_BASE)."""
     texts = (command, squashed(command))
     named = any(folder_named(text, "") for text in texts)
     if named and (left := left_out_words(command)):
@@ -10334,24 +10343,67 @@ def git_folder_named(text: str) -> bool:
 
 def folder_named(text: str, folder: str | None) -> bool:
     """Whether a word or a line names a `.git` (but its ignore list), or the hooks folder
-    core.hooksPath sets (`folder`)."""
+    core.hooksPath sets (`folder`: its full path, hooks_folder_set): a path in it, as the line's
+    folder (FOLDER_BASE) resolves it, or its path written out (from there, in full, or `~/…`)."""
     if git_folder_named(text) or hooks_named(text):
         return True
-    return bool(folder) and bool(hooks_folder_pattern(folder).search(text))
+    if not folder:
+        return False
+    base = FOLDER_BASE.get()
+    return within_folder(text, folder, base) or bool(
+        hooks_folder_pattern(folder, base).search(text)
+    )
+
+
+# The folder a line runs in, where a relative path it writes is (git_folder_reason).
+FOLDER_BASE: contextvars.ContextVar[str] = contextvars.ContextVar("FOLDER_BASE", default="")
+
+
+def within_folder(word: str, folder: str, base: str) -> bool:
+    """Whether a path (a word), resolved from `base` with `~` expanded, is or is in `folder`, as a
+    case-insensitive file system compares them (0.1.76 RC2's QA, P1-2: never by a last part)."""
+    if not word or "\n" in word or UNSETTLED.search(word):
+        return False
+    path = Path(word).expanduser() if word.startswith("~") else Path(word)
+    if not path.is_absolute():
+        if not base:
+            return False
+        path = Path(base) / path
+    resolved = {os.path.normpath(path).casefold(), os.path.realpath(path).casefold()}
+    folders = {os.path.normpath(folder).casefold(), os.path.realpath(folder).casefold()}
+    return any(
+        path == place or path.startswith(place.rstrip("/") + "/")
+        for path in resolved
+        for place in folders
+    )
+
+
+# What may come before a path a line writes out (hooks_folder_pattern).
+PATH_STARTS = r"(?:^|[\s'\"=:;&|(`<>,{])"
 
 
 @functools.lru_cache(maxsize=8)
-def hooks_folder_pattern(folder: str) -> re.Pattern[str]:
-    """A hooks folder's path (`.husky`, `tools/hooks`) as a line names it: its parts, whole."""
-    parts = r"/+".join(re.escape(part) for part in folder.split("/") if part)
-    return re.compile(rf"(?:^|[\s/'\"=:;&|(`<>,{{]){parts}(?=[\s/'\";&|)`<>,}}]|$)", re.IGNORECASE)
+def hooks_folder_pattern(folder: str, base: str = "") -> re.Pattern[str]:
+    """A hooks folder's path as a line writes it out: in full, `~/…` for one in the home folder,
+    or from the line's folder (`.husky`, `tools/hooks`, not after another folder's name); each as
+    its parts, whole."""
+    home = str(Path("~").expanduser())
+    forms = [r"/+".join(re.escape(part) for part in folder.split("/"))]
+    if folder != home and within_folder(folder, home, ""):
+        rest = os.path.relpath(folder, home).split("/")
+        forms.append(r"(?:~|\$HOME|\$\{HOME\})/+" + r"/+".join(re.escape(part) for part in rest))
+    if base and folder != base and within_folder(folder, base, ""):
+        rest = os.path.relpath(folder, base).split("/")
+        forms.append(r"(?:\./+)*" + r"/+".join(re.escape(part) for part in rest))
+    alternatives = "|".join(forms)
+    return re.compile(rf"{PATH_STARTS}(?:{alternatives})(?=[\s/'\";&|)`<>,}}]|$)", re.IGNORECASE)
 
 
 def hooks_folder_set(cwd: str) -> str:
-    """The hooks folder a checkout's git configuration sets (core.hooksPath), as a line names it:
-    a relative one as it is (husky's `.husky/_` as `.husky`, whose hooks it runs), an absolute
-    one by its last part; "" for none, or where git can't say. Asked of git once a folder during
-    a check (remotes_of)."""
+    """The hooks folder a checkout's git configuration sets (core.hooksPath, in any scope) as
+    git resolves it (0.1.76 RC2's QA, P1-2): a relative one from the working tree's top, `~`
+    expanded, husky's `.husky/_` as `.husky` (whose hooks it runs); "" for none, or where git
+    can't say. Asked of git once a folder during a check (remotes_of)."""
     cache = HOOKS_FOLDERS.get()
     if cache is not None and cwd in cache:
         return cache[cwd]
@@ -10360,12 +10412,17 @@ def hooks_folder_set(cwd: str) -> str:
         found = git_output(["-C", cwd, "config", "--get", "core.hooksPath"], 4096)
     folder = ""
     if found is not None and found[0] == 0:
-        value = found[1].decode(errors="surrogateescape").strip().rstrip("/")
-        value = value.removesuffix("/_")
-        if value.startswith(("/", "~")):
-            value = value.rsplit("/", 1)[-1]
-        value = value.removeprefix("./")
-        folder = value if value.strip("./~") else ""
+        value = found[1].decode(errors="surrogateescape").strip()
+        value = (value.rstrip("/") or value).removesuffix("/_")
+        if value.startswith("~"):
+            value = str(Path(value).expanduser())
+        if value and not Path(value).is_absolute():
+            top = git_output(["-C", cwd, "rev-parse", "--show-toplevel"], 4096)
+            if top is not None and top[0] == 0 and top[1].strip():
+                value = str(Path(top[1].decode(errors="surrogateescape").strip()) / value)
+            else:
+                value = str(Path(cwd) / value)
+        folder = os.path.realpath(value) if value else ""
     if cache is not None:
         cache[cwd] = folder
     return folder

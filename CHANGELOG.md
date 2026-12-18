@@ -58,7 +58,8 @@
   unread. Now these are refused the same way, and the worker is told to run those commands itself: a
   line that writes into the hooks folder (`.git/hooks`, named plainly, by a pattern or a variable,
   or as `git rev-parse` gives it; or the folder your checkout's `core.hooksPath` sets, such as
-  husky's `.husky`); a command that writes into a `.git` it names, or after a `cd` there (its
+  husky's `.husky`, as git resolves it: a relative one from the working tree's top, `~` expanded, a
+  global one too); a command that writes into a `.git` it names, or after a `cd` there (its
   `config`, an archive unpacked there, a `.git` copied in or a gitfile written, which waited for one
   OK before); and `--template` given to `git init` or `git clone`. Reading them (with any reader:
   `sed -n`, `nl -ba`, `awk`, `jq`…), copying out of them, removing a file there, git's own commands,
