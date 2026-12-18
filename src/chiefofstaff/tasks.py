@@ -28,8 +28,14 @@ from typing import Any
 from uuid import uuid4
 
 from .store import HELPER_KINDS as HELPER_KINDS
-from .store import HELPERS, Store, hours_ago, now
+from .store import HELPERS as HELPERS
+from .store import Store, hours_ago, now
 
+# A task of Chief of Staff's own helpers (store.HELPERS), its worker's keys looked up: not every
+# helper's ever. Constant SQL, made of the constant kinds.
+OWN_HELPERS = "EXISTS (SELECT 1 FROM kv WHERE key IN ({}))".format(  # noqa: S608
+    ", ".join(f"'{kind}:' || tasks.session_id" for kind in HELPER_KINDS)
+)
 STATUSES = ("queued", "running", "waiting", "review", "done", "failed", "cancelled")
 OPEN = frozenset({"queued", "running", "waiting"})
 FINISHED = frozenset({"review", "done"})  # Dependencies on these are met.
@@ -105,26 +111,42 @@ class TaskBook:
         # A failed task neither retried nor dismissed stays longer (Recently finished, once out
         # of Needs you: bug E89, it went unresolved and unseen).
         failed = min(since, hours_ago(FAILED_KEPT_HOURS)) if include_ended_since else since
+        # Each found by an index, never by a pass over every task and every key (every view
+        # reads this list: 0.1.76's, at 20,000 tasks, took 10 ms; at 80,000, 40): the open and
+        # in-review by their status, those ended since by when (a failed one's week too: its
+        # status is no index's to read here, `+status`), those with news by their keys (a key's
+        # range, never LIKE, which reads every key), those kept over since by when (an index of
+        # those keys' times: they stay). A helper's, by its worker's keys (OWN_HELPERS).
         found = self.store.all(
-            f"""SELECT * FROM tasks WHERE (status IN ('queued','running','waiting','review')
-            OR (ended_at IS NOT NULL AND ended_at>=?)
-            OR (status='failed' AND ended_at>=?)
-            OR 'news:' || id IN (SELECT key FROM kv WHERE key LIKE 'news:%')
-            OR 'keptover:' || id IN (SELECT key FROM kv WHERE key LIKE 'keptover:%'
-                AND value>=?))
-            AND NOT (status='done' AND result=?) AND session_id NOT IN ({HELPERS})
-            ORDER BY created_at""",  # noqa: S608  (HELPERS: constant SQL)
+            f"""SELECT * FROM tasks WHERE id IN (
+                SELECT id FROM tasks WHERE status IN ('queued','running','waiting','review')
+                UNION ALL SELECT id FROM tasks WHERE ended_at>=?
+                UNION ALL SELECT id FROM tasks WHERE ended_at>=? AND +status='failed'
+                UNION ALL SELECT substr(key, 6) FROM kv WHERE key>='news:' AND key<'news;'
+                UNION ALL SELECT substr(key, 10) FROM kv
+                    WHERE substr(key, 1, 9)='keptover:' AND value>=?)
+            AND NOT (status='done' AND result=?) AND NOT {OWN_HELPERS}
+            ORDER BY created_at""",  # noqa: S608  (OWN_HELPERS: constant SQL)
             (since, failed, since, ADOPTED),
         )
         # Only a worker still open follows anything up: what it follows, the runs it said go
-        # on. So the list stays as long as the open workers' work, not every task ever.
+        # on. So the list stays as long as the open workers' work, not every task ever: the
+        # tasks of open workers that follow something (by their worker), and those with
+        # artifacts (by their keys, one each: a task's stay once declared); never every
+        # accepted task, by its status or its end (`+status`, `+ended_at`: no index's to read
+        # here). Whether its worker is open first: that is all most of those keys' tasks read.
         older = self.store.all(
-            f"""SELECT * FROM tasks WHERE status='done' AND (ended_at IS NULL OR ended_at<?)
-            AND result!=? AND session_id NOT IN ({HELPERS})
-            AND session_id IN (SELECT id FROM sessions WHERE closed_at IS NULL)
-            AND (session_id IN (SELECT session_id FROM subscriptions)
-                OR 'artifacts:' || id IN (SELECT key FROM kv WHERE key LIKE 'artifacts:%'))
-            ORDER BY created_at""",  # noqa: S608  (HELPERS: constant SQL)
+            f"""SELECT * FROM tasks WHERE id IN (
+                SELECT t.id FROM tasks t WHERE t.session_id IN (
+                    SELECT s.id FROM sessions s WHERE s.closed_at IS NULL
+                    AND s.id IN (SELECT session_id FROM subscriptions))
+                UNION ALL SELECT substr(key, 11) FROM kv
+                    WHERE key>='artifacts:' AND key<'artifacts;')
+            AND EXISTS (SELECT 1 FROM sessions s WHERE s.id=tasks.session_id
+                AND s.closed_at IS NULL)
+            AND +status='done' AND (+ended_at IS NULL OR +ended_at<?) AND result!=?
+            AND NOT {OWN_HELPERS}
+            ORDER BY created_at""",  # noqa: S608  (OWN_HELPERS: constant SQL)
             (since, ADOPTED),
         )
         known = {task["id"] for task in found}

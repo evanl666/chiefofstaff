@@ -812,6 +812,13 @@ FIXES: list[Allow] = [
         data=r"^backend\.sessions\.router:.*\.system_message\.content$",
         lines=r"^\s*(?:" + "|".join(map(re.escape, ROUTER_CHECK_BACK)) + ")$",
     ),
+    # 0.1.77 (0.1.76's finding): the list of tasks every view reads finds what it shows by
+    # index, never by reading every task and key: two indexes, of tasks by when they ended and
+    # of the times PRs Prepared for you were over (keptover: keys). Nothing else changes.
+    Allow(
+        "indexes of tasks by when they ended and of PRs kept over by when",
+        data=r"\.db\._schema\.(tasks_by_end|keptover_by_time)$",
+    ),
 ]
 
 # Where the owner's other Copilot sessions stand (others.py, docs/design/adopt-sessions.md): on
