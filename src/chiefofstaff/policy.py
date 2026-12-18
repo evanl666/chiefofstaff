@@ -4915,24 +4915,28 @@ DIFF_HEADER = re.compile(
 def write_paths(request: Any) -> list[str] | None:
     """Every path a write request names (the block above), in order, once; None for a move whose
     paths can't be read."""
-    groups = write_groups(request, True)
+    groups = write_groups(request)
     if groups is None:
         return None
     return list(dict.fromkeys(path for group in groups for path in group if path))
 
 
-def write_groups(request: Any, both: bool = False) -> list[tuple[str, ...]] | None:
-    """Each path a write request names (write_paths), as its readings: one; or, for one a diff's
-    header names `a/…` that may be git's own prefix (`a/src/x`: `src/x`) or a path in full
-    (`a/Users/…`), both; with `both` unset, only as written where the header's destination is
-    the request's own file in full (Copilot's move: its paths in full). None for a move whose
-    paths can't be read."""
+def write_groups(request: Any) -> list[tuple[str, ...]] | None:
+    """Each path a write request names (write_paths), as its readings: its file, resolved path
+    and its edits' paths before and after, each one; where its edits don't name them (none, or
+    a move's with no source), the paths its diff's header names (live RC2 part 2, F-4: read
+    from the session's folder, Copilot's full paths with a `/` dropped were the owner's
+    checkout): as written where the header's destination is the request's own file in full
+    (Copilot's), else as written and as git's `a/` prefix has them, from the checkout that
+    holds the request's file, never the session's folder. None for a move whose paths can't
+    be read."""
     paths: list[str] = []
     for name in ("file_name", "resolved_path", "path"):
         if value := getattr(request, name, None):
             paths.append(str(value))
     edits = getattr(request, "file_edits", None) or []
     moving = "move" in str(getattr(request, "intention", "") or "").casefold()
+    edited, sourced = [], False
     for edit in edits:
         sides = [edit.get(side) if isinstance(edit, dict) else getattr(edit, side, None)
                  for side in ("before", "after")]  # fmt: skip
@@ -4941,19 +4945,37 @@ def write_groups(request: Any, both: bool = False) -> list[tuple[str, ...]] | No
             for side in sides
             if side
         ]
-        paths += [path for path in named if path]
+        edited += [path for path in named if path]
+        sourced = sourced or len([path for path in named if path]) == 2
         moving = moving or len(set(named)) > 1
-    groups: list[tuple[str, ...]] = [(path,) for path in paths]
-    diff = str(getattr(request, "diff", "") or "")
-    pair = header_paths(diff, paths[:1])
-    if pair:
-        whole = not both and pair[1] == paths[0] and Path(paths[0]).is_absolute()
-        for found in pair:
-            groups.append((found, found[1:]) if found.startswith("/") and not whole else (found,))
-        moving = moving or pair[0] != pair[1]
-    if moving and not edits and not pair:
-        return None
+    groups: list[tuple[str, ...]] = [(path,) for path in paths + edited]
+    if edited and (sourced or not moving):
+        return groups  # (Its edits name its paths: its header is not read.)
+    pair = header_paths(str(getattr(request, "diff", "") or ""), paths[:1])
+    if not pair:
+        return None if moving else groups
+    whole = bool(paths) and pair[1] == paths[0] and Path(paths[0]).is_absolute()
+    top = "" if whole else checkout_holding(paths[0] if paths else "")
+    for found in pair:
+        if whole:
+            groups.append((found,))
+        elif top:
+            groups.append((found, str(Path(top) / found.lstrip("/"))))
+        elif pair[0] != pair[1] or moving:
+            return None  # (A move's source, from no checkout it is read from: not read.)
     return groups
+
+
+def checkout_holding(path: str) -> str:
+    """The checkout (a folder with a `.git`) a file is in, the nearest; "" for none, or a path
+    not in full."""
+    if not path or not Path(path).is_absolute():
+        return ""
+    folder = Path(os.path.normpath(path)).parent
+    for place in (folder, *folder.parents):
+        if os.path.lexists(place / ".git"):
+            return str(place)
+    return ""
 
 
 def header_paths(diff: str, named: Sequence[str]) -> list[str]:
@@ -5022,9 +5044,10 @@ def git_file_denial(row: dict, path: str) -> str | None:
     for base in dict.fromkeys(place for place in (str(folder), row["cwd"] or "") if place):
         hooks = hooks_resolved(base)
         if hooks is None:
-            return GIT_RUNS.format(key=HOOK_KEY)  # (Git can't say: not written.)
+            return GIT_RUNS.format(key=GIT_FOLDER_KEY)  # (Git can't say: not written.)
         if hooks and any(within_folder(each, hooks, "") for each in spelled):
-            return GIT_RUNS.format(key=HOOK_KEY)
+            inside = ".git" in {part.casefold() for part in Path(hooks).parts}
+            return GIT_RUNS.format(key=HOOK_KEY if inside else GIT_FOLDER_KEY)
     return None
 
 

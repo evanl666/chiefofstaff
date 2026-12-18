@@ -7812,6 +7812,10 @@ async def test_every_path_a_write_names_is_checked(tmp_path, monkeypatch):
         assert not await approved(copilot_write(common / "hooks/pre-push", tree / "a.sh"))
         await asyncio.to_thread(git_says, tree, "config", "core.hooksPath", ".husky/_")
         assert not await approved(copilot_write(tree / ".husky/pre-push"))
+        # (A hooks folder outside `.git` is not `.git/hooks`: said as a write there.)
+        husky = await runtime.events.write_denial(row, copilot_write(tree / ".husky/pre-push"))
+        assert husky and policy_module.GIT_FOLDER_KEY in husky, husky
+        assert policy_module.HOOK_KEY not in husky, husky
         # What stays the worker's to write: its ignore list, its files, a hooks/ folder of code.
         for target in (
             tree / ".gitignore", tree / ".gitattributes", tree / ".github/workflows/ci.yml",
@@ -7844,6 +7848,109 @@ async def test_every_path_a_write_names_is_checked(tmp_path, monkeypatch):
             reason = await runtime.events.write_denial(row, request)
             assert reason and policy_module.GLOBAL_CONFIG_KEY in reason, reason
             assert "git config --global" in reason, reason
+    finally:
+        await runtime.stop()
+
+
+async def test_a_worker_in_the_owner_s_checkout_writes_in_its_own_worktree(tmp_path):
+    """Live RC2 part 2 (F-4): a project worker whose session folder is the owner's checkout,
+    given its own worktree by add_repo, had every file-tool write there refused as "the owner's
+    own checkout": a path Copilot's diff header names in full was also read with its `/` dropped,
+    from the session folder. Each agent's writes and moves in its worktree run; moves out of the
+    owner's checkout or into the hooks, with edits or only a header, are refused."""
+    from chiefofstaff import backend_claude, backend_codex
+
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=False))
+    runtime = await harness.connect()
+    try:
+        info = await spawn(runtime, harness.router_id, title="Edit", instructions="x",
+                           project=str(api))  # fmt: skip
+        worker = info["session_id"]
+        assert Path(harness.store.session(worker)["cwd"]) == api, "its folder: the owner's"
+        added = json.loads(
+            (await call_tool(runtime, "add_repo", worker, repo=str(api))).text_result_for_llm
+        )
+        tree = Path(added["path"])
+        assert tree != api and (tree / "README.md").exists()
+        (tree / "src").mkdir()
+        (tree / "src" / "a.txt").write_text("a\n")
+        (api / "src").mkdir()
+        (api / "src" / "c.txt").write_text("c\n")
+
+        async def approved(request) -> bool:
+            decision = await runtime.events.on_permission(request, {"session_id": worker})
+            return type(decision).__name__ == "PermissionDecisionApproveOnce"
+
+        def header(source, destination) -> str:
+            return f"\ndiff --git a{source} b{destination}\n--- a{source}\n+++ b{destination}\n"
+
+        for yolo in ("off", "on"):
+            harness.store.execute("UPDATE sessions SET yolo=? WHERE id=?", (yolo, worker))
+            for name in (".gitignore", "README.md", "src/hooks/x.ts", ".github/workflows/x.yml"):
+                target = tree / name
+                for request in (
+                    copilot_write(target),
+                    copilot_write(target, edits=False),
+                    copilot_write(target, target),
+                ):
+                    request.diff = header(target, target)
+                    assert await approved(request), (yolo, name, request)
+                for tool, argument in backend_claude.WRITE_TOOLS.items():
+                    claude = SimpleNamespace(cwd=str(api), options={})
+                    request = await backend_claude.ClaudeWorker.permission_request(
+                        claude, tool, {argument: str(target)}, "call", str(api)
+                    )
+                    assert await approved(request), (yolo, tool, name)
+            moved, source = tree / "src" / "b.txt", tree / "src" / "a.txt"
+            assert await approved(copilot_write(moved, source)), yolo
+            assert await approved(copilot_write(moved, source, edits=False)), yolo
+            git_style = copilot_write(moved, source, edits=False)
+            git_style.diff = "\ndiff --git a/src/a.txt b/src/b.txt\n"  # (git's own `a/`, `b/`.)
+            assert await approved(git_style), yolo
+            # Out of the owner's checkout, or into the hooks: refused, edits or a header alone.
+            common = Path(
+                await asyncio.to_thread(
+                    git_says, tree, "rev-parse", "--path-format=absolute", "--git-common-dir"
+                )
+            )
+            for source, destination in (
+                (api / "src" / "c.txt", tree / "src" / "c.txt"),
+                (tree / "src" / "a.txt", common / "hooks" / "pre-push"),
+            ):
+                for edits in (True, False):
+                    request = copilot_write(destination, source, edits)
+                    assert not await approved(request), (yolo, source, destination, edits)
+                quoted = copilot_write(destination, source, False)
+                quoted.diff = f'\ndiff --git "a{source}" "b{destination}"\n'
+                assert not await approved(quoted), (yolo, source, destination)
+            assert (api / "src" / "c.txt").exists() and not (common / "hooks" / "pre-push").exists()
+
+        codex = SimpleNamespace(
+            backend=SimpleNamespace(changes={}), emit=lambda *a, **k: None, turn="", own=set(),
+            options={"on_permission_request": runtime.events.on_permission},
+        )  # fmt: skip
+        said: list[str] = []
+
+        async def told(why):
+            said.append(why)
+
+        async def permitted(request, context):
+            return await backend_codex.CodexSession.permitted(codex, request, context)
+
+        codex.tell, codex.permitted = told, permitted
+        for change in (
+            {"path": str(tree / ".gitignore"), "kind": {"type": "add"}, "diff": "x"},
+            {"path": str(tree / "README.md"), "kind": {"type": "update", "move_path": None},
+             "diff": "x"},
+            {"path": str(tree / "src" / "a.txt"),
+             "kind": {"type": "update", "move_path": str(tree / "src" / "d.txt")}, "diff": "x"},
+        ):  # fmt: skip
+            codex.backend.changes["item"] = [change]
+            answer = await backend_codex.CodexSession.change_approval(
+                codex, {"itemId": "item"}, {"session_id": worker}
+            )
+            assert answer.get("decision") == "accept", (change, said)
     finally:
         await runtime.stop()
 
