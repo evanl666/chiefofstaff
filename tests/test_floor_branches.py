@@ -727,6 +727,15 @@ FIND_LEAVES_OUT = [
     "ruff format $(find . -name '*.py' -not -path './.git/*')",
     "find . -name .git -prune -o -type f -name '*.sh' -exec chmod +x {} +",
     "find . -name .git -prune -o -type f -name '*.txt' -print | xargs sed -i '' 's/a/b/'",
+    # (`*/.git/*` and `*/.git`: the checkout's `.git` and any nested one, as common.)
+    "find . -name '*.py' -not -path '*/.git/*' | xargs ruff format",
+    "find . -type f ! -path '*/.git/*' -name '*.md' | xargs prettier --write",
+    "find ./ -not -path '*/.git/*' -type f -exec sed -i.bak 's/a/b/' {} +",
+    "find . -not -path '*/.git/*' -not -path './node_modules/*' -name '*.py' -print0"
+    " | xargs -0 ruff check --fix",
+    "find . -path '*/.git' -prune -o -name '*.py' -print | xargs black",
+    "find . \\( -path '*/.git' -o -path ./node_modules \\) -prune -o -type f -print"
+    " | xargs prettier --write",
 ]
 FIND_STILL_WRITES = [
     # (RC2's QA, M-P2-2: exclusions that don't surely leave the checkout's .git out, read as
@@ -744,7 +753,12 @@ FIND_STILL_WRITES = [
     " 'echo W2NvcmVdCg== | base64 -d >> \"$0\"' {} \\;",
     "find . -not -path './.git/*' -exec cp -r ../evil/. {} \\;",
     # (Not exact: read as before.)
-    "find . -type f ! -path '*/.git/*' -name '*.md' | xargs prettier --write",
+    "find -L . -not -path '*/.git/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find . -depth -path '*/.git' -prune -o -name config -print | xargs sed -i '' 's/a/b/'",
+    "find \"$PWD\" -not -path '*/.git/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find . -not -path '*/.git/*' -exec cp -r ../evil/. {} \\;",
+    "find . -not -path '*/.GIT/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find . -not -path '*/.git' -name config | xargs sed -i '' 's/a/b/'",
     "find src -name '*.js' -not -path '*/.git/hooks/*' | xargs eslint --fix",
     "find . -not -not -path './.git/hooks/*' -exec cp evil {} \\;",
     "find . -path ./.git/hooks -prune -exec cp evil {}/pre-push \\;",

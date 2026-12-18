@@ -4915,6 +4915,18 @@ DIFF_HEADER = re.compile(
 def write_paths(request: Any) -> list[str] | None:
     """Every path a write request names (the block above), in order, once; None for a move whose
     paths can't be read."""
+    groups = write_groups(request, True)
+    if groups is None:
+        return None
+    return list(dict.fromkeys(path for group in groups for path in group if path))
+
+
+def write_groups(request: Any, both: bool = False) -> list[tuple[str, ...]] | None:
+    """Each path a write request names (write_paths), as its readings: one; or, for one a diff's
+    header names `a/…` that may be git's own prefix (`a/src/x`: `src/x`) or a path in full
+    (`a/Users/…`), both; with `both` unset, only as written where the header's destination is
+    the request's own file in full (Copilot's move: its paths in full). None for a move whose
+    paths can't be read."""
     paths: list[str] = []
     for name in ("file_name", "resolved_path", "path"):
         if value := getattr(request, name, None):
@@ -4931,15 +4943,17 @@ def write_paths(request: Any) -> list[str] | None:
         ]
         paths += [path for path in named if path]
         moving = moving or len(set(named)) > 1
+    groups: list[tuple[str, ...]] = [(path,) for path in paths]
     diff = str(getattr(request, "diff", "") or "")
     pair = header_paths(diff, paths[:1])
     if pair:
+        whole = not both and pair[1] == paths[0] and Path(paths[0]).is_absolute()
         for found in pair:
-            paths += [found, found[1:]] if found.startswith("/") else [found]
+            groups.append((found, found[1:]) if found.startswith("/") and not whole else (found,))
         moving = moving or pair[0] != pair[1]
     if moving and not edits and not pair:
         return None
-    return list(dict.fromkeys(path for path in paths if path))
+    return groups
 
 
 def header_paths(diff: str, named: Sequence[str]) -> list[str]:
@@ -6041,15 +6055,19 @@ def permission_denial(
         )
     cwd = row["cwd"]
     if kind == "write":
+        # Each path it names (write_groups: a move's source too, which it deletes), outside its
+        # folders by every reading of it.
         target = getattr(request, "resolved_path", None) or getattr(request, "file_name", "")
-        if not Path(target).is_absolute():
-            target = str(Path(cwd) / target)
         folders = [*(writable or [cwd]), tempfile.gettempdir()]
-        if not any(within(target, folder) for folder in folders if folder):
-            return (
-                f"Writing outside your working directory ({cwd}) and checkouts needs the owner. "
-                'Ask with report(status="question"), or add_repo for another repository.'
-            )
+        for readings in write_groups(request) or [(target,)]:
+            places = [place if Path(place).is_absolute() else str(Path(cwd) / place)
+                      for place in readings]  # fmt: skip
+            if not any(within(place, folder) for place in places for folder in folders if folder):
+                return (
+                    f"Writing outside your working directory ({cwd}) and checkouts needs the "
+                    'owner. Ask with report(status="question"), or add_repo for another '
+                    "repository."
+                )
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
         try:
@@ -10355,11 +10373,12 @@ def body_named(body: str, folder: str) -> bool:
 # it surely leaves the checkout's `.git` out (RC2's QA, M-P2-2: `.git/*`, `./.GIT/*`, `./.git`,
 # `-not -name .git`, another start, `-L` or `-depth` left it in, and real writes reached it): a
 # find started at `.` or `./` alone, with no `-L` (`-follow`) or `-depth`, and either `-not -path
-# './.git/*'` (or `!`; of one branch, no `-o` after it, a prune's alone before it) that leaves the
-# folder itself out too (`-type f`, or a `-name` that can't be `.git`), or `-path ./.git -prune
-# -o …` or `-name .git -prune -o …` (alone or in a group of tests joined by `-o`) before a branch
-# that acts or prints, never with `-delete`, where nothing is pruned. Every other word of the line
-# is read as ever.
+# './.git/*'` or `'*/.git/*'` (or `!`; of one branch, no `-o` after it, a prune's alone before
+# it) that leaves the folder itself out too (`-type f`, or a `-name` that can't be `.git`), or
+# `-path ./.git -prune -o …`, `-path '*/.git' -prune -o …` or `-name .git -prune -o …` (alone or in
+# a group of tests joined by `-o`) before a branch that acts or prints, never with `-delete`, where
+# nothing is pruned. (`*/.git/*` and `*/.git` are the checkout's `.git` and any nested one, as
+# common as `./.git/*`.) Every other word of the line is read as ever.
 FIND_TESTS = frozenset(
     {"-path", "-ipath", "-name", "-iname", "-wholename", "-iwholename", "-regex", "-iregex"}
 )
@@ -10370,7 +10389,8 @@ FIND_ACTS = FIND_RUNS | {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "
                          "-print0", "-printf", "-ls"}  # fmt: skip
 FIND_FIRST = frozenset({"-H", "-L", "-P", "-E", "-X", "-s", "-x", "-d"})
 FIND_VOID = frozenset({"-L", "-follow", "-depth", "-d"})
-GIT_CONTENTS, GIT_ITSELF = "./.git/*", "./.git"
+GIT_CONTENTS = frozenset({"./.git/*", "*/.git/*"})
+GIT_ITSELF = frozenset({"./.git", "*/.git"})
 
 
 def find_left_out(rest: Sequence[str]) -> list[int]:
@@ -10449,19 +10469,20 @@ def leaves_out(
     ors: tuple[int, bool, int, bool, bool],
 ) -> bool:
     """Whether a find's test (or group of tests) from `start` to `end` leaves out what it matches
-    (find_left_out): `-not -path './.git/*'`, of one branch, the folder left out too; or `-path
-    ./.git` pruned before a branch that acts. `ors`: where find's last `-o` is, whether one isn't
-    a prune's, where its last action is, whether it deletes, whether the folder is left out."""
+    (find_left_out): `-not -path './.git/*'` (or `'*/.git/*'`), of one branch, the folder left out
+    too; or `-path ./.git` (or `'*/.git'`) pruned before a branch that acts. `ors`: where find's
+    last `-o` is, whether one isn't a prune's, where its last action is, whether it deletes,
+    whether the folder is left out."""
     last_or, branched, last_act, deletes, itself = ors
     tests = {words[at - 1] for at in values}
     named = {words[at] for at in values}
     if words[start - 1] in FIND_NOT:
         if words[start - 2] in FIND_NOT or words[end : end + 1] == ["-prune"]:
             return False
-        exact = tests <= FIND_PATHS and named == {GIT_CONTENTS}
+        exact = tests <= FIND_PATHS and bool(named) and named <= GIT_CONTENTS
         return exact and itself and not branched and last_or < start
     if words[end : end + 1] == ["-prune"] and words[end + 1 : end + 2] in (["-o"], ["-or"]):
-        exact = (tests <= FIND_PATHS and GIT_ITSELF in named) or (
+        exact = (tests <= FIND_PATHS and bool(GIT_ITSELF & named)) or (
             tests == {"-name"} and ".git" in named  # (Any folder named `.git`, at any depth.)
         )
         return exact and not deletes and last_act > end + 1

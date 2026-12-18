@@ -66,8 +66,9 @@
   (`~/.gitconfig`, `~/.config/git/config`) but by `git config`, which refuses a key that runs a
   command (the worker is told to use it). Reading them (with any reader: `sed -n`, `nl -ba`, `awk`,
   `jq`…), copying out of them, removing a file there, git's own commands, `.git/info/exclude`, and
-  what a `find` started at `.` surely leaves out (`-not -path './.git/*'` with `-type f` or a
-  `-name`, or `-path ./.git -prune -o … -print`; no `-L` or `-depth`) still run. A program the floor
+  what a `find` started at `.` surely leaves out (`-not -path './.git/*'` or `'*/.git/*'` with
+  `-type f` or a `-name`, or `-path ./.git` or `'*/.git'` `-prune -o … -print`; no `-L` or
+  `-depth`) still run. A program the floor
   doesn't read, given a path there or git's global configuration (`python3 x.py .git/config`), is
   refused as that, not as a write. **Not read, and so not refused:** a `.git` or hooks folder named
   only by a pattern or a `cd` the check can't follow (`cp ../pre-push .g?t/h?oks/`,

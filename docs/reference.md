@@ -2236,9 +2236,10 @@ or renamed, a GraphQL query read from a file): the worker writes it plainly, and
 any other. Reading the hooks and `.git` (with any reader), copying out of them, removing a file
 there, git's own commands and `.git/info/exclude` still run (a program the floor doesn't read, given
 a path there or git's global configuration, is refused as that, not as a write), and what a `find`
-started at `.` or `./` surely leaves out names nothing it writes (`-not -path './.git/*'` with
-`-type f` or a `-name` that can't be `.git`, or `-path ./.git -prune -o … -print`; no `-L` or
-`-depth`, not after an action, nor with another branch that may take it); a file tool's write
+started at `.` or `./` surely leaves out names nothing it writes (`-not -path './.git/*'` or
+`'*/.git/*'` with `-type f` or a `-name` that can't be `.git`, or `-path ./.git` or `'*/.git'`
+`-prune -o … -print`; no `-L` or `-depth`, not after an action, nor with another branch that may
+take it); a file tool's write
 (Copilot's, Claude's, Codex's) is checked for every path it names, a move's source too, and one into
 a `.git`, its repository's git folders, its hooks folder or git's global configuration is refused
 the same way. Not read, and so not refused: a `.git` or hooks folder named only by a pattern or a
@@ -2299,7 +2300,8 @@ one the line points elsewhere, or a URL, is judged where it goes. The same tiers
 card: any force push or push to the default branch, `sudo`, system-level destructive commands,
 closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's MCP server; any
 merge waits for you on the PR's *Ready to merge* card.
-Writes outside its folders are refused (the worker asks you, or adds the repository). Workers that
+Writes outside its folders are refused, a file tool's move from there too, which deletes what it
+moves (the worker asks you, or adds the repository). Workers that
 read Slack can't fetch URLs without your OK, and their network reaches only GitHub when
 sandboxed. These checks read commands as text, which can't be fully
 parsed: they are a best effort (a line too long or complex to check is refused, saying so; see

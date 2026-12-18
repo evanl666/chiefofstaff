@@ -7848,6 +7848,29 @@ async def test_every_path_a_write_names_is_checked(tmp_path, monkeypatch):
         await runtime.stop()
 
 
+def test_a_move_from_outside_the_worker_s_folders_is_refused_as_a_write_there(
+    tmp_path, monkeypatch
+):
+    """Without yolo, a write outside the worker's folders is refused (the worker asks the owner):
+    a file tool's move deletes its source, so one from there is refused the same way, its source
+    named by its edits or only by its diff's header; a rename inside its folders runs."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/nonexistent-temp")
+    tree = tmp_path / "wt"
+    (tree / "src").mkdir(parents=True)
+    (tree / "src" / "a.txt").write_text("a")
+    worker = {"role": "worker", "slack": 0, "cwd": str(tree)}
+    outside = Path("/wb-outside/Documents/x.txt")
+    denial = policy_module.permission_denial
+    for edits in (True, False):
+        moved = copilot_write(tree / "src/x.txt", outside, edits)
+        assert "outside your working directory" in (denial(worker, moved) or ""), edits
+        assert denial(worker, copilot_write(tree / "src/b.txt", tree / "src/a.txt", edits)) is None
+    git_style = copilot_write(tree / "src/b.txt", tree / "src/a.txt", False)
+    git_style.diff = "diff --git a/src/a.txt b/src/b.txt\n"  # (git's own `a/`, `b/`: relative.)
+    assert denial(worker, git_style) is None
+    assert "outside your working directory" in (denial(worker, copilot_write(outside)) or "")
+
+
 def test_a_file_tool_s_write_to_git_s_global_configuration_is_refused(tmp_path, monkeypatch):
     home = tmp_path / "home"
     (home / ".config" / "git").mkdir(parents=True)
