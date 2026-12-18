@@ -2803,20 +2803,22 @@ the model.
   from the remote's URL in git's configuration, as git rewrites it, and as the same line points it
   elsewhere first (`git remote add` or `set-url`, `git config` of a remote's URL or push URL in any
   scope, a URL's rewrite, `-c`; a push to a URL by that URL); one it can't tell (a rewrite, a value
-  in a variable, a line that changes a remote and may work elsewhere) waits for your OK, a force
-  push of its own branch there too. So does a push to a default branch, or a force push, in a line
-  that may point a remote elsewhere in a way the floor doesn't read: `config` with `remote.`,
-  `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or `remote`
-  run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by `env -S`, or in
-  a function or an alias the line defines; or a line where any command before the push could write
-  files or point git elsewhere (all but a `cd`, a program that only reads or prints, its output to
-  no file, and git's ordinary work: a plain `init`, `add`, `commit`, `status`, `fetch`, `rebase`…),
-  which covers a `.git` replaced however it's named, a gitfile, `git init --separate-git-dir` or
-  `clone`, archives, inline programs and the folder itself swapped; or `GIT_…` set on the push. (A
-  command that writes into a `.git` it names is refused at once, whatever it pushes: see *A line
-  the check can't read*.)
-  Its card says it waits for what runs before it, and the worker is told to run the push in a line
-  of its own, where it's judged as any push is. A push of the worker's own branch runs as ever.
+  in a variable, a line that changes a remote and may work elsewhere, but for `cd`s all before its
+  first git: `cd new && git init … && git remote add origin … && git push -u origin main`; a plain
+  `git init` in a folder inside another repository makes one with none of its remotes) waits for
+  your OK, a force push of its own branch there too. So does a push to a default branch, or a force
+  push, in a line that may point a remote elsewhere in a way the floor doesn't read: `config` with
+  `remote.`, `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or
+  `remote` run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by
+  `env -S`, or in a function or an alias the line defines; or a line where any command before the
+  push could write files or point git elsewhere (all but a `cd`, a program that only reads or
+  prints, its output to no file, and git's ordinary work: a plain `init`, `add`, `commit`, `status`,
+  `fetch`, `rebase`…), which covers a `.git` replaced however it's named, a gitfile,
+  `git init --separate-git-dir` or `clone`, archives, inline programs and the folder itself swapped;
+  or `GIT_…` set on the push. (A command that writes into a `.git` it names is refused at once,
+  whatever it pushes: see *A line the check can't read*.) Its card says it waits for what runs
+  before it, and the worker is told to run the push in a line of its own, where it's judged as any
+  push is. A push of the worker's own branch runs as ever.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
   workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
   and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a

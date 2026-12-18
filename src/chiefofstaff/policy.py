@@ -11171,9 +11171,73 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
                 if source.rstrip("/") not in {".", "./"}:
                     repo = ""  # (Another folder's remote.)
                 put(remote or "origin", "add", f"https://github.com/{repo}.git" if repo else "")
-    if added and (moves or "*" in added):
+    if added and ((moves and not moves_first(command)) or "*" in added):
         return {"*": ("?", "")}  # (Where it changes them, and what for, isn't told here.)
+    if added and inits_here(commands):
+        added[FRESH] = ("init", "")
     return added
+
+
+# A line's plain `git init` in the folder its pushes run in (line_remotes): in a folder with no
+# `.git` of its own, inside another repository, it makes a new one, with none of that one's
+# remotes (push_repo; 0.1.76 RC2: `cd new && git init && git remote add origin <another's> && git
+# push origin main` in the task's own checkout was read as a push to its origin).
+FRESH = "\x00init"
+
+
+def inits_here(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
+    """Whether a line runs a plain `git init` in its own folder (no other folder named)."""
+    for _, rest in commands:
+        if not rest or program_of(rest[0]) != "git":
+            continue
+        sub, given, own = git_command_given(rest)
+        if sub != "init" or given or not init_plain(own):
+            continue
+        named, at = [], 0
+        while at < len(own):
+            if own[at] in INIT_VALUED:
+                at += 2
+                continue
+            named += [] if own[at].startswith("-") else [own[at]]
+            at += 1
+        if set(named) <= {".", "./"}:
+            return True
+    return False
+
+
+# What moves a line's git but a `cd` or `pushd` of its own (moves_first), and what groups its
+# commands otherwise than one after another (a subshell, braces, a pipe, `||`, a substitution).
+OTHER_MOVES = re.compile(
+    r"\bpopd\b|\bGIT_DIR\b|\bGIT_WORK_TREE\b|\s-C\b|--git-dir|--work-tree", re.IGNORECASE
+)
+GROUPED = re.compile(r"[(){}|`]")
+
+
+def moves_first(command: str) -> bool:
+    """Whether a line's only moves are `cd`s or `pushd`s of their own, all before its first git
+    or gh, its commands one after another (`&&`, `;`, a line's end): its git works in one
+    folder, where the remotes it adds are those its pushes find (line_remotes; 0.1.76, the
+    Copilot lane's `cd new && git init … && git remote add origin … && git push -u origin
+    main`). What else runs before a push is M1's (writes_before_push)."""
+    unquoted = squashed(command)
+    if any(OTHER_MOVES.search(text) or GROUPED.search(text) for text in (command, unquoted)):
+        return False
+    parsed = shell_commands(command)
+    if parsed is None or parsed[1]:
+        return False
+    worked = False  # (Whether git or gh ran before.)
+    for joiner, words in parsed[0]:
+        if joiner not in {"", "&&", ";", "\n"}:
+            return False
+        rest = unwrapped(list(words))[0] if words else []
+        program = program_of(rest[0]) if rest else ""
+        if program in {"cd", "pushd"}:
+            if worked:
+                return False
+        elif any(LINE_MOVES.search(word) for word in words):
+            return False  # (A move it doesn't follow: `builtin cd`, `sh -c 'cd …'`.)
+        worked = worked or program in {"git", "gh"}
+    return True
 
 
 # A line that may point a remote elsewhere in a way the floor doesn't read (0.1.73 RC6, QA's
@@ -11751,6 +11815,9 @@ def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
     if UNSETTLED.search(push.remote) or UNSETTLED.search(push.folder or "$"):
         return ""
     seen = remotes_of(push.folder)
+    gitdir = Path(push.folder or ".") / ".git"
+    if FRESH in added and gitdir.is_absolute() and not (gitdir.is_symlink() or gitdir.exists()):
+        seen = remotes_of(os.sep)  # (A new repository there: git's own settings, no remote.)
     if seen is None or "*" in added:
         return ""
     names = {push.remote} if push.remote else seen.bare()

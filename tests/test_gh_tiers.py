@@ -2171,6 +2171,62 @@ def test_a_new_repositorys_first_push_runs_at_once_where_it_adds_the_remote(tmp_
     assert floor(INIT_FREE[0], empty, repos=("evanl666/america-life",)) is None
 
 
+# 0.1.76 (the Copilot lane, live): the same first push after a `cd` into the new folder was held
+# ("a repository your tasks didn't create"): a remote a line adds where its push runs, its `cd`s
+# all before its git, is read as without them. One it may add elsewhere still holds the push.
+NEW_FOLDER = "https://github.com/evanl666/america-life.git"
+CD_FIRST_FREE = [
+    "cd america-life && git init -q && git add -A && git commit -qm init && git remote add origin "
+    f"{NEW_FOLDER} && git push -u origin main",
+    f"cd america-life; git init -q -b main; git remote add origin {NEW_FOLDER};"
+    " git push -u origin main",
+]
+CD_FIRST_HELD = [
+    "cd ../prod && git push origin main",
+    f"cd america-life && git remote add origin {NEW_FOLDER} && cd ../../prod"
+    " && git push origin main",
+    f"git remote add origin {NEW_FOLDER} && cd america-life && git push -u origin main",
+    f"cd america-life && git remote add origin {NEW_FOLDER} && git -C ../../prod push origin main",
+    f"cd america-life && git remote add origin {NEW_FOLDER} && (cd ../../prod"
+    " && git push origin main)",
+]
+
+
+@pytest.fixture
+def workspace(tmp_path):
+    """A worker's workspace (no repository), the new project's empty folder in it, and acme/prod's
+    checkout beside it."""
+    (tmp_path / "ws" / "america-life").mkdir(parents=True)
+    repository(tmp_path / "prod", "main", "https://github.com/acme/prod.git")
+    return tmp_path / "ws"
+
+
+def test_a_new_repositorys_first_push_runs_at_once_after_a_cd_into_it(workspace):
+    for command in CD_FIRST_FREE:
+        assert floor(command, workspace, repos=("evanl666/america-life",)) is None, command
+    for command in CD_FIRST_HELD:
+        reason = floor(command, workspace, repos=("evanl666/america-life",))
+        assert isinstance(reason, policy.Gated), (command, reason)
+
+
+def test_a_new_repository_inside_another_has_none_of_its_remotes(tmp_path):
+    """A plain `git init` in a folder inside another repository makes a new one there, with no
+    remote: what the line adds is where its push goes, not the other's origin, with a `cd` or
+    without (the other repository is the task's own here, the push goes to acme/prod)."""
+    own = repository(tmp_path / "america-life", "main", NEW_FOLDER)
+    (own / "new").mkdir()
+    prod = "https://github.com/acme/prod.git"
+    for command, cwd in (
+        (f"cd new && git init -q && git remote add origin {prod} && git push origin main", own),
+        (f"git init -q && git remote add origin {prod} && git push origin main", own / "new"),
+        (f"cd new && git init -q && git remote add origin {prod} && git push -f origin wb/x", own),
+    ):
+        reason = floor(command, cwd, repos=("evanl666/america-life",))
+        assert isinstance(reason, policy.Gated), (command, reason)
+    pushed = f"cd new && git init -q && git remote add origin {NEW_FOLDER} && git push origin main"
+    assert floor(pushed, own, repos=("evanl666/america-life",)) is None
+
+
 @pytest.mark.parametrize("command", INIT_HELD)
 def test_a_git_init_that_points_elsewhere_still_holds_the_push(command, created):
     reason = floor(command, created, repos=("evanl666/america-life",))
@@ -2466,8 +2522,9 @@ async def test_only_the_repository_its_command_created_becomes_its_own(tmp_path)
 
 def test_a_remote_the_line_adds_counts_only_where_it_is_added(america, tmp_path):
     """`git remote add origin <its repository>` where origin is another's already: git refuses
-    the add, and the push goes to the other; a line that works in another folder (`cd`, `-C`)
-    is judged by the folder's own configuration."""
+    the add, and the push goes to the other; a line that works in another folder (`-C`) is
+    judged by the folder's own configuration. (0.1.76 RC2: a line whose `cd`s all come before
+    its git works in one folder, where the remote it adds is read: moves_first.)"""
     mine = ("evanl666/america-life",)
     other = repository(tmp_path / "other", "main", "https://github.com/acme/prod.git")
     line = (
@@ -2476,10 +2533,14 @@ def test_a_remote_the_line_adds_counts_only_where_it_is_added(america, tmp_path)
     )
     assert isinstance(floor(line, other, ("x",), repos=mine), policy.Gated), "acme/prod's main"
     empty = repository(tmp_path / "empty", "main")
-    for moved in (
+    moved = (
         f"git -C {empty} remote add origin https://github.com/evanl666/america-life.git && "
-        "git push -u origin main",
+        "git push -u origin main"
+    )
+    assert isinstance(floor(moved, empty, ("x",), repos=mine), policy.Gated), moved
+    here = (
         "cd . && git remote add origin https://github.com/evanl666/america-life.git && "
-        "git push -u origin main",
-    ):
-        assert isinstance(floor(moved, empty, ("x",), repos=mine), policy.Gated), moved
+        "git push -u origin main"
+    )
+    assert floor(here, empty, ("x",), repos=mine) is None
+    assert isinstance(floor(here, other, ("x",), repos=mine), policy.Gated), "acme/prod's main"
