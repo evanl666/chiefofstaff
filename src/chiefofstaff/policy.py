@@ -11,6 +11,7 @@ import bisect
 import collections
 import contextlib
 import contextvars
+import fnmatch
 import functools
 import hashlib
 import itertools
@@ -9748,26 +9749,43 @@ def body_named(body: str, folder: str) -> bool:
 
 
 # 0.1.76 RC2: what a find leaves out names nothing it acts on or prints, as an `--exclude…` value
-# names nothing written (`find . -name '*.py' -not -path './.git/*' | xargs ruff format`): a test
-# of a path or a name negated once (`-not -path V`, `! -name V`, `! \( … \)`) where find has
-# one branch (no `-o` after it, a prune's alone before it), not pruned itself; or one pruned
-# before another branch that acts or prints (`-path V -prune -o … -print`, `\( -path a -o -path
-# b \) -prune -o …`; never with `-depth`, where nothing is pruned); none after an action or an
-# output. Every other word of the line is read as ever.
+# names nothing written (`find . -name '*.py' -not -path './.git/*' | xargs ruff format`), where
+# it surely leaves the checkout's `.git` out (RC2's QA, M-P2-2: `.git/*`, `./.GIT/*`, `./.git`,
+# `-not -name .git`, another start, `-L` or `-depth` left it in, and real writes reached it): a
+# find started at `.` or `./` alone, with no `-L` (`-follow`) or `-depth`, and either `-not -path
+# './.git/*'` (or `!`; of one branch, no `-o` after it, a prune's alone before it) that leaves the
+# folder itself out too (`-type f`, or a `-name` that can't be `.git`), or `-path ./.git -prune
+# -o …` or `-name .git -prune -o …` (alone or in a group of tests joined by `-o`) before a branch
+# that acts or prints, never with `-delete`, where nothing is pruned. Every other word of the line
+# is read as ever.
 FIND_TESTS = frozenset(
     {"-path", "-ipath", "-name", "-iname", "-wholename", "-iwholename", "-regex", "-iregex"}
 )
+FIND_PATHS = frozenset({"-path", "-wholename"})
 FIND_NOT = frozenset({"-not", "!"})
 FIND_OR = frozenset({"-o", "-or", ","})
 FIND_ACTS = FIND_RUNS | {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-print",
                          "-print0", "-printf", "-ls"}  # fmt: skip
-FIND_DEEP = frozenset({"-depth", "-d", "-delete"})
+FIND_FIRST = frozenset({"-H", "-L", "-P", "-E", "-X", "-s", "-x", "-d"})
+FIND_VOID = frozenset({"-L", "-follow", "-depth", "-d"})
+GIT_CONTENTS, GIT_ITSELF = "./.git/*", "./.git"
 
 
 def find_left_out(rest: Sequence[str]) -> list[int]:
     """Where a find's words (`rest`, its name first) give the values of what it leaves out (the
     block above)."""
-    words, depth, last_or, branched, last_act = list(rest), 0, -1, False, -1
+    words = list(rest)
+    if FIND_VOID & set(words):
+        return []
+    at = 1
+    while at < len(words) and words[at] in FIND_FIRST:
+        at += 1
+    starts = at
+    while at < len(words) and words[at][:1] not in {"-", "(", "!", ")"}:
+        at += 1
+    if at == starts or any(word not in {".", "./"} for word in words[starts:at]):
+        return []  # (Another start, or none: where `./.git` is, not told.)
+    first, depth, last_or, branched, last_act = at, 0, -1, False, -1
     for at, word in enumerate(words):
         if word in FIND_TESTS and words[at + 1 : at + 2] in (["("], [")"]):
             return []  # (A parenthesis as a value: not read as one here.)
@@ -9779,20 +9797,19 @@ def find_left_out(rest: Sequence[str]) -> list[int]:
             last_act = at
     if depth:
         return []
-    deep = bool(FIND_DEEP & set(words))
-    ors = (last_or, branched, last_act)
+    ors = (last_or, branched, last_act, "-delete" in words, itself_left_out(words, last_or))
     left: list[int] = []
-    at, depth = 1, 0
+    at, depth = first, 0
     while at < len(words) and words[at] not in FIND_ACTS:
         word = words[at]
         if word in FIND_TESTS and at + 1 < len(words):
-            if not depth and leaves_out(words, at, at + 2, ors, deep):
+            if not depth and leaves_out(words, at, at + 2, [at + 1], ors):
                 left.append(at + 1)
             at += 2
             continue
         if word == "(":
             end, values = find_group(words, at)
-            if end is not None and not depth and leaves_out(words, at, end + 1, ors, deep):
+            if end is not None and not depth and leaves_out(words, at, end + 1, values, ors):
                 left += values
                 at = end + 1
                 continue
@@ -9801,19 +9818,51 @@ def find_left_out(rest: Sequence[str]) -> list[int]:
     return left
 
 
+def itself_left_out(words: Sequence[str], after: int) -> bool:
+    """Whether a find's one branch (its tests past `after`, a prune's `-o`, before its first
+    action) leaves the `.git` folder itself out: `-type f`, or a `-name` that can't match `.git`
+    (find_left_out); none in a group."""
+    depth = 0
+    for at in range(max(after + 1, 1), len(words) - 1):
+        word, value = words[at], words[at + 1]
+        if word in FIND_ACTS:
+            break
+        depth += (word == "(") - (word == ")")
+        if depth or words[at - 1] in FIND_NOT:
+            continue
+        if word == "-type" and value == "f":
+            return True
+        if word == "-name" and not fnmatch.fnmatchcase(".git", value):
+            return True
+        if word == "-iname" and not fnmatch.fnmatchcase(".git", value.lower()):
+            return True
+    return False
+
+
 def leaves_out(
-    words: Sequence[str], start: int, end: int, ors: tuple[int, bool, int], deep: bool
+    words: Sequence[str],
+    start: int,
+    end: int,
+    values: Sequence[int],
+    ors: tuple[int, bool, int, bool, bool],
 ) -> bool:
     """Whether a find's test (or group of tests) from `start` to `end` leaves out what it matches
-    (find_left_out): negated once, of one branch; or pruned before a branch that acts. `ors`:
-    where find's last `-o` is, whether one isn't a prune's, and where its last action is."""
-    last_or, branched, last_act = ors
+    (find_left_out): `-not -path './.git/*'`, of one branch, the folder left out too; or `-path
+    ./.git` pruned before a branch that acts. `ors`: where find's last `-o` is, whether one isn't
+    a prune's, where its last action is, whether it deletes, whether the folder is left out."""
+    last_or, branched, last_act, deletes, itself = ors
+    tests = {words[at - 1] for at in values}
+    named = {words[at] for at in values}
     if words[start - 1] in FIND_NOT:
         if words[start - 2] in FIND_NOT or words[end : end + 1] == ["-prune"]:
             return False
-        return not branched and last_or < start
+        exact = tests <= FIND_PATHS and named == {GIT_CONTENTS}
+        return exact and itself and not branched and last_or < start
     if words[end : end + 1] == ["-prune"] and words[end + 1 : end + 2] in (["-o"], ["-or"]):
-        return not deep and last_act > end + 1
+        exact = (tests <= FIND_PATHS and GIT_ITSELF in named) or (
+            tests == {"-name"} and ".git" in named  # (Any folder named `.git`, at any depth.)
+        )
+        return exact and not deletes and last_act > end + 1
     return False
 
 

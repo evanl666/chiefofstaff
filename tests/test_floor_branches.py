@@ -718,16 +718,34 @@ GIT_FOLDER_READ = [
 # QA's routes beside it are refused as ever.
 FIND_LEAVES_OUT = [
     "find . -name '*.py' -not -path './.git/*' | xargs ruff format",
-    "find . -type f ! -path '*/.git/*' -name '*.md' | xargs prettier --write",
+    "find ./ -type f ! -path './.git/*' -name '*.md' | xargs prettier --write",
     "find . -path ./.git -prune -o -name '*.py' -print | xargs black",
-    "find . -name .git -prune -o -type f -name '*.sh' -exec chmod +x {} +",
     "find . \\( -path ./.git -o -path ./node_modules \\) -prune -o -name '*.ts' -print0"
     " | xargs -0 prettier --write",
     "find . -type f -not -path './.git/*' -exec sed -i.bak 's/a/b/' {} +",
+    "find . -not -path './.git/*' -type f -name '*.ts' -exec npx prettier --write {} +",
     "ruff format $(find . -name '*.py' -not -path './.git/*')",
-    "find src -name '*.js' -not -path '*/.git/hooks/*' | xargs eslint --fix",
+    "find . -name .git -prune -o -type f -name '*.sh' -exec chmod +x {} +",
+    "find . -name .git -prune -o -type f -name '*.txt' -print | xargs sed -i '' 's/a/b/'",
 ]
 FIND_STILL_WRITES = [
+    # (RC2's QA, M-P2-2: exclusions that don't surely leave the checkout's .git out, read as
+    # before; each reached .git/config, or wrote a hook that ran, with real find.)
+    "find . -not -path '.git/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find . -not -path './.git' -type f -exec sed -i '' 's/a/b/' {} +",
+    "find . -not -path './.GIT/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find \"$PWD\" -not -path './.git/*' -type f -exec sed -i '' 's/a/b/' {} +",
+    "find .. -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find ./. -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find ~+ -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find -L . -not -path './.git/*' -name config | xargs sed -i '' 's/a/b/'",
+    "find . -not -name .git -name pre-push.sample -exec sh -c 'cp ../evil \"${0%.sample}\"' {} \\;",
+    "find . -not -path '.git/*' -name config -exec sh -c"
+    " 'echo W2NvcmVdCg== | base64 -d >> \"$0\"' {} \\;",
+    "find . -not -path './.git/*' -exec cp -r ../evil/. {} \\;",
+    # (Not exact: read as before.)
+    "find . -type f ! -path '*/.git/*' -name '*.md' | xargs prettier --write",
+    "find src -name '*.js' -not -path '*/.git/hooks/*' | xargs eslint --fix",
     "find . -not -not -path './.git/hooks/*' -exec cp evil {} \\;",
     "find . -path ./.git/hooks -prune -exec cp evil {}/pre-push \\;",
     "find . -exec cp evil {}/pre-push \\; -path ./.git/hooks -prune -o -print",
