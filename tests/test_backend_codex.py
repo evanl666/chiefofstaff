@@ -1879,6 +1879,60 @@ async def test_stop_drops_what_waited_and_ends_the_turn_and_then_its_command(cod
     assert await session.stop_background() == 0
 
 
+@pytest.mark.parametrize("stop", ["idle", "busy"])
+async def test_a_script_left_running_runs_nothing_after_a_stop(tmp_path, monkeypatch, stop):
+    """Code mode (0.173.0 and 0.178.0, live): a script its turn did not wait for is paused while
+    no turn runs and goes on with the next one, asking for each command with the turn that
+    started it. Without a stop it goes on, as Codex runs it; after one (the worker idle, or at
+    work on a turn of its own), nothing of it runs, its worker told so once (not once a
+    command: a loop asks for each), and what a turn after the stop runs runs."""
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    ran, fresh = tmp_path / "ran.txt", tmp_path / "fresh.txt"
+    try:
+        session, turn = await opened(codex, tmp_path)
+        script = f"Leave a script running `echo x >> {shlex.quote(str(ran))}`."
+        await session.send(f"{script} Then reply with just: left")
+        await turn.wait()
+        await session.send("Reply with just: next")  # Not stopped: it goes on, as it would.
+        await turn.wait()
+        assert ran.read_text() == "x\nx\n"
+        if stop == "idle":
+            await session.abort()
+        else:
+            await session.send("Wait 5 s. Then reply with just: waited")
+            await until(lambda: session.turn and ran.read_text() == "x\nx\nx\n")
+            await session.abort()
+            await turn.wait()
+        before, seen = ran.read_text(), len(turn.events)
+        for word in ("after", "later"):
+            await session.send(
+                f"Run the shell command `echo {word} >> {shlex.quote(str(fresh))}`. Then reply "
+                f"with just: {word}"
+            )
+            await turn.wait()
+        assert ran.read_text() == before, "nothing of the script ran after the stop"
+        assert fresh.read_text() == "after\nlater\n", "a turn after the stop runs as any"
+        shown = [
+            event.data.arguments["command"]
+            for event in turn.events[seen:]
+            if event.type.value == "tool.execution_start"
+        ]
+        assert shown == [f"echo {word} >> {shlex.quote(str(fresh))}" for word in ("after", "later")]
+        assert not turn.data("agent.notice"), "no notice of its own, a step or a script"
+        notes = [
+            text_of(entry["params"]["input"])
+            for entry in logged(log)
+            if entry["method"] == "turn/steer"
+            and backend_codex.STALE_SCRIPT in text_of(entry["params"]["input"])
+        ]
+        assert len(notes) == (1 if stop == "idle" else 0), notes
+    finally:
+        await codex.stop()
+
+
 @pytest.mark.parametrize(
     "cleaned", ["failed 143", "failed 137", "failed -1", "failed null", "completed -1"]
 )
@@ -4820,6 +4874,39 @@ async def test_a_command_started_as_its_turn_is_stopped_ends_with_that_turn(tmp_
         await until(lambda: not sleeping(seconds), 15)
         task = runtime.tasks.for_session(worker)[-1]
         assert task["status"] == "waiting" and not runtime.held(worker)
+    finally:
+        await runtime.stop()
+
+
+async def test_the_owners_stop_of_an_idle_worker_ends_a_script_its_turn_left_running(
+    tmp_path, monkeypatch
+):
+    """The owner's Stop of a Codex worker whose turn is over, a script of it left running (code
+    mode: paused, going on with its next turn): nothing of that script runs with the messages
+    after the Stop, the worker told so once, and its next turns run as any."""
+    harness, runtime = await brief(tmp_path, monkeypatch)
+    ran = tmp_path / "ran.txt"
+    try:
+        script = f"Leave a script running `echo x >> {shlex.quote(str(ran))}`."
+        worker = await spawn(runtime, harness, f"{script} Then reply with just: left")
+        await until(lambda: ran.exists(), 30)
+        await turn_over(runtime, worker)
+        await runtime.workers.interrupt(worker)
+        before = ran.read_text()
+        mark = max(m["id"] for m in harness.store.messages(worker))
+        task = runtime.tasks.for_session(worker)[-1]
+        for word in ("after", "later"):
+            await runtime.task_actions.follow_up(task["id"], f"Reply with just: {word}")
+            await until(lambda w=word: any(
+                m["kind"] == "assistant" and m["text"] == w
+                for m in harness.store.messages(worker)
+            ), 30)  # fmt: skip
+            await turn_over(runtime, worker)
+        assert ran.read_text() == before, "nothing of the script ran after the Stop"
+        shown = [m for m in harness.store.messages(worker, after=mark) if "ran.txt" in m["text"]]
+        assert not shown, "nothing of it in its chat either"
+        session = runtime.states.handle(worker)
+        assert session is not None and len(session.stale_told) == 1
     finally:
         await runtime.stop()
 

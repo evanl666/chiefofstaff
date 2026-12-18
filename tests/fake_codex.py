@@ -25,7 +25,11 @@ that thread on the model it was refused on while it is in the thread's history (
 it out); another model answers, that message too. One saying "Type `<command>` into a terminal"
 starts a shell with a terminal, which asks once, for `/bin/sh -i`, and types the command into it,
 which asks nothing, as 0.173.0's unified exec does, unless `features.unified_exec_tty` is off; one
-saying "Ask to type `<command>`" asks an approval of kind writeStdin.
+saying "Ask to type `<command>`" asks an approval of kind writeStdin. One saying "Leave a script
+running `<command>`" leaves a script running, as 0.173.0's code mode runs one (`exec`) its turn did
+not wait for: it asks to run the command at once, then again at the start of each later turn of its
+thread (paused in between, as live), each time with the turn that started it; a turn interrupted
+ends every script of its thread, as live.
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -83,6 +87,8 @@ class Server:
         self.serving: set[asyncio.Task] = set()
         self.experimental = False
         self.extra_roots: list[str] = []
+        # Scripts their turns left running (code mode): thread -> [{turn, command}].
+        self.scripts: dict[str, list[dict]] = {}
         # Threads that start a turn of their own once their current one ends.
         self.on_its_own: set[str] = set()
         self.strangers: set[str] = set()
@@ -583,6 +589,7 @@ class Server:
         task = self.turns.get(params["threadId"])
         if task and not task.done() and self.turn_ids.get(params["threadId"]) == params["turnId"]:
             task.cancel()
+            self.scripts.pop(params["threadId"], None)  # Its scripts end with it (live).
         return {}
 
     # The turn
@@ -648,6 +655,9 @@ class Server:
                 await work()
             else:
                 await self.user_message(thread_id, turn_id, params)
+                for script in list(self.scripts.get(thread_id) or []):
+                    # A script an earlier turn left running goes on with this one.
+                    await self.shell(thread_id, script["turn"], script["command"])
                 await self.think(thread_id, turn_id, text(params["input"]))
             while self.steers.get(thread_id):
                 steer, _ = self.steers[thread_id].pop(0)
@@ -843,6 +853,10 @@ class Server:
             await self.shell(thread_id, turn_id, match.group(1))
         for match in re.finditer(r"Type `([^`]+)` into a terminal", prompt):
             await self.typed(thread_id, turn_id, match.group(1))
+        for match in re.finditer(r"Leave a script running `([^`]+)`", prompt):
+            script = {"turn": turn_id, "command": match.group(1)}
+            self.scripts.setdefault(thread_id, []).append(script)
+            await self.shell(thread_id, turn_id, script["command"])
         if re.search(r"Ask to type `([^`]+)`", prompt):
             # An approval for typed input (kind writeStdin), as a Codex setup may ask one.
             await self.ask(

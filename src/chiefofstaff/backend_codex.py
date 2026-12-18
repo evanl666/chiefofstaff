@@ -789,6 +789,10 @@ SETTINGS_EDIT = (
     "workers don't edit Codex's own settings (a .codex folder): Codex would load them for this "
     "worker without Chief of Staff's checks. Leave that change to the owner."
 )
+# A script a stopped turn left running (code mode's `exec`, which Codex pauses while no turn runs
+# and goes on with at the next one: 0.173.0 and 0.178.0, live): what it asks for is declined, and
+# its worker hears so once for that turn's scripts, not once a command (a loop asks for each).
+STALE_SCRIPT = "this script was started before the owner's Stop, so its commands no longer run."
 
 
 # The repository's instructions, as Codex 0.167.2 reads them where it trusts a folder
@@ -2703,6 +2707,16 @@ class CodexSession:
         # as it was stopped (stop_background, sweep).
         self.stopped_at = 0.0
         self.sweeper: asyncio.Task | None = None
+        # The turns a stop ended, its own and its child agents', with every one before them: a
+        # script one of them left running (code mode's `exec`, paused while no turn runs and
+        # going on with the next one) runs nothing more (stale); those its worker was told of;
+        # and every turn its child agents had.
+        self.stopped_turns: set[str] = set()
+        self.stale_told: set[str] = set()
+        self.child_turns_had: set[str] = set()
+        # What such a script started since (a command, an edit), by item id: shown only if it
+        # ran all the same (stale_item).
+        self.stale_items: dict[str, dict] = {}
         # The usage its thread restored when resumed in this process: its epoch's offset.
         self.restored: dict[str, dict] = {}
         # The ids of the messages Chief of Staff sent it (a message with another id, or none,
@@ -2770,6 +2784,10 @@ class CodexSession:
             "own",
             "sent",
             "refused_turns",
+            "stopped_turns",
+            "stale_told",
+            "child_turns_had",
+            "stale_items",
             "asked_mcp",
             "docs_given",
             "docs_due",
@@ -2890,6 +2908,7 @@ class CodexSession:
         stopped (stop_background). What waited for the turn's end is dropped."""
         self.queue.clear()
         self.stopped_sends |= self.sent
+        self.stop_scripts()
         if self.turn or self.starting:
             self.hiding, self.unshown = True, ""
             self.stopped_at = time.monotonic()
@@ -2903,6 +2922,7 @@ class CodexSession:
             if not self.starting:
                 break
             await asyncio.sleep(0.01)  # A turn starting now is stopped once it has started.
+        self.stop_scripts()  # With the turn that was starting.
         for child, turn in list(self.child_turns.items()):
             if turn:
                 with suppress(Exception):
@@ -2910,6 +2930,15 @@ class CodexSession:
         if self.turn:
             with suppress(Exception):
                 await self.backend.interrupt(self.session_id, self.turn)
+
+    def stop_scripts(self):
+        """Every turn so far, its own and its child agents', stopped: a script one of them left
+        running runs nothing more (stale). Codex's interrupt ends the scripts of the turn at
+        work, but not those of a turn already over, which go on with the next turn; nor can
+        Chief of Staff end those (no request does): what they ask for is declined instead."""
+        self.stopped_turns |= {
+            turn for turn in (*self.turns, *self.child_turns_had, self.turn) if turn
+        }
 
     async def disconnect(self) -> None:
         """Its events stop; the thread stays resumable. While something of it runs (a turn, a
@@ -3120,6 +3149,8 @@ class CodexSession:
             if method == "turn/completed":
                 self.spent()  # Admitted before it was stopped, it spends no more.
             return  # A turn it was stopped in: nothing of it is shown.
+        if method in {"item/started", "item/completed"} and self.stale_item(method, params, thread):
+            return
         if method == "turn/started":
             turn = (params.get("turn") or {}).get("id", "")
             if child:
@@ -3274,6 +3305,7 @@ class CodexSession:
 
     def child_started(self, thread: str, turn: str):
         self.child_threads.add(thread)
+        self.child_turns_had.add(turn)
         call = f"child-{turn}"
         self.children[thread] = call
         self.child_turns[thread] = turn
@@ -3614,6 +3646,8 @@ class CodexSession:
     # Codex's requests
 
     async def request(self, method: str, params: dict, thread: str, told: int = 0) -> dict:
+        if (turn := params.get("turnId") or "") and turn in self.stopped_turns:
+            return await self.stale(method, turn)
         if not await self.known_turn(params.get("turnId") or "", thread):
             raise CodexError("Chief of Staff did not start this turn.")  # Declined, all of it.
         context = {"session_id": self.session_id, "sessionId": self.session_id}
@@ -3655,6 +3689,44 @@ class CodexSession:
             "was declined. Do it another way."
         )
         raise CodexError(f"{method} is not supported by Chief of Staff.")
+
+    def stale_item(self, method: str, params: dict, thread: str) -> bool:
+        """Whether this is news of a step a script of a stopped turn took since (a command, an
+        edit: declined, stale), not shown: a loop's steps would fill its chat. One that ran all
+        the same (what the owner's own Codex rules allow runs without asking) shows once it
+        ended, started then ended; so does one Codex started before the stop and said after."""
+        item = params.get("item") or {}
+        if item.get("type") not in {"commandExecution", "fileChange"}:
+            return False
+        item_id = item.get("id", "")
+        if method == "item/started":
+            if (params.get("turnId") or "") in self.stopped_turns and item_id not in self.items:
+                self.stale_items[item_id] = item
+                return True
+            return False
+        started = self.stale_items.pop(item_id, None)
+        if started is None:
+            return False
+        if item.get("status") == "declined":
+            return True
+        self.item_started(started, thread)
+        return False
+
+    async def stale(self, method: str, turn: str) -> dict:
+        """What a script a stopped turn left running asks for (it goes on with a later turn):
+        declined, without a check or a notice of its own; its worker told so once for that
+        turn's scripts, in the turn it goes on in."""
+        if turn not in self.stale_told and self.turn:
+            self.stale_told.add(turn)
+            await self.tell(STALE_SCRIPT)
+        if method == "item/tool/call":
+            refused = f"Chief of Staff refused that: {STALE_SCRIPT}"
+            return {"contentItems": [{"type": "inputText", "text": refused}], "success": False}
+        if method == "item/permissions/requestApproval":
+            return {"permissions": {}}
+        if method.endswith("/requestApproval"):
+            return {"decision": "decline"}
+        raise CodexError(f"Chief of Staff refused that: {STALE_SCRIPT}")
 
     async def permitted(self, request: SimpleNamespace, context: dict) -> str:
         """ "" when Chief of Staff allows it, else why not (and the turn hears why)."""

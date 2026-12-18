@@ -2693,7 +2693,10 @@ adds them on a day with some.
   (`LANG` and `LC_ALL` set to `C.UTF-8`, `TERM=dumb`, `PAGER=cat`). They run with no terminal
   (Codex's `unified_exec_tty` off, read back before a worker runs): what a worker typed into a
   shell it started would run without Chief of Staff's checks, so it can't, and a Codex whose
-  settings keep terminals on runs no worker. Each command runs on its own, checked.
+  settings keep terminals on runs no worker. Each command runs on its own, checked. A script a
+  worker's turn left running (Codex's current models run their commands from one, which goes on
+  with the worker's next turn) runs nothing after *Stop*: what it asks for is declined, not shown
+  in its chat, and the worker is told so once.
 - **Claude Code's own changes:** at a sandboxed worker's first command in a git repository, Claude
   Code adds `**/.claude/.cc-writes/` to your global git ignore file (`core.excludesFile`, else
   `~/.config/git/ignore`) unless git already ignores it, and makes an empty `.claude/.cc-writes/`

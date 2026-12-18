@@ -44,6 +44,11 @@
   them than Codex lists at once, those past its first list showed as failed. A command that
   finishes just as you stop it keeps its success, and a turn that starts as the old commands
   are ended keeps its own.
+- **Stop ends a Codex worker's script too.** Codex's current models run their commands from a
+  script, which goes on after its turn when the worker didn't wait for it: paused while the worker
+  is idle, it ran its next commands with the worker's next turn, even after you stopped it (each
+  still checked). Now nothing of a script started before a Stop runs or shows in its chat, and
+  the worker is told so once; a script you didn't stop goes on as before.
 - **A long line that repeats one command is checked about as fast as plain words** (it took up to 4
   times as long: 30,000 `PATH=…;`, or 12,500 of the same braced words).
 - **A worker can't write a git hook, or into `.git`.** A hook is code git runs at a later push,
