@@ -2183,7 +2183,8 @@ half an hour. This tier is:
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once; GitHub is asked whether the repository is
   private as the floor reads the release, and one it can't say of waits too: GitHub not answering, a
-  `cd` before gh it doesn't follow, another host);
+  `cd` before gh it doesn't follow, a line that changes the folder's remotes before gh, another
+  host);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
   `:branch`, `--prune`, `--mirror`, push options; a branch or a tag deleted in a repository its
@@ -2855,10 +2856,12 @@ the model.
 - **The floor** is a check on each command and MCP call of every worker, before its mode is looked
   at, on Copilot, Codex and Claude Code. It reads each line in the folder it runs in, as its agent
   says (Codex's `workdir`, Claude's shell after a `cd`, Copilot's shell's folder where its request
-  names it; else the session's folder; since 0.1.77), and gh's repository in the folder a plain
-  `cd … &&` takes the line to. Quotes and backslashes in a command's name are read through, and
-  names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off and GitHub's MCP
-  servers are made to ask. Its tiers (at once, one OK, never) are in [What runs without
+  names it; else the session's folder; since 0.1.77), and gh's repository from the remotes of the
+  folder a plain `cd … &&` takes the line to, as they are before the line runs: none is known in a
+  line that changes them before its gh (a remote added or set, `gh repo set-default`, `GIT_DIR`, a
+  `.git` swapped). Quotes and backslashes in a command's name are read through, and names in any
+  case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off and GitHub's MCP servers are made
+  to ask. Its tiers (at once, one OK, never) are in [What runs without
   asking](#what-runs-without-asking). It reads commands as text: a line it can't read is refused as
   it is written where it names gh, a push, git's configuration or a credential (others run, as a
   script does), but it is a best effort, not a sandbox, and an agent determined to evade it can.
