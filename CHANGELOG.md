@@ -22,6 +22,11 @@
   command, and names a card only once one is made. A worker that asks again for a command you
   didn't allow is told so in its own words, with that card's id: not to try it again, and to ask
   you in its report or find a way that doesn't need it.
+- **`gh repo set-default <repo>; gh …` runs where both repositories are the worker's.** In 0.1.77, a
+  set-default joined to its gh by `;` or a new line waited for your OK, though the `&&` form ran. gh
+  then works on the repository the set-default names, or on the folder's where it failed: the floor
+  reads that gh with each, and the line waits only where either may be another's. In the task's own
+  repository, `gh repo set-default <it>; gh pr edit 3 …` runs.
 
 ## 0.1.77 (2026-12-19)
 

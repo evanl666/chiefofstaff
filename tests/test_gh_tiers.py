@@ -4598,3 +4598,21 @@ def test_a_plain_close_of_its_own_runs_with_ask_first_as_before(line, where, rep
     cwd = {"task": repointed.task, "owner": repointed.ws / "owner", "ws": repointed.ws}[where]
     assert answered(line, cwd) == "free", line
     assert answered(line, cwd, True) == "free", line
+
+
+# 0.1.78 (QA's G-3 on 0.1.77 RC3): `gh repo set-default <repo>; gh …` may run gh on the repository
+# it names, or on the folder's where it failed; it answers as the `&&` form where both would, and
+# waits where either may be another's.
+@pytest.mark.parametrize("act", REPO_READS)
+def test_a_set_default_that_may_fail_answers_for_both_repositories(act, repointed):
+    owner = repointed.ws / "owner"
+    for ask_first in (False, True):
+        for joiner in ("; ", "\n"):
+            both_own = f"gh repo set-default evanl666/newrepo{joiner}{act}"
+            assert answered(both_own, repointed.task, ask_first) == answered(
+                f"gh repo set-default evanl666/newrepo && {act}", repointed.task, ask_first
+            ), (both_own, ask_first)
+            folder_another = f"gh repo set-default evanl666/newrepo{joiner}{act}"
+            assert answered(folder_another, owner, ask_first) == "card", (folder_another, ask_first)
+            named_another = f"gh repo set-default acme/pub{joiner}{act}"
+            assert answered(named_another, repointed.task, ask_first) == "card", named_another

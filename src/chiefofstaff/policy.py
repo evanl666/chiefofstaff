@@ -6536,21 +6536,38 @@ class OwnWork:
             if len(named) != 1:
                 return False
             if url := (PR_URL_NAMED if group == "pr" else ISSUE_URL_NAMED).fullmatch(named[0]):
-                repo, number = f"{url[1]}/{url[2]}".lower(), int(url[3])
+                repos, number = [f"{url[1]}/{url[2]}".lower()], int(url[3])
             elif number_named := PR_NUMBERED.fullmatch(named[0]):
                 if found_repo := REPO_NAMED.fullmatch(repo):
-                    repo = f"{found_repo[1]}/{found_repo[2]}".lower()
+                    repos = [f"{found_repo[1]}/{found_repo[2]}".lower()]
                 else:
-                    chosen = gh_repoint(command, cwd)
-                    repo = "" if repo or not here or chosen == "" else chosen or folder_repo(here)
+                    repos = [""] if repo else gh_candidates(command, cwd, here)
                 number = int(number_named[1])
             else:
                 return False
-            if not repo or (repo not in self.repos and f"{repo}#{number}" not in self.prs):
-                return False
-            if group == "issue" and repo not in self.repos:
-                return False  # (An issue is its own in a repository its tasks created only.)
+            for repo in repos:
+                if not repo or (repo not in self.repos and f"{repo}#{number}" not in self.prs):
+                    return False
+                if group == "issue" and repo not in self.repos:
+                    return False  # (An issue is its own in a repository its tasks created only.)
         return True
+
+
+def gh_candidates(command: str, cwd: str, here: str) -> list[str]:
+    """The repositories a line's gh may work on in `here`, its folder after its `cd`s
+    (line_folder): [""] where not known; the one a `gh repo set-default` names; the folder's too
+    where that may have failed (EITHER, QA's G-3); else the folder's."""
+    chosen = gh_repoint(command, cwd)
+    if not here or chosen == "":
+        return [""]
+    if chosen is not None and not chosen.startswith(EITHER):
+        return [chosen]
+    token = GH_PICK_FOLDER.set(True)  # (The folder's as it is, whatever line the floor reads.)
+    try:
+        folder = folder_repo(here)
+    finally:
+        GH_PICK_FOLDER.reset(token)
+    return [folder] if chosen is None else [chosen[1:], folder]
 
 
 @functools.lru_cache(maxsize=8)
@@ -13220,6 +13237,13 @@ GIT_FEEDERS = frozenset({"find", "parallel"})
 GH_LINE: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "GH_LINE", default=None
 )
+# A repository a `gh repo set-default` names where a step after it may run though it failed (`;`):
+# gh works on that one or on the folder's (gh_set_default), and the floor reads the line's gh with
+# each (GH_PICK_FOLDER: the folder's; floor_shell, gh_candidates).
+EITHER = "?"
+GH_PICK_FOLDER: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "GH_PICK_FOLDER", default=False
+)
 
 
 @functools.lru_cache(maxsize=16)
@@ -13324,7 +13348,9 @@ def gh_set_default(
     `sets`, of its `parts`), as gh then takes it: None where it has none; that repository where
     each names it, no gh runs before the first (on the folder's), and each step after it runs
     only where it did, in its folder (joined by `&&`, none that may move the shell: a `cd`,
-    `source`, `eval`); "" otherwise (in a line that may run its gh later, too: gh_later)."""
+    `source`, `eval`); where a step after it may run though it failed (`;`, a new line: QA's G-3
+    on 0.1.77 RC3), that repository or the folder's (EITHER: floor_shell reads gh for each); ""
+    otherwise (in a line that may run its gh later, too: gh_later)."""
     named = {given for given in sets if given not in (None, "-")}
     if not named:
         return None
@@ -13334,7 +13360,8 @@ def gh_set_default(
     if any(sets[at] is None and (GH_WORD.search(text) or GH_WORD.search(squashed(text)))
            for at, (text, _) in enumerate(parts[:first])):  # fmt: skip
         return ""
-    if any(joiner != "&&" for _, joiner in parts[first:-1]):
+    joiners = {joiner for _, joiner in parts[first:-1]}
+    if not joiners <= {"&&", ";", "\n"}:
         return ""
     for text, _ in parts[first + 1 :]:
         parsed = shell_commands(text)
@@ -13344,7 +13371,7 @@ def gh_set_default(
             rest = unwrapped(words)[0]
             if rest and program_of(rest[0]) in SHELL_READS:
                 return ""
-    return named.pop()
+    return named.pop() if joiners <= {"&&"} else EITHER + named.pop()
 
 
 def gh_view(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
@@ -13440,14 +13467,18 @@ def gh_line_repointed() -> bool:
 def here_repo() -> str:
     """The GitHub repository gh works on in the line's folder (GH_HERE), as gh picks it: the one
     `gh repo set-default` chose, else upstream, github or origin, else its one remote; "" when
-    not known."""
+    not known. Where the line's own set-default may have failed (EITHER), the one it names, or
+    the folder's (GH_PICK_FOLDER)."""
     if (named := GH_REPO_NAMED.get()) is not None:
         return named  # (GH_REPO's, as gh takes it over the folder's.)
     folder = GH_HERE.get()
     if not folder:
         return ""  # (Not known, nor what a set-default there named: `env -C …`, QA's G-1.)
     if (line := GH_LINE.get()) is not None and (chosen := gh_repoint(*line)) is not None:
-        return chosen  # (Re-pointed in the line, not known: QA's R2-2 on 0.1.77 RC2; or named.)
+        if not chosen.startswith(EITHER):
+            return chosen  # (Re-pointed in the line, not known: QA's R2-2 on 0.1.77 RC2; or named.)
+        if not GH_PICK_FOLDER.get():
+            return chosen[1:]  # (As a set-default that worked named it; the folder's: G-3.)
     seen = remotes_of(folder)
     if seen is None:
         return ""
@@ -13694,7 +13725,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     remotes = REMOTES.set({})
     try:
         if "gh" in unquoted and (GH_WORD.search(command) or GH_WORD.search(unquoted)):
-            if reason := gh_refusal(command, own):
+            if reason := gh_refusal(command, own) or gh_refusal_on_folder(command, cwd, own):
                 return reason  # (An approval's words read as it runs too: RC5-2.)
             if approves(said) and (reason := gated(APPROVING)):
                 return reason
@@ -13707,6 +13738,19 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
         GH_LINE.reset(line)
         GH_HERE.reset(here)
         OWN_BRANCHES.reset(branches)
+
+
+def gh_refusal_on_folder(command: str, cwd: str, own: frozenset[str]) -> str | None:
+    """gh_refusal again with gh's repository the folder's, where a `gh repo set-default` before
+    the line's gh may have failed (EITHER: QA's G-3 on 0.1.77 RC3)."""
+    chosen = gh_repoint(command, cwd)
+    if not chosen or not chosen.startswith(EITHER):
+        return None
+    token = GH_PICK_FOLDER.set(True)
+    try:
+        return gh_refusal(command, own)
+    finally:
+        GH_PICK_FOLDER.reset(token)
 
 
 def floor_git(command: str, cwd: str, own: frozenset[str], request: Any, said: str) -> str | None:
