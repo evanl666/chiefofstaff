@@ -1502,6 +1502,63 @@ def test_a_dry_run_switched_on_runs(command, checkout):
     assert floor(command, checkout) is None, command
 
 
+# L-1: more publishing tools; L-6: two false cards.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rake release",
+        "bundle exec rake release",
+        "dart pub publish",
+        "flutter pub publish --force",
+        "maturin publish",
+        "maturin upload dist/*",
+        "sbt publish",
+        "sbt +publishSigned",
+        "gem release",
+        "cargo release --execute",
+        "cargo workspaces publish",
+        "wasm-pack publish",
+        "lein deploy clojars",
+        "crane push image.tar ghcr.io/acme/api:1",
+        "oras push ghcr.io/acme/art:1 file.txt",
+        "snapcraft upload app.snap",
+        "cabal upload --publish dist/x.tar.gz",
+        "stack upload .",
+        "luarocks upload x.rockspec",
+        "rush publish --publish",
+        "yarn workspaces foreach -A npm publish",
+    ],
+)
+def test_more_publishing_tools_wait_on_a_card(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and "publishing" in reason, (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker push --help",
+        "npm publish --help",
+        "find ~ -type d -empty -delete",
+        "rake test",
+        "cargo release",
+        "rush publish",
+        "sbt publishLocal",
+        "dart pub get",
+    ],
+)
+def test_help_an_empty_folders_cleanup_and_dry_tools_run(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+# L-5: deleting the home folder's dotfiles is refused as deleting the owner's credentials.
+def test_deleting_the_owners_credentials_says_so(checkout):
+    reason = floor("rm -rf ~/.*", checkout)
+    assert reason and not isinstance(reason, policy.Gated), reason
+    assert "deleting the owner's" in reason and "reading" not in reason, reason
+    assert "print or hand on" not in reason, reason
+
+
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
     for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
         assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command

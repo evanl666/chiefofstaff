@@ -6623,6 +6623,11 @@ FLOOR_NEVER = (
     "Chief of Staff never lets a worker print or hand on the owner's credentials, whoever asks: "
     "no card or OK lifts that. Use gh and git as they are signed in."
 )
+FLOOR_NEVER_DELETED = (
+    "Chief of Staff never lets a worker delete the owner's credentials, whoever asks: no card or "
+    "OK lifts that. A folder in the home folder, named plainly, may be deleted (`rm -rf "
+    "~/.cache/pip` runs)."
+)
 # A line the floor can't read: refused as it is written; written plainly it is read as any other.
 FLOOR_PLAIN = (
     "Write it plainly, as commands of their own: then it is checked as any other (ordinary "
@@ -9851,9 +9856,33 @@ GIT_TRACE_SHOWN = (
 )
 # What never runs, whoever asks (floor_said: no card or OK lifts it), and what the Router never
 # asks of a worker (never_reason).
-NEVER_REASONS = frozenset(
-    {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}
+# A line that deletes what keeps the owner's credentials (QA's L-5 on 2c2d8297: `rm -rf ~/.*` was
+# refused as reading them): refused as never, saying what it does.
+CREDENTIALS_DELETED = (
+    "deleting the owner's saved credentials (a file that keeps them, `.git-credentials`, `.netrc`, "
+    "gh's `hosts.yml`, Codex's or Claude Code's sign-in, or a folder that holds one: the home "
+    "folder's dotfiles among them)"
 )
+NEVER_REASONS = frozenset(
+    {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN,
+     CREDENTIALS_DELETED}
+)  # fmt: skip
+DELETES_FILES = frozenset({"rm", "unlink", "rmdir", "shred", "srm", "trash"})
+
+
+def deletes_files(name: str, given: Sequence[str]) -> bool:
+    """Whether a command deletes the files it names: `rm` and its kind, `find` with `-delete` or
+    running one of them, `rsync --delete`."""
+    if name in DELETES_FILES:
+        return True
+    if name == "find":
+        return "-delete" in given or any(
+            word in FIND_EXECS and program_of(after) in DELETES_FILES
+            for word, after in itertools.pairwise(given)
+        )
+    return name == "rsync" and any(word.startswith("--delete") for word in given)
+
+
 TOKEN_VARIABLE = re.compile(r"\$\{?[#!]?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b")
 # A path in Linux's /proc, its last part apart (0.1.76 RC1's QA, R76-2: `/pro[c]/self/environ`,
 # `/proc/self/env*`, `/proc/self/./environ`, `/proc/self/{environ,x}`): one that is, or may be,
@@ -9999,7 +10028,7 @@ def credential_paths(
             for form in brace_forms(word, room):
                 path = path_reached(form, here)
                 if path is not None and (credential_place(path) or (whole and holds_one(path))):
-                    return GIT_CREDENTIALS
+                    return CREDENTIALS_DELETED if deletes_files(name, given) else GIT_CREDENTIALS
             read[key] = room[0]
     return None
 
@@ -10319,7 +10348,11 @@ def credentials_reason(
     if reason := credentials_read(commands):
         return reason
     if credential_files(command):
-        return GIT_CREDENTIALS
+        naming = [rest for _, rest in commands if rest and credential_files(" ".join(rest))]
+        deleting = bool(naming) and all(
+            deletes_files(program_of(rest[0]), list(rest[1:])) for rest in naming
+        )
+        return CREDENTIALS_DELETED if deleting else GIT_CREDENTIALS
     return credential_paths(home_read(command, commands), command)
 
 
@@ -10358,7 +10391,7 @@ PACKAGE_RUNNERS: dict[str, tuple[tuple[str, ...], ...]] = {
     "npm": (("exec",), ("x",)), "pnpm": (("dlx",), ("exec",)), "yarn": (("dlx",), ("exec",)),
     "bun": (("x",),), "uv": (("run",), ("tool", "run")), "pipx": (("run",),),
     "poetry": (("run",),), "pdm": (("run",),), "pipenv": (("run",),), "rye": (("run",),),
-    "hatch": (("run",),),
+    "hatch": (("run",),), "bundle": (("exec",),),
 }  # fmt: skip
 RUNNER_VALUED = frozenset({"-p", "--package", "--from", "--with", "--spec", "--python", "-w",
                            "--workspace", "--filter", "-F", "-C", "--dir", "--cwd", "--project",
@@ -10381,13 +10414,18 @@ PACKAGE_CHANGES: dict[str, frozenset[str]] = {
 # Other tools: the command that publishes (its first word past options), that changes what is
 # out, the options before it that take a value; tools that publish whatever their words.
 PUBLISH_VERBS: dict[str, frozenset[str]] = {
-    "cargo": frozenset({"publish"}), "gem": frozenset({"push"}),
+    "cargo": frozenset({"publish"}), "gem": frozenset({"push", "release"}),
     "twine": frozenset({"upload", "register"}), "uv": frozenset({"publish"}),
     **dict.fromkeys(("poetry", "hatch", "flit", "pdm", "rye", "deno", "jsr", "vsce", "ovsx",
                      "changeset", "lerna"), frozenset({"publish"})),
     "helm": frozenset({"push", "cm-push"}), "nuget": frozenset({"push"}),
     "anaconda": frozenset({"upload"}), "mix": frozenset({"hex.publish"}),
     "docker-compose": frozenset({"push"}), "buildah": frozenset({"push"}),
+    "maturin": frozenset({"publish", "upload"}), "wasm-pack": frozenset({"publish"}),
+    "lein": frozenset({"deploy"}), "crane": frozenset({"push", "copy", "cp", "append"}),
+    "oras": frozenset({"push", "attach", "copy", "cp"}),
+    "snapcraft": frozenset({"upload", "push", "release"}), "stack": frozenset({"upload"}),
+    "luarocks": frozenset({"upload"}),
 }  # fmt: skip
 CHANGE_VERBS: dict[str, frozenset[str]] = {
     "cargo": frozenset({"yank"}), "gem": frozenset({"yank"}), "vsce": frozenset({"unpublish"}),
@@ -10401,7 +10439,14 @@ TOOL_OPTIONS_VALUED = frozenset({"-Z", "--config", "-C", "--color", "--manifest-
                                  "--kube-context", "--namespace", "-n"})  # fmt: skip
 PUBLISH_PAIRS = frozenset({("dotnet", "nuget", "push"), ("pod", "trunk", "push"),
                            ("pod", "repo", "push"), ("swift", "package-registry", "publish"),
-                           ("buildah", "manifest", "push")})  # fmt: skip
+                           ("buildah", "manifest", "push"), ("dart", "pub", "publish"),
+                           ("flutter", "pub", "publish"), ("cargo", "workspaces", "publish"),
+                           ("cargo", "ws", "publish")})  # fmt: skip
+# Tools that publish only given a switch (without it, a dry run: `cargo release`, `rush publish`).
+PUBLISH_SWITCHED = {("cargo", "release"): frozenset({"--execute", "-x"}),
+                    ("rush", "publish"): frozenset({"--publish", "-p"}),
+                    ("cabal", "upload"): frozenset({"--publish"})}  # fmt: skip
+KO_LOCAL = frozenset({"--local", "-L", "--push=false"})
 RELEASE_TOOLS = frozenset({"semantic-release", "release-it"})
 CONTAINER_TOOLS = frozenset({"docker", "podman", "nerdctl", "finch"})
 REGISTRY_OUTPUT = re.compile(r"(?:^|[\s,=])(?:type=registry|push=true)(?:[\s,]|$)")
@@ -10418,6 +10463,7 @@ GRADLE_VALUED = frozenset({"-x", "--exclude-task", "-p", "--project-dir", "-b", 
 DRY_RUNS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("npm", "pnpm", "bun", "cargo", "poetry", "uv", "mix", "deno", "jsr"),
                     frozenset({"--dry-run"})),
+    **dict.fromkeys(("dart", "flutter"), frozenset({"--dry-run", "-n"})),
     **dict.fromkeys(("semantic-release", "release-it", "nx"), frozenset({"--dry-run", "-d"})),
 }  # fmt: skip
 
@@ -10495,8 +10541,8 @@ def published(rest: Sequence[str]) -> str | None:
     """Why a command (its words past its wrappers) waits for the owner's OK as publishing as
     them (PUBLISHING, REPUBLISHING: publishing), or None; a dry run (DRY_RUNS) runs."""
     words = runs_tool(rest)
-    if not words:
-        return None
+    if not words or {"--help", "-h"} & set(words[1:]):
+        return None  # (Its help: QA's L-6.)
     tool, args = tool_name(words[0]), list(words[1:])
     found = publishing(tool, args)
     if found is None:
@@ -10535,6 +10581,10 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
         first = leading_words(args, NPM_VALUED, 3)
         if first[:1] == ["publish"]:
             return f"{tool} publish", False
+        if tool == "yarn" and first[:2] == ["workspaces", "foreach"]:
+            at = next((i for i, w in enumerate(args) if w == "npm"), -1)
+            if at >= 0 and args[at + 1 : at + 2] == ["publish"]:
+                return "yarn workspaces foreach npm publish", False
         if tool == "yarn" and first[:2] == ["npm", "publish"]:
             return "yarn npm publish", False
         if tool == "yarn" and first[:2] == ["npm", "tag"] and first[2:3] in (["add"], ["remove"]):
@@ -10545,6 +10595,12 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
         return None
     if tool in RELEASE_TOOLS:
         return tool, False
+    if tool == "rake" and any(t == "release" or t.startswith("release:") for t in args):
+        return "rake release", False
+    if tool == "sbt" and any(sbt_publishes(word) for word in args):
+        return "sbt publish", False
+    if tool == "ko" and args[:1] and args[0] in KO_PUSHES and not KO_LOCAL & set(args):
+        return f"ko {args[0]}", False
     if tool == "np":
         return None if "--preview" in args else ("np", False)
     if tool in CONTAINER_TOOLS:
@@ -10574,6 +10630,8 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
         return None if "--skip-publish" in args else ("nx release", False)
     if (tool, *first[:2]) in PUBLISH_PAIRS:
         return " ".join((tool, *first[:2])), False
+    if (switched := PUBLISH_SWITCHED.get((tool, verb))) is not None:
+        return (f"{tool} {verb}", False) if switched & set(args) else None
     if tool == "skopeo" and verb == "copy" and args and args[-1].startswith("docker://"):
         return "skopeo copy", False
     if verb in PUBLISH_VERBS.get(tool, ()):
@@ -10583,6 +10641,19 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
     ):
         return f"{tool} {verb}", True
     return None
+
+
+KO_PUSHES = frozenset({"build", "publish", "resolve", "apply", "create"})
+
+
+def sbt_publishes(word: str) -> bool:
+    """Whether a word of sbt's runs a publish task (`publish`, `+publishSigned`, `core/publish`,
+    in a command string too: `"clean; publish"`), but those that publish locally."""
+    for task in re.split(r"[;\s]+", word):
+        name = task.lstrip("+").rsplit("/", 1)[-1]
+        if name.startswith("publish") and not name.startswith(("publishLocal", "publishM2")):
+            return True
+    return False
 
 
 def container_pushes(tool: str, args: list[str]) -> tuple[str, bool] | None:
@@ -10705,8 +10776,8 @@ def deleted_paths(name: str, given: list[str]) -> tuple[list[str], str]:
     if name == "rm":
         at = given.index("--") if "--" in given else len(given)
         return [w for w in given[:at] if w[:1] != "-"] + given[at + 1 :], "rm"
-    if name != "find" or "-delete" not in given:
-        return [], ""
+    if name != "find" or "-delete" not in given or "-empty" in given:
+        return [], ""  # (`-empty`: only empty files and folders, QA's L-6.)
     at = 0
     while at < len(given) and (given[at] in FIND_LEADING or re.fullmatch(r"-O\d", given[at])):
         at += 1
@@ -11276,6 +11347,8 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
         said.says, said.fills = reason.says, reason.fills
         return said
+    if reason == CREDENTIALS_DELETED:
+        return f"Denied: {reason}. {FLOOR_NEVER_DELETED}"
     if reason in NEVER_REASONS:
         return f"Denied: {reason}. {FLOOR_NEVER}"
     if reason in WORDS_SAID:
