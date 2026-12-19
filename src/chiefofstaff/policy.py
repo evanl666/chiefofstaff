@@ -6180,13 +6180,13 @@ GH_API_WRITE = (
     "the owner"
 )
 DEFAULT_PUSH = "a push to the default branch of a repository your tasks didn't create"
-# A push held only for what runs before it in its line (M1's rule: writes_before_push), its own
+# A push held only for what runs before it in its line (M1's rule: repoints_before_push), its own
 # reason and how to send it (0.1.75 RC1's QA, RC1-1: a push to the main of the task's own
 # repository after a build showed DEFAULT_PUSH's words, false there, and the worker wasn't told
 # to run it alone; floor_git tells it from a push held anyway).
-PUSH_AFTER_WRITES = (
-    "a push to a default branch, or a force push, after other commands in the same line, which "
-    "could change what git pushes where"
+PUSH_REPOINTED = (
+    "a push to a default branch, or a force push, after words in the same line that may point git "
+    "elsewhere first (PATH, HOME or GIT_… set, an upstream set, git beyond its ordinary work)"
 )
 FLOOR_PUSH_ALONE = (
     "To send it without a card, run the push in a line of its own: alone, it's judged by the "
@@ -10116,7 +10116,7 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         tail = FLOOR_WAIT.format(card="")
         if reason.reason == DEFAULT_PUSH:
             tail += f" {FLOOR_ROUTE}"
-        elif reason.reason == PUSH_AFTER_WRITES:
+        elif reason.reason == PUSH_REPOINTED:
             tail += f" {FLOOR_PUSH_ALONE}"
         elif COMMENTING in reason.reason:
             tail += f" {FLOOR_REPLY}"
@@ -10942,7 +10942,7 @@ def moves_first(command: str) -> bool:
     or gh, each step up to its push joined by `&&` (chained_to_push): its git works in one
     folder, where the remotes it adds are those its pushes find (line_remotes; 0.1.76, the
     Copilot lane's `cd new && git init … && git remote add origin … && git push -u origin
-    main`). What else runs before a push is M1's (writes_before_push)."""
+    main`). What else runs before a push is M1's (repoints_before_push)."""
     unquoted = squashed(command)
     if any(OTHER_MOVES.search(text) or GROUPED.search(text) for text in (command, unquoted)):
         return False
@@ -11063,26 +11063,29 @@ def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
     return False
 
 
-# Whether repoint_unread reads M1's rule (writes_before_push): floor_git reads a line it holds
-# again without it, to tell a push held only for what runs before it (PUSH_AFTER_WRITES).
+# Whether repoint_unread reads M1's rule (repoints_before_push): floor_git reads a line it holds
+# again without it, to tell a push held only for what runs before it (PUSH_REPOINTED).
 WRITES_READ: contextvars.ContextVar[bool] = contextvars.ContextVar("WRITES_READ", default=True)
-# 0.1.75 (QA's M1 on 3ec680a8): the forms that replace a .git, or point git elsewhere, are too many
-# to name (a pattern, a variable, a gitfile written, git init --separate-git-dir, git clone,
-# GIT_COMMON_DIR, inline programs, the folder itself swapped). So a push to a default branch, or a
-# force push, waits for one OK in a line where a command before it could write files or point git
-# elsewhere: anything but a `cd`, a program that only reads or prints (WRITES_NOTHING, none of its
-# output to a file), and git's ordinary work (GIT_WORK, a plain init among it, no upstream set: a
-# remote's or its URL's change is read where it points, line_remotes, or waits, REPOINT_WORDS); a
-# substitution, a compound, an assignment of PATH, HOME, XDG_… or GIT_…, or a GIT_… prefix on the
-# push itself too (writes_before_push).
-WRITES_NOTHING = frozenset(
-    "cd pushd popd echo printf true false : test [ [[ ls cat head tail grep egrep fgrep rg wc pwd "
-    "date sleep which type stat file du tree diff cmp basename dirname realpath readlink uname "
-    "whoami id".split()
-)
+# 0.1.75 (QA's M1 on 3ec680a8) held a push to a default branch, or a force push, in a line where
+# any command before it could write files (a .git replaced by a pattern, a gitfile, an inline
+# program, an archive). 0.1.77 (the owner's call: many checks add friction; the floor reads
+# command lines, not what their programs write, as with a script): such a push, free alone, runs
+# after a test, a build, an edit or a copy too. It waits for one OK only where the line's own words
+# may point git elsewhere first: an assignment of PATH, HOME, XDG_… or GIT_… (a GIT_… prefix, or a
+# word made as it runs, on the push itself too), a command whose name the line makes up, git
+# beyond its ordinary work (GIT_WORK, a plain init among it: a clone, `update-ref`,
+# `symbolic-ref`…), an upstream set, a rebase that runs commands (repoints_before_push). A
+# remote's or its URL's change is read where it points (line_remotes) or waits (REPOINT_WORDS); a
+# .git named, or a tree copied over the checkout, waits (git_folder_elsewhere); git's
+# configuration written to its files, too (Writes).
 GIT_WORK = frozenset(
     "add commit status log diff show fetch pull checkout switch restore reset rm mv stash tag "
-    "rev-parse describe merge rebase cherry-pick ls-files branch push remote config init".split()
+    "rev-parse describe merge rebase cherry-pick ls-files branch push remote config init "
+    # (Reads, and work on the checkout, its index and objects that moves no ref by hand.)
+    "grep blame shortlog ls-remote for-each-ref rev-list merge-base show-ref ls-tree cat-file "
+    "count-objects var check-ignore check-attr name-rev show-branch range-diff whatchanged "
+    "verify-commit verify-tag cherry version help reflog revert apply am format-patch archive "
+    "clean gc notes submodule sparse-checkout".split()
 )
 # A plain `git init`'s options (0.1.75 RC1's QA, RC1-1: a new repository's first push): not one
 # that puts its .git elsewhere (`--separate-git-dir`), copies templates (hooks) into it or makes it
@@ -11101,7 +11104,6 @@ UPSTREAM_SETS = {
     "fetch": ({"--set-upstream"}, ""),
     "pull": ({"--set-upstream"}, ""),
 }
-OUTPUT_SINKS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"})
 GIT_ELSEWHERE_NAMES = re.compile(
     r"(?:PATH|path|fpath|FPATH|HOME|ZDOTDIR|BASH_ENV|ENV|XDG_\w*|GIT_\w*)="
 )
@@ -11117,23 +11119,10 @@ def git_command_given(rest: Sequence[str]) -> tuple[str, list[str], Sequence[str
     return (rest[at] if at < len(rest) else ""), given, rest[at + 1 :]
 
 
-def writes_to_file(words: Sequence[str]) -> bool:
-    """Whether a command's redirections write to a file (not /dev/null, nor a descriptor)."""
-    for at, word in enumerate(words):
-        if not isinstance(word, Redirecting) or ">" not in word[word.at :]:
-            continue
-        target = word[word.at :].lstrip("<>&|")
-        if not target:
-            target = words[at + 1] if at + 1 < len(words) else ""
-        if target not in OUTPUT_SINKS and not target.isdigit() and target != "-":
-            return True
-    return False
-
-
-def writes_before_push(command: str) -> bool:
-    """Whether a command before a line's last push could write files or point git elsewhere (M1:
-    see WRITES_NOTHING), or the push sets GIT_… or runs a substitution itself; fails closed where
-    the line doesn't parse."""
+def repoints_before_push(command: str) -> bool:
+    """Whether a line's own words before its last push may point git elsewhere (M1: see
+    GIT_WORK), or the push sets GIT_… or makes up a word itself; fails closed where the line
+    doesn't parse."""
     parsed = shell_commands(command, True)
     if parsed is None:
         return True
@@ -11150,58 +11139,50 @@ def writes_before_push(command: str) -> bool:
     for at, words in enumerate(commands[: pushes[-1] + 1]):
         if not words:
             continue
-        if any(MADE_UP in word for word in words):
-            return True
         name, after = command_name(list(words))
         given = words[: max(after - 1, 0)] if name else words  # (Assignments alone: all of them.)
         if any(GIT_ELSEWHERE_NAMES.match(word) for word in given):
             return True  # (PATH, HOME, GIT_… set: another git, or its configuration elsewhere.)
         if at in pushes:
-            if any(word.startswith("GIT_") and "=" in word for word in words):
+            if any(MADE_UP in word or (word.startswith("GIT_") and "=" in word) for word in words):
                 return True  # (`GIT_COMMON_DIR=… git push`, `env GIT_DIR=… git push`.)
-            continue  # (Its own output to a file is opened as it starts: no other .git.)
-        if not name:
-            continue  # (An assignment alone, of no name above.)
-        if writes_to_file(words) or not writes_nothing(unwrapped(list(words))[0]):
+            continue
+        if name and git_repoints(unwrapped(list(words))[0]):
             return True
     return False
 
 
-# find's actions that write a file, and those that run a command (read as it is: writes_nothing).
-FIND_WRITES = frozenset({"-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
-
-
-def writes_nothing(rest: Sequence[str]) -> bool:
-    """Whether a command (past env, nice, xargs…) can't write files or point git elsewhere (M1):
-    WRITES_NOTHING, but printf's `-v`; git's ordinary work (GIT_WORK) without `-c`, another
-    repository, a rebase that runs commands, or an upstream set (UPSTREAM_SETS); find whose
-    actions only read and run such commands."""
+def git_repoints(rest: Sequence[str]) -> bool:
+    """Whether a command (past env, nice, xargs…) may point a later push elsewhere: one whose
+    name the line makes up; git beyond its ordinary work (GIT_WORK), an init that isn't plain, an
+    upstream set (UPSTREAM_SETS) or a rebase that runs commands; find running git or a made-up
+    name."""
     if not rest:
+        return False
+    if MADE_UP in rest[0]:
         return True
     program = program_of(rest[0])
-    if program == "git":
-        sub, given, own = git_command_given(rest)
-        if sub not in GIT_WORK or {"-c", "--git-dir", "--work-tree", "--namespace"} & set(given):
-            return False
-        if sub == "init":
-            return init_plain(own)
-        long, short = UPSTREAM_SETS.get(sub, (set(), ""))
-        for word in own:
-            if word.partition("=")[0] in long or (
-                short and word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & set(short)
-            ):
-                return False
-        return not (
-            sub == "rebase" and any(w in {"-x", "--exec"} or w.startswith("--exec") for w in own)
-        )
     if program == "find":
-        if FIND_WRITES & set(rest):
-            return False
-        for at, word in enumerate(rest):
-            if word in FIND_EXECS and not writes_nothing(rest[at + 1 : at + 2]):
-                return False
+        return any(
+            word in FIND_EXECS
+            and at + 1 < len(rest)
+            and (MADE_UP in rest[at + 1] or program_of(rest[at + 1]) == "git")
+            for at, word in enumerate(rest)
+        )
+    if program != "git":
+        return False
+    sub, _, own = git_command_given(rest)
+    if sub and sub not in GIT_WORK:
         return True
-    return program in WRITES_NOTHING and not (program == "printf" and "-v" in rest)
+    if sub == "init":
+        return not init_plain(own)
+    long, short = UPSTREAM_SETS.get(sub, (set(), ""))
+    for word in own:
+        if word.partition("=")[0] in long or (
+            short and word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & set(short)
+        ):
+            return True
+    return sub == "rebase" and any(w in {"-x", "--exec"} or w.startswith("--exec") for w in own)
 
 
 def init_plain(words: Sequence[str]) -> bool:
@@ -11229,8 +11210,8 @@ def repoint_unread(
     texts = (command, squashed(command))
     if any(REPOINT_WORDS.search(text) and REPOINT_KEYS.search(text) for text in texts):
         return True
-    if WRITES_READ.get() and writes_before_push(command):
-        return True  # (M1: whatever it writes, a .git among it maybe.)
+    if WRITES_READ.get() and repoints_before_push(command):
+        return True  # (M1: git pointed elsewhere first, maybe.)
     commands = list(commands)
     if any(git_folder_elsewhere(words, rest) for words, rest in commands):
         return True  # (RC1-2: a .git replaced, or another repository's.)
@@ -11706,13 +11687,13 @@ def floor_git(command: str, cwd: str, own: frozenset[str], request: Any, said: s
         if fed_script(command, cwd):
             return FED_SCRIPT
         reason = floor_pushes(command, cwd, own, said)
-        if isinstance(reason, Gated) and writes_before_push(command):
+        if isinstance(reason, Gated) and repoints_before_push(command):
             token = WRITES_READ.set(False)  # (Held anyway, or only for what runs before it?)
             try:
                 alone = floor_pushes(command, cwd, own, said)
             finally:
                 WRITES_READ.reset(token)
-            return gated(PUSH_AFTER_WRITES) if alone is None else alone
+            return gated(PUSH_REPOINTED) if alone is None else alone
         return reason
     finally:
         SHELL.reset(shell)

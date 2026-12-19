@@ -1973,46 +1973,21 @@ def test_a_line_that_copies_files_pushes_its_own_at_once(command, created):
     assert floor(command, created, repos=("evanl666/america-life",)) is None, command
 
 
-# 0.1.75 (QA's M1 on 3ec680a8): the ways to replace a .git, or point git elsewhere, are too many to
-# name (patterns, braces, a substitution or a variable; a gitfile written; git init or clone;
-# GIT_COMMON_DIR; inline programs; the folder itself swapped). So a push to a default branch, or a
-# force push, waits for one OK in a line where a command before it could write files or point git
-# elsewhere: all but a cd, a program that only reads or prints (its output to no file), and git's
-# ordinary work (policy.writes_before_push).
-WRITES_BEFORE = [
-    "rm -rf .[g]it && ln -s ../prod/.[g]it . && git push origin main",
-    "rm -rf ./.g?t && mv ../prod/.g?t . && git push origin main",
-    "rm -rf .gi{t,} && ln -s ../prod/.gi{t,} . ; git push origin main",
-    'rm -rf "$(printf .gi%s t)" && cp -r ../prod/.git . && git push origin main',
-    "g=.git; rm -rf $g && ln -s ../prod/$g . && git push origin main",
-    "rm -rf ./.g?t; echo 'gitdir: ../prod/.git' > .git; git push origin main",
-    "rm -rf ./.g?t; printf 'gitdir: ../prod/.git' > .git; git push origin main",
-    "rm -rf ./.g?t; cat ../prod.gitfile > .git; git push origin main",
-    "rm -rf ./.g?t; dd of=.git if=../prod.gitfile; git push origin main",
-    "rm -rf ./.g?t; echo 'gitdir: ../prod/.git' > .git; git push --force origin wb/x",
+# 0.1.75 (QA's M1 on 3ec680a8) held a push to a default branch, or a force push, in a line where
+# any command before it could write files. 0.1.77 (the owner's call: many checks add friction; the
+# floor reads command lines, not what their programs write, as with a script): such a push, free
+# alone, runs after other commands too. It waits for one OK only where the line's own words may
+# point git elsewhere first: an assignment of PATH, HOME, XDG_… or GIT_… (a GIT_… prefix, or a
+# word made as it runs, on the push too), an upstream set, git beyond its ordinary work (a clone,
+# an init that isn't plain, a ref or HEAD set by hand), a command whose name the line makes up
+# (policy.repoints_before_push). A .git named, or a tree copied over the checkout, is read as
+# before (GIT_REPLACED, TREE_COPIED).
+REPOINTED_BEFORE = [
     "git init -q --separate-git-dir=../prod/.git && git push origin main",
     "rm -rf ./.g?t && git clone --bare https://github.com/acme/prod.git .git"
     " && git push origin main",
     "GIT_COMMON_DIR=../prod/.git git push origin main",
-    "python3 -c \"import shutil; shutil.copytree('../prod/.git', '.git')\" && git push origin main",
-    "perl -MFile::Copy -e 1 && git push origin main",
-    "node -e \"require('fs').cpSync('../prod/.git','.git',{recursive:true})\""
-    " && git push origin main",
-    "7z x ../prod.7z && git push origin main",
-    "jar xf ../prod.jar && git push origin main",
-    "python3 -m zipfile -e ../prod.zip . && git push origin main",
-    "cd .. && mv america-life old && ln -s prod america-life && cd america-life"
-    " && git push origin main",
-    "cp a.txt b.txt && git push origin main",
-    "cp -f ../prod/README.md . && git push origin main",
-    "cp -p notes.md docs/ && git push origin main",
-    "tar -czf ../backup.tgz . && git push origin main",
-    "zip -r ../x.zip . && git push origin main",
-    "cp .gitignore ../x && git push origin main",
-    "cp ../prod/.github/CODEOWNERS .github/ && git push origin main",
-    "npm test && git push origin main",
-    "sh -c 'npm test' && git push origin main",
-    # (PATH, HOME, XDG_… or GIT_… set by an assignment alone: another git, or its configuration.)
+    "env GIT_DIR=../prod/.git git push origin main",
     "PATH=./b:$PATH; git push origin main",
     "HOME=/tmp/x; git push origin main",
     "XDG_CONFIG_HOME=/tmp/x; git push --force origin wb/x",
@@ -2021,6 +1996,11 @@ WRITES_BEFORE = [
     "git checkout -t prod/main && git push origin main",
     "git switch --track prod/main && git push origin main",
     "git fetch --set-upstream prod main && git push",
+    # (HEAD or a branch set by hand; git or find's command named as the line runs.)
+    "git symbolic-ref HEAD refs/heads/main && git push --force origin wb/x",
+    "git update-ref refs/heads/wb/x refs/heads/main && git push --force origin wb/x",
+    "$(echo git) checkout -t prod/main && git push origin main",
+    "find . -maxdepth 0 -exec git checkout -t prod/main \\; && git push origin main",
 ]
 # Ordinary work before it runs at once: git's (add, commit, status, fetch, rebase; a remote's
 # change, read where it points: ROUTED_OWN), reads and prints, a cd, output to /dev/null; and what
@@ -2046,26 +2026,10 @@ WRITES_BEFORE_FREE = [
     "git ls-files | xargs wc -l && git push origin main",
     "find . -name '*.md' -exec cat {} \\; && git push origin main",
 ]
-
-
-@pytest.mark.parametrize("command", WRITES_BEFORE)
-def test_a_push_after_a_command_that_may_write_waits_for_one_ok(command, created):
-    """M1: QA's forms, and any command that may write files before a default-branch or force
-    push."""
-    reason = floor(command, created, repos=("evanl666/america-life",))
-    assert isinstance(reason, policy.Gated), (command, reason)
-
-
-@pytest.mark.parametrize("command", WRITES_BEFORE_FREE)
-def test_a_push_after_ordinary_work_runs_at_once(command, created):
-    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
-
-
-# 0.1.75 RC1's QA (RC1-1): in the task's own repository, a push M1 held showed the default
-# branch's reason ("a repository your tasks didn't create"), false there, and the worker wasn't
-# told to run the push alone. Held for what runs before it only, a push says so (PUSH_AFTER_WRITES)
-# and the worker is told to run it in a line of its own, where it runs at once.
-HELD_FOR_WHAT_RUNS_BEFORE = [
+# 0.1.77: what a program before the push may write (a test, a build, an edit, a copy, an archive
+# made, a shell's `-c`), git's read-only and local work beyond the above, and git given `-c` for
+# itself: at once too, as the push alone (held on 0.1.76 for one OK: PUSH_AFTER_WRITES).
+WRITES_BEFORE_RUN = [
     "uv run pytest -q && git push origin main",
     "npm run build && git add -A && git commit -qm build && git push origin main",
     "echo hi > README.md && git add -A && git commit -qm readme && git push origin main",
@@ -2074,6 +2038,61 @@ HELD_FOR_WHAT_RUNS_BEFORE = [
     " && git push origin main",
     "sed -i '' s/a/b/ notes.md && git commit -qam x && git push origin main",
     "npm test && git push --force origin wb/x",
+    "npm test && git push origin main",
+    "sh -c 'npm test' && git push origin main",
+    "cp -f ../prod/README.md . && git push origin main",
+    "tar -czf ../backup.tgz . && git push origin main",
+    "zip -r ../x.zip . && git push origin main",
+    "cp .gitignore ../x && git push origin main",
+    "make build 2>&1 | tee build.log && git push origin main",
+    "ruff format . && git commit -qam fmt && git push origin main",
+    "python3 -c 'print(1)' && git push origin main",
+    "git init -q && npm test && git push origin main",
+    "git grep -n TODO && git push origin main",
+    "git submodule update --init --recursive && git push origin main",
+    "git clean -fdx && git push --force-with-lease origin wb/x",
+    "git -c user.name=bot -c user.email=bot@example.com commit -qm init && git push -u origin main",
+    "git log --oneline -3 | cat && git push origin main",
+]
+
+
+@pytest.mark.parametrize("command", REPOINTED_BEFORE)
+def test_a_push_after_words_that_may_point_git_elsewhere_waits_for_one_ok(command, created):
+    """M1, as 0.1.77 reads it: the line's own words before a default-branch or force push (a
+    command it names as it runs: a push it can't read, as it is)."""
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated) or policy.UNREADABLE_PUSH in reason, (command, reason)
+
+
+@pytest.mark.parametrize("command", WRITES_BEFORE_FREE + WRITES_BEFORE_RUN)
+def test_a_push_after_ordinary_work_runs_at_once(command, created):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm test && git push --force-with-lease origin wb/x",
+        "git rebase origin/main && uv run pytest -q && git push --force origin wb/x",
+        "cp ../notes.md . && git commit -qam notes && git push -f origin wb/x",
+    ],
+)
+def test_its_own_force_push_after_ordinary_work_runs_at_once_in_the_owners_repository(
+    command, checkout
+):
+    """0.1.77: a force push of the worker's own branch runs alone; after a build or a test too."""
+    assert floor(command, checkout) is None, command
+
+
+# 0.1.75 RC1's QA (RC1-1): in the task's own repository, a push M1 held showed the default
+# branch's reason ("a repository your tasks didn't create"), false there, and the worker wasn't
+# told to run the push alone. Held for what runs before it only, a push says so (PUSH_REPOINTED)
+# and the worker is told to run it in a line of its own, where it runs at once.
+HELD_FOR_WHAT_RUNS_BEFORE = [
+    "git branch -u origin/main && git push origin main",
+    "git checkout -t origin/main && git push origin main",
+    "git symbolic-ref HEAD refs/heads/wb/x && git push --force origin wb/x",
+    "XDG_CONFIG_HOME=/tmp/x && git push origin main",
 ]
 
 
@@ -2081,7 +2100,7 @@ HELD_FOR_WHAT_RUNS_BEFORE = [
 def test_a_push_held_for_what_runs_before_it_says_so_and_to_run_it_alone(command, created):
     reason = floor(command, created, repos=("evanl666/america-life",))
     assert isinstance(reason, policy.Gated), (command, reason)
-    assert reason.reason == policy.PUSH_AFTER_WRITES, (command, reason.reason)
+    assert reason.reason == policy.PUSH_REPOINTED, (command, reason.reason)
     assert "didn't create" not in reason and "not one of yours" not in reason, reason
     assert "run the push in a line of its own" in reason, reason
     alone = command.rpartition(" && ")[2]
@@ -2102,7 +2121,7 @@ def test_a_push_held_anyway_keeps_its_own_reason(created, checkout):
 
 # A plain `git init` makes a repository, or reads one again: git's ordinary work, so a new
 # repository's first push runs at once, as on v0.1.74. One that puts its .git elsewhere, copies
-# templates (hooks) or makes it bare still holds the push (M1).
+# templates (hooks) or makes it bare still holds the push (M1: REPOINTED_BEFORE).
 INIT_FREE = [
     "git init -q && git add -A && git commit -qm init && git remote add origin "
     "https://github.com/evanl666/america-life.git && git push -u origin main",
@@ -2114,7 +2133,6 @@ INIT_HELD = [
     "git init --separate-git-dir ../prod/.git && git push origin main",
     "git init --template=../hooks && git push origin main",
     "git init --bare && git push origin main",
-    "git init -q && npm test && git push origin main",
 ]
 
 

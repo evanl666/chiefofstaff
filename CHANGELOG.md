@@ -33,6 +33,16 @@
   Claude and your MCP servers still sign in with them, and gh and git in a worker sign in through
   gh's own login, as before. If a `GH_TOKEN` is your only sign-in to gh, run `gh auth login` once
   so that workers' gh keeps working.
+- **A push after a test or a build runs at once again.** Since 0.1.75 a push to a default branch,
+  or a force push, waited for your OK in a line where any command before it could write files:
+  `uv run pytest -q && git push origin main` in a repository the task created, or `npm test &&
+  git push --force-with-lease origin <its branch>`, got a card though the push alone runs at
+  once. Now such a push waits only where the line's own words may point git elsewhere first:
+  `PATH`, `HOME` or `GIT_…` set, an upstream set (`git branch -u`, `checkout -t`), or git beyond
+  its ordinary work (`clone`, `symbolic-ref`, `update-ref`, an `init` that puts its `.git`
+  elsewhere). A line that names a `.git` replaced, copies a folder over the checkout or writes
+  git's configuration waits as before. What a test, a build or another program writes isn't
+  read, as with a script: the floor reads command lines, and the OS sandbox contains the rest.
 
 ## 0.1.76 (2026-12-17)
 

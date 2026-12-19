@@ -2821,15 +2821,15 @@ the model.
   push, in a line that may point a remote elsewhere in a way the floor doesn't read: `config` with
   `remote.`, `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or
   `remote` run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by
-  `env -S`, or in a function or an alias the line defines; or a line where any command before the
-  push could write files or point git elsewhere (all but a `cd`, a program that only reads or
-  prints, its output to no file, and git's ordinary work: a plain `init`, `add`, `commit`, `status`,
-  `fetch`, `rebase`…), which covers a `.git` replaced however it's named, a gitfile,
-  `git init --separate-git-dir` or `clone`, archives, inline programs and the folder itself swapped;
-  or `GIT_…` set on the push. (A command that writes into a `.git` it names is refused at once,
-  whatever it pushes: see *A line the check can't read*.) Its card says it waits for what runs
-  before it, and the worker is told to run the push in a line of its own, where it's judged as any
-  push is. A push of the worker's own branch runs as ever.
+  `env -S`, or in a function or an alias the line defines; or a line whose own words may point
+  git elsewhere before the push: `PATH`, `HOME`, `XDG_…` or `GIT_…` set (on the push too), an
+  upstream set (`git branch -u`, `checkout -t`, `fetch --set-upstream`), git beyond its ordinary
+  work (`clone`, `symbolic-ref`, `update-ref`, a rebase that runs commands, an `init` that puts its
+  `.git` elsewhere, copies templates or makes it bare), a command whose name the line makes up.
+  What a test, a build or another program before the push writes isn't read (since 0.1.77; 0.1.75
+  and 0.1.76 held the push for it): as with a script, the OS sandbox contains it. Its card says it
+  waits for what runs before it, and the worker is told to run the push in a line of its own, where
+  it's judged as any push is. A push of the worker's own branch runs as ever.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
   workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
   and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a
