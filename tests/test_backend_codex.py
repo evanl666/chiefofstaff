@@ -1361,7 +1361,7 @@ async def test_a_codex_workers_commands_never_see_the_owners_github_or_slack_tok
         "GITHUB_TOKEN": github,
         "GH_ENTERPRISE_TOKEN": github,
         "COPILOT_GITHUB_TOKEN": github,
-        "SLACK_BOT_TOKEN": "xoxb-1234-5678-abcdefgh",
+        "SLACK_BOT_TOKEN": "xoxb-" + "fake-" * 3,  # (Built: whole, gitleaks reads a key.)
         "HOMEBREW_GITHUB_API_TOKEN": github,  # By its form.
         "TEAM_HOOK": "https://hooks.slack.com/services/T0/B0/abc",
     }

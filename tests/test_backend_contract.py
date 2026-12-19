@@ -1005,7 +1005,7 @@ async def test_claudes_commands_see_none_of_the_tokens_its_init_script_unsets(
         "GH_TOKEN": github,
         "GITHUB_TOKEN": github,
         "COPILOT_GITHUB_TOKEN": github,
-        "SLACK_BOT_TOKEN": "xoxb-1234-5678-abcdefgh",
+        "SLACK_BOT_TOKEN": "xoxb-" + "fake-" * 3,  # (Built: whole, gitleaks reads a key.)
         "HOMEBREW_GITHUB_API_TOKEN": github,
     }
     for name, value in tokens.items():

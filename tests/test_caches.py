@@ -909,7 +909,8 @@ def test_a_workers_shell_loses_only_the_owners_github_and_slack_credentials():
     Actions' own variables), nor Chief of Staff's own (no agent has them)."""
     github = "ghp_" + "a1B2" * 9
     environ = {
-        "GH_TOKEN": "0123456789abcdef0123456789abcdef01234567",  # A token of the old form.
+        # Fake values are built: written whole, gitleaks reads them as keys.
+        "GH_TOKEN": "01234567" * 5,  # A token of the old form (40 hex digits).
         "GITHUB_ENTERPRISE_TOKEN": "x",
         "COPILOT_GITHUB_TOKEN": github,
         "GITHUB_PERSONAL_ACCESS_TOKEN": "x",
@@ -924,7 +925,7 @@ def test_a_workers_shell_loses_only_the_owners_github_and_slack_credentials():
         "GITHUB_ACTIONS": "true",
         "SLACK_CHANNEL": "C123",
         "GIT_CONFIG_VALUE_0": github,
-        "CHIEFOFSTAFF_SLACK_USER_TOKEN": "xoxp-1234-5678-abcdefgh",
+        "CHIEFOFSTAFF_SLACK_USER_TOKEN": "xoxp-" + "fake-" * 3,
         "TOKENIZERS_PARALLELISM": "false",
     }
     hidden = shellenv.hidden(environ)

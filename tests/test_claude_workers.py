@@ -1970,7 +1970,7 @@ async def test_a_claude_workers_commands_never_see_the_owners_github_or_slack_to
         "GH_TOKEN": github,
         "GITHUB_TOKEN": github,
         "COPILOT_GITHUB_TOKEN": github,
-        "SLACK_BOT_TOKEN": "xoxb-1234-5678-abcdefgh",
+        "SLACK_BOT_TOKEN": "xoxb-" + "fake-" * 3,  # (Built: whole, gitleaks reads a key.)
         "HOMEBREW_GITHUB_API_TOKEN": github,  # By its form.
     }
     for name, value in tokens.items():
