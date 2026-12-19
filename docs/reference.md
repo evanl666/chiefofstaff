@@ -2179,7 +2179,7 @@ half an hour. This tier is:
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
   `:branch`, `--prune`, `--mirror`, push options; a branch or a tag deleted in a repository its
-  tasks created, by a push or `gh api`, runs at once), another's PR's branch
+  tasks created, on github.com, by a push or `gh api`, runs at once), another's PR's branch
   (`gh pr close --delete-branch`; a merge's `--delete-branch` runs at once, its commits being
   merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a
   transfer or an archive;

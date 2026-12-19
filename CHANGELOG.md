@@ -46,8 +46,9 @@
 - **Deleting a branch or a tag in a repository the task created runs at once.** There,
   `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or
   `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a
-  push to its `main` runs at once. Pruning, mirroring and push options there, and deleting a branch
-  that isn't the worker's own anywhere else, still wait.
+  push to its `main` runs at once. Pruning, mirroring and push options there, a repository of that
+  name on another host than github.com, and deleting a branch that isn't the worker's own anywhere
+  else, still wait.
 - **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl …)`
   and other code a shell is fed that the floor can't read (`source <(npm completion)`) were refused
   in every mode. They run now, as a script does, unless the line names gh, a push, git's

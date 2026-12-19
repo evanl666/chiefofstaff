@@ -2305,6 +2305,8 @@ DELETED_IN_ITS_OWN = [
     "git push https://github.com/evanl666/america-life.git --delete old-feature",
     "gh api -X DELETE repos/evanl666/america-life/git/refs/heads/old-feature",
     "gh api -X DELETE repos/evanl666/america-life/git/refs/tags/v1.0",
+    "gh api -X DELETE https://api.github.com/repos/evanl666/america-life/git/refs/heads/x",
+    "gh api -X DELETE repos/evanl666/america-life/git/refs/heads/x --hostname github.com",
 ]
 REWRITTEN_IN_ITS_OWN = [
     "git push --mirror origin",
@@ -2314,6 +2316,10 @@ REWRITTEN_IN_ITS_OWN = [
     "gh api -X DELETE repos/acme/prod/git/refs/heads/old-feature",
     "gh api -X PATCH repos/evanl666/america-life/git/refs/heads/old-feature -f sha=abc"
     " -F force=true",
+    # (QA's early pass on 1898f890, I7-1: a repository of that name on another host.)
+    "gh api -X DELETE repos/evanl666/america-life/git/refs/heads/x --hostname github.example.com",
+    "GH_HOST=github.example.com gh api -X DELETE repos/evanl666/america-life/git/refs/heads/x",
+    "gh api -X DELETE https://github.example.com/api/v3/repos/evanl666/america-life/git/refs/heads/x",
 ]
 
 
@@ -2719,6 +2725,8 @@ async def test_ask_first_leaves_the_workers_own_work_to_the_floor(tmp_path):
         ("gh issue close 3 -R evanl666/tool", True),
         ("gh issue close https://github.com/evanl666/tool/issues/3", True),
         ("gh issue delete 3 -R evanl666/tool --yes", False),
+        ("GH_HOST=github.example.com gh issue close 3 -R evanl666/tool", False),
+        ("GH_HOST=github.example.com gh pr close 7 -R acme/api", False),
         ("git push --force origin wb/x", True),
         ("git push origin main", True),
         ("sudo git push --force origin wb/x", False),

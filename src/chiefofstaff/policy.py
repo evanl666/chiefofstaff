@@ -6162,8 +6162,8 @@ class OwnWork:
         own (a PR its tasks opened, a PR or an issue of a repository they created), named
         plainly; False when the line doesn't parse."""
         found = plain_gh(command, group, held)
-        if found is None:
-            return False
+        if found is None or other_host(command):
+            return False  # (Another host's repository of that name: not the task's, QA's I7-1.)
         moves = FLOOR_MOVES.search(squashed(command)) is not None
         for verb, words in found:
             if verb != "close":
@@ -7708,8 +7708,13 @@ def api_write_refusal(
     for methods, pattern, kind in API_KINDS:
         if method in methods and pattern.fullmatch(path):
             return api_kind_refusal(kind, path, api_fields(fields), body, unsaid)
-    if method == "DELETE" and API_REF_DELETED.fullmatch(path) and repo_is_own(api_repo(path)):
-        return None  # (0.1.77, R7: in a repository the task created, as a push's deletion.)
+    if (
+        method == "DELETE"
+        and API_REF_DELETED.fullmatch(path)
+        and not HOST_ELSEWHERE.get()
+        and repo_is_own(api_repo(path))
+    ):
+        return None  # (0.1.77, R7: in a repository the task created, on GitHub: QA's I7-1.)
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
             return gated(said)
