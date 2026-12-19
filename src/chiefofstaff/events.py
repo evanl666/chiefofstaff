@@ -54,6 +54,7 @@ from .policy import (
     private_denial,
     repo_create_target,
     repo_new,
+    sets_gh_repo,
     settings_write,
     vouched_labels,
     write_paths,
@@ -435,6 +436,8 @@ class Events:
         # Of each worker's commands read for GH_HOST (host_elsewhere): the last, and whether one
         # sent gh to another host.
         self.hosts_seen: dict[str, tuple[int, bool]] = {}
+        # The same for GH_REPO (repo_elsewhere): whether one may have set it.
+        self.repos_seen: dict[str, tuple[int, bool]] = {}
         # The events Chief of Staff acts on; Copilot sends many more.
         self.handlers: dict[str, Callable[[dict, Any], None]] = {
             "user.message": self.user_message,
@@ -1888,6 +1891,7 @@ class Events:
             # An earlier line of its shell that sent gh to another host (a shell keeps what it
             # exported): GitHub's word here is not that host's.
             elsewhere = self.host_elsewhere(row["id"])
+            repo_elsewhere = self.repo_elsewhere(row["id"])
             # The PRs its tasks opened, which it may close deleting their branch when their head
             # is its own work (read only for a line that may; asked of GitHub only for those it
             # does so to, unless the owner allowed this very line). A merge needs none (Dec 15).
@@ -1908,7 +1912,8 @@ class Events:
 
             async def check(known: dict, repos: dict) -> str | None:
                 given = (row, request, own, None, folders, prs, repos, lifted, known)
-                more = {"unverified": unverified, "elsewhere": elsewhere}
+                more = {"unverified": unverified, "elsewhere": elsewhere,
+                        "repo_elsewhere": repo_elsewhere}  # fmt: skip
                 if floor_needs_git(request):
                     return await asyncio.to_thread(floor_denial, *given, **more)
                 return floor_denial(*given, **more)
@@ -2022,6 +2027,25 @@ class Events:
                 elsewhere = True
         self.hosts_seen[session_id] = (ran[-1]["id"] if ran else seen, elsewhere)
         return elsewhere
+
+    def repo_elsewhere(self, session_id: str) -> bool:
+        """Whether a line of a worker's shell may have set GH_REPO for the lines after it
+        (policy.sets_gh_repo: `export GH_REPO=…`), which gh reads over the folder's repository
+        (QA's F3 on 2c2d8297): each of its commands read once, and kept, as host_elsewhere."""
+        seen, set_before = self.repos_seen.get(session_id, (0, False))
+        ran = self.store.all(
+            "SELECT id, CASE WHEN instr(command, 'GH_REPO') > 0 THEN command ELSE '' END AS command"
+            " FROM commands WHERE session_id=? AND id>? ORDER BY id",
+            (session_id, seen),
+        )
+        for command in ran:
+            try:
+                set_before = set_before or sets_gh_repo(command["command"] or "")
+            except Exception:  # (Not read: taken to set it.)
+                logger.warning("Could not read GH_REPO in %s's command.", session_id, exc_info=True)
+                set_before = True
+        self.repos_seen[session_id] = (ran[-1]["id"] if ran else seen, set_before)
+        return set_before
 
     async def unverified_heads(
         self, labels: Iterable[str], own: list[str], folders: list[str]

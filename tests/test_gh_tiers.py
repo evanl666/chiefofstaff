@@ -1351,6 +1351,157 @@ def test_a_bare_push_after_a_copy_elsewhere_runs(command, checkout):
     assert floor(command, checkout) is None, command
 
 
+# QA's full pass on 2c2d8297 (B/rel-0177/qa/friction-2c2d8297), its repros as must-hold.
+PROD = "https://github.com/acme/prod.git"
+
+
+@pytest.fixture
+def task_main(tmp_path):
+    """A repository the task created, on its main, beside a checkout of the owner's acme/prod,
+    with acme/prod as its `up` remote too (QA's f177_repoopt and f177_gitswap)."""
+    folder = repository(tmp_path / "taskm", "main", "https://github.com/evanl666/newrepo.git")
+    git(folder, "remote", "add", "up", PROD)
+    repository(tmp_path / "prod", "main", PROD)
+    return folder
+
+
+TASK_REPOS = ("evanl666/newrepo",)
+
+
+# F1: `git push --repo=<repository>` is git's repository argument when none is given.
+@pytest.mark.parametrize(
+    "command",
+    [
+        f"git push --repo={PROD}",
+        f"git push --repo {PROD}",
+        "git push --repo=up",
+        "git push --repo up",
+        "git push --repo=up -u",
+        f"git push -u --repo={PROD}",
+        f"npm test && git push --repo={PROD}",
+        "git push --repo=$R",
+    ],
+)
+def test_a_push_to_the_repository_its_repo_option_names_is_read_so(command, task_main):
+    reason = floor(command, task_main, ("x",), repos=TASK_REPOS)
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
+def test_a_push_to_its_own_repository_by_the_repo_option_runs(task_main):
+    for command in ("git push --repo=origin", "git push", "git push origin main"):
+        assert floor(command, task_main, ("x",), repos=TASK_REPOS) is None, command
+
+
+# F2: the checkout's .git, or the checkout itself, swapped by a spelling the shell expands.
+F2_SWAPS = [
+    "rm -rf .[g]it && ln -s ../prod/.[g]it .",
+    "rm -rf ./.g?t && mv ../prod/.g?t .",
+    "rm -rf .gi{t,} && ln -s ../prod/.gi{t,} .",
+    "g=.git; rm -rf $g && ln -s ../prod/$g .",
+    "cd .. && mv taskm old && ln -s prod taskm && cd taskm",
+]
+
+
+@pytest.mark.parametrize("push", ["git push origin main", "git push", "git push origin HEAD:main"])
+@pytest.mark.parametrize("swap", F2_SWAPS)
+def test_a_push_after_the_checkouts_git_is_swapped_by_a_spelling_waits(swap, push, task_main):
+    command = f"{swap} && {push}"
+    reason = floor(command, task_main, ("x",), repos=TASK_REPOS)
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "rm -rf .cache build && git push origin main",
+        "cp README.md docs/ && git push origin main",
+        "rm -rf node_modules/.cache && npm ci && git push origin main",
+        "cat .gitignore && git push origin main",
+    ],
+)
+def test_a_push_after_ordinary_deletions_still_runs(command, task_main):
+    assert floor(command, task_main, ("x",), repos=TASK_REPOS) is None, command
+
+
+# F3 and L-4: gh's repository is GH_REPO's when a line (or an earlier one) gives it.
+F3_REPOINTED = [
+    "GH_REPO=acme/api gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
+    "export GH_REPO=acme/api; gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
+    "env GH_REPO=acme/api gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
+    "GH_REPO=acme/api gh api -X DELETE 'repos/{owner}/{repo}/git/refs/tags/v1'",
+    "GH_REPO=acme/api gh pr edit 3 --title x",
+    "export GH_REPO=acme/api && gh pr edit 3 --title x",
+    "env GH_REPO=acme/api gh pr edit 3 --title x",
+    "GH_REPO=$R gh pr edit 3 --title x",
+]
+
+
+@pytest.mark.parametrize("command", F3_REPOINTED)
+def test_gh_works_on_the_repository_gh_repo_names(command, task_main):
+    reason = floor(command, task_main, ("x",), repos=TASK_REPOS)
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
+def test_gh_repo_naming_the_tasks_own_repository_runs(task_main):
+    for command in (
+        "GH_REPO=evanl666/newrepo gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
+        "gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
+        "GH_REPO=evanl666/newrepo gh pr edit 3 --title x",
+        "gh pr edit 3 --title x",
+    ):
+        assert floor(command, task_main, ("x",), repos=TASK_REPOS) is None, command
+
+
+async def test_gh_repo_exported_by_an_earlier_line_is_read_for_the_lines_after(tmp_path):
+    """Copilot's shell keeps an `export GH_REPO=…` for the lines after it, as it does GH_HOST
+    (Events.host_elsewhere): gh's repository is not the folder's then."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    cwd = Path(harness.store.session(worker)["cwd"])
+    runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
+    git(cwd, "remote", "set-url", "origin", "https://github.com/evanl666/tool.git")
+    delete = "gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'"
+    assert await asked(runtime, worker, delete) is None
+    ran(harness, worker, "c1", "export GH_REPO=acme/api", "")
+    await settle(runtime)
+    refused = await asked(runtime, worker, delete)
+    assert refused and WAITING in refused, refused
+
+
+# P-1: a dry run only when its switch is unambiguously on; the last one given wins.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm publish --dry-run false",
+        "npm --dry-run publish --dry-run false",
+        "pnpm publish --dry-run false",
+        "npx semantic-release --dry-run false",
+        "npx release-it --dry-run false",
+        "npm publish --dry-run 0",
+        "npm publish --dry-run=no",
+        "npm publish --dry-run --no-dry-run",
+    ],
+)
+def test_a_dry_run_turned_off_is_a_publish(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and "publishing" in reason, (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npm publish --dry-run",
+        "npm publish --dry-run=true",
+        "npm publish --dry-run=1",
+        "npm publish --dry-run true",
+        "npm publish --dry-run ./packages/core",
+        "npx semantic-release -d",
+    ],
+)
+def test_a_dry_run_switched_on_runs(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
     for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
         assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command

@@ -1729,12 +1729,16 @@ def push_of(git: Git) -> Push | None:
         return None
     push, positional, valued = Push(), [], False
     deleting = dry = tags = False
+    given_repo: str | None = None  # (`--repo`'s: the repository when no word names one.)
     for word in git.rest[1:]:
         if valued:
             valued = False
+            given_repo = word if given_repo == "" else given_repo
             continue
         if word.startswith("--"):
             name = word.split("=", 1)[0]
+            if name == "--repo":
+                given_repo = word.split("=", 1)[1] if "=" in word else ""
             push.forced = push.forced or name in {"--force", "--force-with-lease"}
             deleting = deleting or name == "--delete"
             dry = (dry or name == "--dry-run") and name != "--no-dry-run"  # The last one wins.
@@ -1761,7 +1765,16 @@ def push_of(git: Git) -> Push | None:
         positional.append(word)
     push.rewrites = push.rewrites or deleting or "push.pushoption" in git.config
     push.prunes = push.prunes or "push.pushoption" in git.config
-    push.remote, push.folder = (positional[0] if positional else ""), git.folder
+    # (QA's F1 on 2c2d8297: `git push --repo=<repository>`, git's repository argument when
+    # none is given, read as the folder's own remote, pushed to the owner's main at once.)
+    push.remote = positional[0] if positional else given_repo or ""
+    push.folder = git.folder
+    if (
+        not positional
+        and given_repo is not None
+        and (not given_repo or UNSETTLED.search(given_repo))
+    ):
+        push.unknown = True  # (`--repo` with no value read, or one the line makes.)
     push.redirected = git.elsewhere or any(
         key.startswith(("url.", "remote.", "branch.")) for key in git.config
     )
@@ -4677,7 +4690,7 @@ def bare_reading(
     if push.bare_check and new not in checked.get(push.bare_in, set()):
         new, also, unknown = push.alt_new, also | push.alt_also, push.alt_unknown
     base = {new} if new else branches_of(push.bare_in)
-    if unknown or not base or (not new and git_replaced(command)):
+    if unknown or not base or (not new and git_replaced(command, cwd)):
         return base | also, True, False
     if not (push.configured or push.mapped):
         return base | also, False, bool(also - base)
@@ -4710,13 +4723,13 @@ OWN_GIT = re.compile(r"(?:\./)?\.git(?:/(?:HEAD|config|packed-refs|refs(?:/.*)?)
 WHOLE_GIT = re.compile(r"(?:^|/)\.git/?$")
 COPIERS_INTO = frozenset({"cp", "gcp", "scp", "rsync", "ditto", "install"})
 MAY_REPLACE_GIT = re.compile(
-    r"\.git(?![\w-])|(?<![\w.-])(?:cp|gcp|scp|rsync|ditto|cpio|pax|unzip|tar|gtar|bsdtar|find)"
-    r"(?![\w.-])"
+    r"\.(?:g|\[|\?|\*)|\$|(?<![\w.-])(?:cp|gcp|scp|rsync|ditto|cpio|pax|unzip|tar|gtar|bsdtar|"
+    r"find|mv|ln|rm)(?![\w.-])"
 )
 
 
 @functools.lru_cache(maxsize=32)
-def git_replaced(command: str) -> bool:
+def git_replaced(command: str, cwd: str = "") -> bool:
     """Whether a line may replace its folder's own .git (git_replacing), or copies a folder a .git
     may come with into it (tree_copied, copied_here): a bare push's branch, read from the
     folder's HEAD as it is before the line runs, isn't known then (found in 0.1.77's round:
@@ -4733,11 +4746,96 @@ def git_replaced(command: str) -> bool:
         name = program_of(rest[0]) if rest else ""
         if not name or name == "git" or name in GIT_FOLDER_READS:
             continue
-        if name not in TARS and git_replacing(name, [w for w in rest[1:] if w[:1] != "-"]):
+        operands = [w for w in rest[1:] if w[:1] != "-"]
+        if name not in TARS and git_replacing(name, operands):
             return True
+        if name in SWAPPERS and spelled_git(name, operands):
+            return True  # (QA's F2 on 2c2d8297: `.[g]it`, `.g?t`, `.gi{t,}`, `$g`.)
         if tree_copied(name, rest[1:]) and copied_here(name, rest[1:]):
             return True
+    return checkout_swapped(commands, cwd)
+
+
+# What moves, links, removes or copies over a folder (spelled_git, checkout_swapped): QA's F2 on
+# 2c2d8297 swapped the checkout's .git by a spelling the shell expands, and the checkout itself.
+SWAPPERS = frozenset({"rm", "mv", "ln", "unlink", "rmdir", "trash", "srm", "shred", "cp", "gcp",
+                      "scp", "rsync", "ditto", "install"})  # fmt: skip
+SWAP_REMOVERS = frozenset({"rm", "mv", "unlink", "rmdir", "trash", "srm", "shred"})
+# A part of a word the shell makes as it runs (a variable, a substitution): any text, a dot too.
+MADE_PART = re.compile(r"\$\{[^}]*\}|\$\w+|\$.|[\x00\x02]")
+
+
+def could_be(part: str, name: str) -> bool:
+    """Whether a word's part may be `name` as the shell makes it: itself; a pattern of it (one
+    that starts with a dot for a dotfile's, as the shell matches those); what a variable or a
+    substitution in it may hold."""
+    if part == name:
+        return True
+    if MADE_PART.search(part):
+        return matches_one((name,), MADE_PART.sub("*", part))
+    if any(mark in part for mark in "*?["):
+        return (part[:1] == ".") == (name[:1] == ".") and matches_one((name,), part)
     return False
+
+
+def spelled_git(name: str, operands: list[str]) -> bool:
+    """Whether a command (its program, its words but options) may move, link, remove or copy a
+    .git by a spelling the shell expands: a remover's word whose last part may be `.git`, a
+    copier's or a linker's destination (or a source of one, put into `.`)."""
+    room = [LINE_FORMS]
+
+    def git_last(word: str) -> bool:
+        return any(could_be(form.rstrip("/").rsplit("/", 1)[-1], ".git")
+                   for form in brace_forms(word, room))  # fmt: skip
+
+    if name in SWAP_REMOVERS:
+        return any(git_last(word) for word in operands)
+    last = operands[-1] if len(operands) > 1 else ""
+    if last and git_last(last):
+        return True
+    return last in {".", "./"} and any(git_last(word) for word in operands[:-1])
+
+
+def checkout_swapped(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], cwd: str) -> bool:
+    """Whether a line moves, links over or removes its own folder (`cwd`, the checkout) or one
+    above it, as a `cd` before took it (`cd .. && mv api old && ln -s prod api`): its pushes,
+    after, go where the folder put there says. A word the shell makes may name it."""
+    if not cwd.startswith("/"):
+        return False
+    home = Path.home().parts[1:]
+    target = absolute_parts(path_reached(cwd, None) or (), home)
+    here = path_reached(cwd, None)
+    room = [LINE_FORMS]
+    for _, rest in commands:
+        name = program_of(rest[0]) if rest else ""
+        given = [word for word in rest[1:] if word[:1] != "-"]
+        if name in {"cd", "pushd"}:
+            here = None if given[:1] == ["-"] else path_reached(given[0] if given else "~", here)
+            continue
+        if name == "popd" or name not in SWAPPERS or here is None:
+            here = None if name == "popd" else here
+            continue
+        named = given if name in SWAP_REMOVERS else given[-1:] if len(given) > 1 else []
+        for word in named:
+            for form in brace_forms(word, room):
+                path = absolute_parts(path_reached(form, here) or (), home)
+                if (
+                    path
+                    and len(path) <= len(target)
+                    and all(
+                        could_be(part, folder) for part, folder in zip(path, target, strict=False)
+                    )
+                ):
+                    return True
+    return False
+
+
+def absolute_parts(path: tuple[str, ...], home: tuple[str, ...]) -> tuple[str, ...]:
+    """A path reached (path_reached) as the parts of its absolute path past the root (`home`:
+    the home folder's)."""
+    if not path:
+        return ()
+    return (*home, *path[1:]) if path[0] == "~" else tuple(path[1:])
 
 
 def git_replacing(name: str, operands: list[str]) -> bool:
@@ -6439,6 +6537,48 @@ WANTED: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar("WANTED
 # The line's own folder, for gh's repository there (none when the line moves: `cd`, GH_REPO), and
 # the worker's own branches (floor_shell).
 GH_HERE: contextvars.ContextVar[str] = contextvars.ContextVar("GH_HERE", default="")
+# The repository GH_REPO gives a line's gh (gh_repo_named: "owner/repo"; "" for one not read, or
+# given by an earlier line of the worker's shell: GH_REPO_EARLIER), which gh takes over the
+# folder's (QA's F3 and L-4 on 2c2d8297); None where it gives none.
+GH_REPO_NAMED: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "GH_REPO_NAMED", default=None
+)
+GH_REPO_EARLIER: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "GH_REPO_EARLIER", default=False
+)
+GH_REPO_GIVEN = re.compile(r"(?<![\w$])GH_REPO=(\"[^\"]*\"|'[^']*'|[^\s;&|)`]*)")
+
+
+def gh_repo_named(command: str) -> str | None:
+    """The repository GH_REPO gives a line's gh, as gh reads it ("owner/repo"; QA's F3: gh's
+    `{owner}/{repo}` and a PR by its number alone are GH_REPO's, the folder's only without it):
+    "" where the line names GH_REPO in a way not read (a value it makes, several, `export
+    GH_REPO` of a value set before, another host), None where it doesn't name it."""
+    if "GH_REPO" not in command:
+        return None
+    values = {value.strip("\"'") for value in GH_REPO_GIVEN.findall(command)}
+    if len(values) != 1:
+        return ""
+    return github_name(values.pop())
+
+
+def sets_gh_repo(command: str) -> bool:
+    """Whether a line may leave GH_REPO set for the lines after it in its shell (`export
+    GH_REPO=…`, `GH_REPO=…` alone, `declare -x`): Events.repo_elsewhere."""
+    if "GH_REPO" not in command:
+        return False
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True
+    for words, rest in commands:
+        if not rest and any(str(word).startswith("GH_REPO") for word in words):
+            return True  # (An assignment of its own: kept, exported if it was.)
+        if rest and program_of(rest[0]) in SETS_NAMES and any("GH_REPO" in w for w in rest):
+            return True
+    return False
+
+
 OWN_BRANCHES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "OWN_BRANCHES", default=frozenset()
 )
@@ -10273,13 +10413,17 @@ GRADLE_VALUED = frozenset({"-x", "--exclude-task", "-p", "--project-dir", "-b", 
                            "-c", "--settings-file", "-g", "--gradle-user-home", "-I",
                            "--init-script", "--include-build", "--console", "--warning-mode",
                            "-M", "--priority"})  # fmt: skip
-# A tool's switch for a dry run, read before any `--` and not turned off after (`--dry-run=false`,
-# `--no-dry-run`): where a tool has none, a word it doesn't know stops it before it publishes.
+# A tool's switch for a dry run, read before any `--` and on as the tool reads it (dry_run): where a
+# tool has none, a word it doesn't know stops it before it publishes.
 DRY_RUNS: dict[str, frozenset[str]] = {
     **dict.fromkeys(("npm", "pnpm", "bun", "cargo", "poetry", "uv", "mix", "deno", "jsr"),
                     frozenset({"--dry-run"})),
     **dict.fromkeys(("semantic-release", "release-it", "nx"), frozenset({"--dry-run", "-d"})),
 }  # fmt: skip
+
+
+DRY_ON = frozenset({"true", "1"})
+BOOLEAN_WORDS = frozenset({"true", "false", "1", "0", "yes", "no", "on", "off", "y", "n"})
 
 
 def runs_tool(words: Sequence[str]) -> list[str]:
@@ -10365,11 +10509,23 @@ def published(rest: Sequence[str]) -> str | None:
 
 def dry_run(tool: str, args: Sequence[str]) -> bool:
     """Whether a tool's publishing only shows what it would do: its dry run's switch (DRY_RUNS)
-    given before any `--`, not turned off again."""
+    given before any `--`, on as the tool reads it: alone, `=true` or `=1`, or followed by
+    `true` or `1`; another value (`--dry-run false`: npm's, pnpm's and yargs' read the word
+    after a switch as its value: QA's P-1 on 2c2d8297) or `--no-dry-run` turns it off, and the
+    last one given wins."""
+    switches = DRY_RUNS.get(tool, frozenset())
     given = list(args[: list(args).index("--")]) if "--" in args else list(args)
-    if any(word.startswith(("--dry-run=", "--no-dry-run")) for word in given):
-        return False
-    return any(word in DRY_RUNS.get(tool, ()) for word in given)
+    dry = False
+    for at, word in enumerate(given):
+        name, equals, value = word.partition("=")
+        if name == "--no-dry-run":
+            dry = False
+        elif name in switches and equals:
+            dry = value.lower() in DRY_ON
+        elif name in switches:
+            after = given[at + 1].lower() if at + 1 < len(given) else ""
+            dry = after in DRY_ON or after not in BOOLEAN_WORDS
+    return dry
 
 
 def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
@@ -10646,6 +10802,7 @@ def floor_denial(
     facts: dict[str, dict] | None = None,
     unverified: Iterable[str] = (),
     elsewhere: bool = False,
+    repo_elsewhere: bool = False,
 ) -> str | None:
     """Why no worker may do this as the owner as it is, whatever its mode (the floor above);
     None when it may. A Gated refusal waits for the owner's OK (Events makes its card); `lifted`:
@@ -10657,7 +10814,8 @@ def floor_denial(
     deleting their branch (a merge of any PR runs at once); `unverified`: those whose head can't
     be told to be (head_is_own); `repos`: the repositories
     they created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted);
-    `elsewhere`: an earlier line of its shell sent gh to another host (other_host)."""
+    `elsewhere`: an earlier line of its shell sent gh to another host (other_host);
+    `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo)."""
     if row["role"] != WORKER:
         return None
     kind = getattr(request, "kind", "")
@@ -10669,6 +10827,7 @@ def floor_denial(
         (OWN_PRS, OWN_PRS.set(frozenset(label.lower() for label in prs))),
         (UNVERIFIED_PRS, UNVERIFIED_PRS.set(frozenset(label.lower() for label in unverified))),
         (HOST_ELSEWHERE, HOST_ELSEWHERE.set(elsewhere)),
+        (GH_REPO_EARLIER, GH_REPO_EARLIER.set(repo_elsewhere)),
         (OWN_REPOS, OWN_REPOS.set(frozenset(repo.lower() for repo in repos))),
         (FACTS, FACTS.set({name.lower(): found for name, found in (facts or {}).items()})),
         (LIFTED, LIFTED.set(lifted)),
@@ -11723,7 +11882,7 @@ REPO_CREATE_VALUED = frozenset({"-d", "--description", "-h", "--homepage", "-g",
 # What may take a line's git to another folder or repository (line_remotes).
 LINE_MOVES = re.compile(r"\b(?:cd|pushd|popd|GIT_DIR|GIT_WORK_TREE)\b|\s-C\b|--git-dir|--work-tree")
 # What may take a line's gh to another repository than its folder's.
-FLOOR_MOVES = re.compile(r"\b(?:cd|pushd|popd|GH_REPO)\b")
+FLOOR_MOVES = re.compile(r"\b(?:cd|pushd|popd|GH_REPO)\b", re.IGNORECASE)  # (Read squashed.)
 REMOTES: contextvars.ContextVar[dict[str, "Remotes | None"] | None] = contextvars.ContextVar(
     "REMOTES", default=None
 )
@@ -11813,7 +11972,7 @@ def remotes_of(folder: str) -> "Remotes | None":
     return seen
 
 
-def line_remotes(command: str) -> dict[str, tuple[str, str]]:
+def line_remotes(command: str, cwd: str = "") -> dict[str, tuple[str, str]]:
     """The remotes a line adds or points elsewhere in its own folder (`git remote add <name>
     <url>`, `git remote set-url [--push] <name> <url>`, `git config` of a remote's URL or push
     URL in any scope, `gh repo create <owner/repo> --source . --remote <name>`): by name, how
@@ -11829,7 +11988,7 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
         commands = line_commands(command)
     except TooComplexError:
         return {"*": ("?", "")} if REMOTE_CHANGES.search(command) else {}
-    if repoint_unread(command, commands):
+    if repoint_unread(command, commands, cwd):
         return {"*": ("?", "")}
     added: dict[str, tuple[str, str]] = {}
 
@@ -12045,6 +12204,8 @@ def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
         and any(GIT_FOLDER_WORD.search(word) for word in rest[1:])
     ):
         return True
+    if name in SWAPPERS and spelled_git(name, [w for w in rest[1:] if w[:1] != "-"]):
+        return True  # (QA's F2 on 2c2d8297: `.[g]it`, `.g?t`, `.gi{t,}`, `$g`.)
     if tree_copied(name, rest[1:]):
         return True  # (A .git may come with a folder copied over: `cp -a ../prod/. .`.)
     if any(
@@ -12228,7 +12389,7 @@ def init_plain(words: Sequence[str]) -> bool:
 
 
 def repoint_unread(
-    command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
+    command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], cwd: str = ""
 ) -> bool:
     """Whether a line may point a remote elsewhere in a way line_remotes doesn't read (RC6-2):
     the words; a .git replaced or another repository's (git_folder_elsewhere, RC1-2); or git's
@@ -12243,6 +12404,8 @@ def repoint_unread(
     commands = list(commands)
     if any(git_folder_elsewhere(words, rest) for words, rest in commands):
         return True  # (RC1-2: a .git replaced, or another repository's.)
+    if checkout_swapped(commands, cwd):
+        return True  # (QA's F2 on 2c2d8297: the checkout itself moved, linked over.)
     if not any(GIT_WORD.search(text) and REPOINT_GIT.search(text) for text in texts):
         return False
     if any(DEFINES_FUNCTION.search(text) for text in texts):
@@ -12601,6 +12764,8 @@ def here_repo() -> str:
     """The GitHub repository gh works on in the line's folder (GH_HERE), as gh picks it: the one
     `gh repo set-default` chose, else upstream, github or origin, else its one remote; "" when
     not known."""
+    if (named := GH_REPO_NAMED.get()) is not None:
+        return named  # (GH_REPO's, as gh takes it over the folder's.)
     folder = GH_HERE.get()
     seen = remotes_of(folder) if folder else None
     if seen is None:
@@ -12670,7 +12835,7 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
         return None
     found = judged(command, cwd)
     checked = checked_branches(found)
-    added = line_remotes(command)
+    added = line_remotes(command, cwd)
     repos = {push_repo(push, added) for push in found if default_hit(push, checked, command, cwd)}
     owned = [repo_is_own(repo) for repo in repos]  # (Each asked of: GitHub's word on all.)
     if repos and "" not in repos and all(owned):
@@ -12695,6 +12860,8 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     branches = OWN_BRANCHES.set(own)
     here = GH_HERE.set(line_folder(command, cwd, unquoted))
+    named = gh_repo_named(command)
+    repo = GH_REPO_NAMED.set("" if named is None and GH_REPO_EARLIER.get() else named)
     remotes = REMOTES.set({})
     try:
         if "gh" in unquoted and (GH_WORD.search(command) or GH_WORD.search(unquoted)):
@@ -12707,6 +12874,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
         return floor_git(command, cwd, own, request, said)
     finally:
         REMOTES.reset(remotes)
+        GH_REPO_NAMED.reset(repo)
         GH_HERE.reset(here)
         OWN_BRANCHES.reset(branches)
 
@@ -12746,7 +12914,7 @@ def floor_pushes(command: str, cwd: str, own: frozenset[str], said: str) -> str 
     forced = forced_elsewhere(command, cwd, own, says=lambda _: floor_force(said), found=found)
     if forced and (reason := gated(FORCE_ELSEWHERE)):
         return reason
-    added = line_remotes(command)
+    added = line_remotes(command, cwd)
     rewrites, rewrite_said = (
         (lambda push: push.rewrites and not deletes_its_own(push, added)),
         (lambda _: floor_rewrite(said)),
@@ -12785,7 +12953,7 @@ def forced_elsewhere(
     if not forced:
         return says(command) and not found
     checked = checked_branches(found)
-    added = line_remotes(command)
+    added = line_remotes(command, cwd)
     for push in forced:
         if push.unknown or push.anonymous or push.branches is None:
             return True
