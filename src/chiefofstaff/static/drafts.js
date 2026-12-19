@@ -911,7 +911,7 @@ function commandCard(draft) {
     saysWords(target.says, target.says_note),
     wholeCommand(draft, visibleCommand(target.shown || target.command || draft.text), parts.length > 0),
     target.cwd ? el("div", { class: "note", text: `In ${target.cwd}`, title: target.cwd }) : null,
-    el("div", { class: "note", text: "Allowed once, it runs this command once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting, unless a question card of that worker's waits too: then your yes answers that question first." }),
+    el("div", { class: "note", text: `Allowed once, ${target.kind === "write" ? "its worker makes this write" : "it runs this command"} once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting, unless a question card of that worker's waits too: then your yes answers that question first.` }),
     draft.outcome ? el("div", { class: "note", text: draft.outcome }) : null,
   );
   const decide = decider(draft, node, error);

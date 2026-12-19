@@ -26,7 +26,7 @@ import unicodedata
 from typing import TYPE_CHECKING, Any
 
 from .envelope import wrap
-from .policy import FLOOR_WAIT, SAYS_FILLED, Gated
+from .policy import FLOOR_WAIT, SAYS_FILLED, Gated, write_key, write_shown
 from .roles import WORKER
 from .store import now
 
@@ -154,8 +154,9 @@ class Approvals:
         self.bus = runtime.bus
 
     def key(self, row: dict, request: Any) -> tuple[str, str] | None:
-        """What a grant and a card are for: a command (normalised) and the folder it runs in, or
-        an MCP call (its server, tool and arguments); None for anything else."""
+        """What a grant and a card are for: a command (normalised) and the folder it runs in, an
+        MCP call (its server, tool and arguments), or a write (its paths and what it writes:
+        write_key) and the worker's folder; None for anything else."""
         kind = getattr(request, "kind", "")
         if kind == "shell":
             command = normalised(str(getattr(request, "full_command_text", "") or ""))
@@ -168,6 +169,8 @@ class Approvals:
             said = json.dumps(args if args is not None else {}, sort_keys=True, ensure_ascii=False)
             server = getattr(request, "server_name", "") or ""
             return normalised(f"{server} {getattr(request, 'tool_name', '') or ''} {said}"), ""
+        if kind == "write":
+            return normalised(write_key(request)), str(row["cwd"] or "")
         return None
 
     def pending(self, session_id: str) -> list[dict]:
@@ -282,6 +285,8 @@ class Approvals:
         # line (Gated.parts: HC7-1, a gated command past a cut was never seen).
         exact = str(getattr(request, "full_command_text", "") or "") or command
         whole = exact if target["kind"] == "shell" else command
+        if target["kind"] == "write":
+            whole = write_shown(request)  # (What it does, where, and what it writes: R4.)
         target["shown"] = visible(whole)
         if parts := [visible(part) for part in refusal.parts if part.strip() != whole.strip()]:
             target["parts"] = parts

@@ -2298,17 +2298,18 @@ one the line points elsewhere, or a URL, is judged where it goes. The same tiers
 **With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
 card: a force push or a push to the default branch, `sudo`, system-level destructive commands,
 closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's MCP server; any
-merge waits for you on the PR's *Ready to merge* card. A worker's own work runs as the floor lets
-it (since 0.1.77): a force push of its own branch, a push to the default branch of a repository
-its tasks created, and closing a PR its tasks opened, or a PR or an issue of a repository they
-created, named plainly (its URL, its number with `--repo`, or its number alone in the line's
-folder).
-Writes outside its folders are refused, a file tool's move from there too, which deletes what it
-moves (the worker asks you, or adds the repository). Workers that
-read Slack can't fetch URLs without your OK, and their network reaches only GitHub when
-sandboxed. These checks read commands as text, which can't be fully
-parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
-[Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
+merge waits for you on the PR's *Ready to merge* card. A worker's own work runs as the floor lets it
+(since 0.1.77): a force push of its own branch, a push to the default branch of a repository its
+tasks created, and closing a PR its tasks opened, or a PR or an issue of a repository they created,
+named plainly (its URL, its number with `--repo`, or its number alone in the line's folder). Writes
+outside its folders wait for your OK on the same card too (since 0.1.77; refused before, and your
+yes in chat couldn't allow them), a file tool's move from there too, which deletes what it moves:
+the card shows what it writes where, and *Allow once* lets that very write run, once (the worker can
+add a repository of yours with `add_repo` instead). Workers that read Slack can't fetch URLs without
+your OK, and their network reaches only GitHub when sandboxed. These checks read commands as text,
+which can't be fully parsed: they are a best effort (a line too long or complex to check is refused,
+saying so; see [Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub
+as well.
 
 **Yolo** is on by default: workers act on their own, as in your own sessions. Choose *Ask before
 changing things* under *Workers* in Settings → General (under the choice, a line says what holds
@@ -2853,9 +2854,10 @@ the model.
   that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
   the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
   `sudo`, a download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub
-  writes but closing its own PRs and issues for your OK on a card, and refuses file edits outside a
-  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a best
-  effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
+  writes but closing its own PRs and issues for your OK on a card, file edits outside a worker's
+  folders through its agent's edit tool too (that very write, once: Chief of Staff's check, plus
+  Copilot's own, a best effort). Yolo has been on by default since 0.1.18, as your own agent
+  sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or

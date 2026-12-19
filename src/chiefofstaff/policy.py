@@ -14,6 +14,7 @@ import contextvars
 import functools
 import hashlib
 import itertools
+import json
 import os
 import re
 import shlex
@@ -5040,6 +5041,60 @@ def write_groups(request: Any) -> list[tuple[str, ...]] | None:
     return groups
 
 
+# A write as its card shows it, at most (0.1.77, R4: write_shown).
+MOST_WRITE_SHOWN = 20_000
+
+
+def write_named(request: Any) -> list[str]:
+    """The paths a write request names, each once, as given (write_groups' first readings; its
+    file when they can't be read)."""
+    groups = write_groups(request) or [
+        (str(getattr(request, "resolved_path", None) or getattr(request, "file_name", "") or ""),)
+    ]
+    return list(dict.fromkeys(group[0] for group in groups if group and group[0]))
+
+
+def write_key(request: Any) -> str:
+    """What a write is, for its card and the owner's OK of it (approvals: 0.1.77, R4): the paths
+    it names (write_named), and a digest of what it writes as its agent gives it: Copilot's diff,
+    new contents and edits, Codex's diff, Claude's tool input (`content`)."""
+    edits = [
+        edit.to_dict() if hasattr(edit, "to_dict") else edit
+        for edit in getattr(request, "file_edits", None) or []
+    ]
+    written = json.dumps(
+        [
+            str(getattr(request, "diff", "") or ""),
+            str(getattr(request, "new_file_contents", "") or ""),
+            str(getattr(request, "content", "") or ""),
+            edits,
+        ],
+        sort_keys=True,
+        default=str,
+    )
+    digest = hashlib.sha256(written.encode()).hexdigest()[:16]
+    return f"write {' '.join(write_named(request))} ({digest})"
+
+
+def write_shown(request: Any) -> str:
+    """A write as its card shows it: what it does (its intention), each path it names, and what
+    it writes (its diff, else its new contents, else its tool's input), cut past
+    MOST_WRITE_SHOWN."""
+    intention = str(
+        getattr(request, "intention", "") or getattr(request, "tool_name", "") or "Write"
+    )
+    body = next(
+        (
+            text
+            for name in ("diff", "new_file_contents", "content")
+            if (text := str(getattr(request, name, "") or ""))
+        ),
+        "",
+    )
+    shown = f"{intention}: {', '.join(write_named(request))}" + (f"\n\n{body}" if body else "")
+    return shown if len(shown) <= MOST_WRITE_SHOWN else shown[:MOST_WRITE_SHOWN] + "…"
+
+
 def checkout_holding(path: str) -> str:
     """The checkout (a folder with a `.git`) a file is in, the nearest; "" for none, or a path
     not in full."""
@@ -6101,11 +6156,9 @@ def permission_denial(
             places = [place if Path(place).is_absolute() else str(Path(cwd) / place)
                       for place in readings]  # fmt: skip
             if not any(within(place, folder) for place in places for folder in folders if folder):
-                return (
-                    f"Writing outside your working directory ({cwd}) and checkouts needs the "
-                    'owner. Ask with report(status="question"), or add_repo for another '
-                    "repository."
-                )
+                # (0.1.77, R4: a card for the owner's OK of that very write, not a refusal their
+                # yes in chat couldn't lift.)
+                return None if lifted else asked_first(OUTSIDE_WRITE.format(cwd=cwd))
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
         try:
@@ -6198,6 +6251,12 @@ def folder_repo(cwd: str) -> str:
         GH_HERE.reset(token)
 
 
+# A write outside the worker's folders, with Ask first: it waits for the owner's OK of that very
+# write on a card (0.1.77, R4); a repository of theirs is better added (add_repo: a worktree).
+OUTSIDE_WRITE = (
+    "writing outside your working directory ({cwd}) and checkouts (for another repository, "
+    "add_repo gives you a worktree of it instead)"
+)
 # What Ask first refuses as it is written (the worker writes it plainly; no OK is for a line
 # the check can't read); the rest it asks the owner first, on a card.
 ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, UNREADABLE_PUSH, FED_SCRIPT})
@@ -6325,8 +6384,9 @@ def unlifted(check: Callable[[], str | None]) -> str | None:
 # command, and nothing else could).
 FLOOR_WAIT = (
     "Waiting for the owner's OK on the card in Chief of Staff{card}: you'll be told when it's "
-    "allowed, then run the same command again. Go on meanwhile with what doesn't need it. Don't "
-    "ask them about it in chat or in a question: the card is how they answer."
+    "allowed, then run the same command (or make the same edit) again. Go on meanwhile with what "
+    "doesn't need it. Don't ask them about it in chat or in a question: the card is how they "
+    "answer."
 )
 # A change of code needs no OK the usual way (live, 0.1.57: refused, a worker gave up on a PR it
 # could have opened).

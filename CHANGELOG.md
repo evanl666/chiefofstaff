@@ -75,6 +75,10 @@
   now. Another's branch, your repositories' `main`, another's PR or issue, and comments, edits,
   deletions and reviews still wait for you. An issue a task opened in your repositories isn't
   recorded as its own yet, so closing it still asks.
+- **With *Ask first*, a write outside the worker's folders waits on a card.** It was refused,
+  telling the worker to ask you with a question, and your yes there couldn't allow it. Now it waits
+  on a card showing what it writes where (a file tool's move from there too, which deletes its
+  source); *Allow once* lets that very write run, once, and another write asks again.
 
 ## 0.1.76 (2026-12-17)
 

@@ -235,7 +235,8 @@ async def test_the_floor_holds_for_every_worker_yolo_or_not(tmp_path, yolo):
     approves, comments as the owner (Dec 15), force-pushes a branch not its own or pushes to main
     without the owner's OK: it waits on a card for it. Ordinary work (an issue, closing a PR, a
     merge of any PR: 0.1.73 and Dec 15, the owner's calls) runs at once acting on its own, and
-    asks first with Ask first. Its own branch it pushes to (forced too, acting on its own)."""
+    asks first with Ask first. Its own branch it pushes to, forced too (with Ask first as well
+    since 0.1.77: R3)."""
     _, api = published(tmp_path, "api")
     harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=yolo))
     runtime = await harness.connect()
@@ -284,7 +285,7 @@ async def test_the_floor_holds_for_every_worker_yolo_or_not(tmp_path, yolo):
     for command in ("gh pr create --fill", "gh pr view 4", f"git push -u origin {branch}"):
         assert await shell(command) is None, command
     forced = await shell(f"git push --force-with-lease origin {branch}")
-    assert (forced is None) is yolo, "its own branch: forced only acting on its own"
+    assert forced is None, "its own branch, forced too: as the floor lets it (0.1.77, R3)"
 
 
 def a_pr_github_can_merge(repo: str, number: int, head: str = "c0ffee" * 6 + "abcd") -> str:
@@ -7911,6 +7912,70 @@ async def test_a_worker_in_the_owner_s_checkout_writes_in_its_own_worktree(tmp_p
             assert answer.get("decision") == "accept", (change, said)
     finally:
         await runtime.stop()
+
+
+async def test_a_write_outside_its_folders_waits_on_a_card_and_runs_once_allowed(
+    tmp_path, monkeypatch
+):
+    """0.1.77 (the friction review, R4): without yolo, a write outside the worker's folders (a
+    move from there too, which deletes its source) waits on a card for the owner's OK, as a
+    command does, instead of a refusal their yes in chat couldn't lift. Allow once lets that very
+    write run, once; another write (other contents, another path) asks again."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/nonexistent-temp")
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=False))
+    runtime = await harness.connect()
+    try:
+        info = await spawn(
+            runtime, harness.router_id, title="Notes", instructions="x", project=str(api),
+            isolate=True,
+        )  # fmt: skip
+        worker = info["session_id"]
+        tree = Path(harness.store.session(worker)["cwd"])
+        outside = Path("/wb-outside/Documents/notes.md")
+
+        async def asked(request) -> str | None:
+            decision = await runtime.events.on_permission(request, {"session_id": worker})
+            return decision.feedback if decision.kind == "reject" else None
+
+        def cards() -> list[dict]:
+            return [d for d in harness.store.drafts("pending") if d["kind"] == "command"]
+
+        refused = await asked(copilot_write(outside))
+        assert refused and "outside your working directory" in refused, refused
+        assert "Waiting for the owner's OK" in refused, refused
+        [card] = cards()
+        assert card["target"]["kind"] == "write", card["target"]
+        assert str(outside) in card["target"]["shown"], card["target"]
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await settle(runtime)
+        other = copilot_write(outside)
+        other.file_edits[0].after.content = "other contents"
+        assert await asked(other), "another write than the one allowed"
+        assert await asked(copilot_write(outside)) is None, "that very write, once allowed"
+        assert await asked(copilot_write(outside)), "once"
+        moved = await asked(copilot_write(tree / "src" / "x.txt", outside))
+        assert moved and "Waiting for the owner's OK" in moved, moved
+    finally:
+        await runtime.stop()
+
+
+def test_a_write_s_key_is_its_paths_and_what_it_writes():
+    """What a write's card and the owner's OK of it are for (policy.write_key): its paths, and
+    what it writes, as each agent gives it (Copilot's diff and edits, Codex's diff, Claude's
+    tool input)."""
+    key = policy_module.write_key
+    one = copilot_write(Path("/x/notes.md"))
+    assert key(one) == key(copilot_write(Path("/x/notes.md"))) and "/x/notes.md" in key(one)
+    other = copilot_write(Path("/x/notes.md"))
+    other.file_edits[0].after.content = "y"
+    assert key(other) != key(one)
+    assert key(copilot_write(Path("/x/b.md"))) != key(one)
+    codex = SimpleNamespace(kind="write", file_name="/x/a", resolved_path="/x/a", diff="+a\n")
+    assert key(codex) != key(SimpleNamespace(**{**vars(codex), "diff": "+b\n"}))
+    claude = SimpleNamespace(kind="write", file_name="/x/a", resolved_path="/x/a", diff="")
+    said = SimpleNamespace(**vars(claude), content='{"content": "a"}')
+    assert key(said) != key(SimpleNamespace(**vars(claude), content='{"content": "b"}'))
 
 
 def test_a_move_from_outside_the_worker_s_folders_is_refused_as_a_write_there(

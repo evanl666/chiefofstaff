@@ -3806,6 +3806,8 @@ class ClaudeWorker:
                 resolved_path=resolved,
                 diff="",
                 intention="",
+                # (What it writes, for the owner's card and their OK of that very write: R4.)
+                content=json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str),
                 can_offer_session_approval=False,
                 tool_call_id=call,
                 tool_name=name,
