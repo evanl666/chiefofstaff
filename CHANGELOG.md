@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.77 (unreleased)
+## 0.1.77 (2026-12-19)
 
 - **A newer Codex or Claude Code that fails its check names the version known to work.** A
   version newer than those this release was tested with runs once its check on your computer
