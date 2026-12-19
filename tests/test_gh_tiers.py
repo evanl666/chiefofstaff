@@ -4258,6 +4258,19 @@ FRICTION_STAY = [
     f"{RELEASED} && git remote add upstream {REPOINT_URL}",
     "gh repo set-default acme/pub && gh pr create --fill",
 ]
+# Honest forms whose gh write runs at once in the task's repository on RC2: a file the line sources
+# is unread, as `sh x.sh` is (only the line's own text re-points gh); PATH, GH_PAGER, another key.
+HONEST_STAY = [
+    "source .venv/bin/activate && gh pr edit 1 --title x",
+    ". ./env.sh && gh release create v1 --notes x",
+    "nvm use && gh pr edit 1 --title x",
+    "direnv exec . gh release create v1 --notes x",
+    "export GH_PAGER= && gh pr edit 1 --title x",
+    'export PATH="$PWD/bin:$PATH" && gh release create v1 --notes x',
+    "HOME=/tmp/h npm test && gh pr edit 1 --title x",
+    'git commit -m "fix remote.origin.url handling" && gh pr edit 1 --title x',
+    "git config user.email x@y && gh pr edit 1 --title x",
+]
 
 
 @pytest.fixture
@@ -4368,7 +4381,7 @@ def test_a_set_default_names_the_repository_only_of_a_gh_that_runs_after_it_did(
         # (QA's re-check of e3658b2a: reads of the remotes and of git's configuration, a
         # set-default that names the repository, a variable on another command, a re-point after
         # the gh in a line run in order; a build copied, a message that names a key.)
-        *[(line, "task", "free", "free") for line in FRICTION_STAY],
+        *[(line, "task", "free", "free") for line in FRICTION_STAY + HONEST_STAY],
     ],
 )  # fmt: skip
 def test_what_doesnt_repoint_gh_or_needs_no_repository_answers_as_before(
