@@ -3540,6 +3540,14 @@ def written(command: str, cwd: str) -> tuple[bool, frozenset[str]]:
     return writes.config, frozenset(writes.names)
 
 
+def config_written(command: str, cwd: str) -> bool:
+    """Whether a line may write a file of git's configuration (written). A file of git's
+    configuration is named `…config…`, or put in a repository's own folder: a line that says
+    neither writes none, read so at once."""
+    text = squashed(command)
+    return any(part in text for part in ("config", ".git", "/git")) and written(command, cwd)[0]
+
+
 # The shell a check's command line runs in, when not bash or sh (Codex's `zsh -lc`): see
 # Tally.zsh. Set for one check (shell_denial).
 SHELL: contextvars.ContextVar[str] = contextvars.ContextVar("SHELL", default="")
@@ -3570,13 +3578,7 @@ def read_pushes(
         why = read_line(command, cwd, 0, tally)
     except TooComplexError:
         why = TOO_COMPLEX
-    # (A file of git's configuration is named `…config…`, or put in a repository's own folder:
-    # a line that says neither writes none, read so at once.)
-    text = squashed(command)
-    configured = (
-        any(part in text for part in ("config", ".git", "/git")) and written(command, cwd)[0]
-    )
-    tally.config_set = tally.config_set or configured
+    tally.config_set = tally.config_set or config_written(command, cwd)
     for push in tally.pushes:
         push.unknown = push.unknown or tally.config_set  # (Where it goes: what the line set.)
         if push.alias:  # (Which aliases there are: what the line may have set.)
@@ -6534,9 +6536,8 @@ class OwnWork:
                 if found_repo := REPO_NAMED.fullmatch(repo):
                     repo = f"{found_repo[1]}/{found_repo[2]}".lower()
                 else:
-                    repo = (
-                        "" if repo or not here or gh_repointed(command, cwd) else folder_repo(here)
-                    )
+                    chosen = gh_repoint(command, cwd)
+                    repo = "" if repo or not here or chosen == "" else chosen or folder_repo(here)
                 number = int(number_named[1])
             else:
                 return False
@@ -12813,12 +12814,9 @@ URL_REWRITE_KEY = re.compile(r"url\..+\.(?:insteadof|pushinsteadof)", re.IGNOREC
 REMOTE_CHANGES = re.compile(r"\bremote\b|insteadof|pushurl|\.url\b", re.IGNORECASE)
 
 
-def config_repoints(words: list[str]) -> list[tuple[str, str, str]]:
-    """What `git config <words>` changes of where pushes go on GitHub (line_remotes), in any
-    scope (`--global`, `--file …`) and either syntax (`git config set`): each remote whose URL or
-    push URL it sets, with how ("url", "pushurl"; "?" where it adds one, unsets or renames, sets
-    one of several, or by a value it can't read) and the URL; "*" for every remote (a URL's
-    rewrite, a section of them, an editor, a key it can't read). Reading changes nothing."""
+def config_given(words: list[str]) -> tuple[str, list[str], set[str]]:
+    """`git config <words>` read: its command (git 2.46's `get`, `set`…: CONFIG_ACTIONS; "" for
+    none), its other words but options and their values, and its options' names."""
     positional, options, at = [], set(), 0
     while at < len(words):
         word = words[at]
@@ -12830,7 +12828,24 @@ def config_repoints(words: list[str]) -> list[tuple[str, str, str]]:
             continue
         positional.append(word)
     action = positional[0] if positional[:1] and positional[0] in CONFIG_ACTIONS else ""
-    positional = positional[1:] if action else positional
+    return action, positional[1:] if action else positional, options
+
+
+def config_reads(words: list[str]) -> bool:
+    """Whether `git config <words>` only reads (`get`, `list`, CONFIG_READS; a key alone)."""
+    action, positional, options = config_given(words)
+    if action in {"list", "get"} or options & CONFIG_READS:
+        return True
+    return not action and not options & CONFIG_CHANGES and len(positional) < 2
+
+
+def config_repoints(words: list[str]) -> list[tuple[str, str, str]]:
+    """What `git config <words>` changes of where pushes go on GitHub (line_remotes), in any
+    scope (`--global`, `--file …`) and either syntax (`git config set`): each remote whose URL or
+    push URL it sets, with how ("url", "pushurl"; "?" where it adds one, unsets or renames, sets
+    one of several, or by a value it can't read) and the URL; "*" for every remote (a URL's
+    rewrite, a section of them, an editor, a key it can't read). Reading changes nothing."""
+    action, positional, options = config_given(words)
     if action in {"list", "get"} or options & CONFIG_READS:
         return []
     if action == "edit" or options & {"-e", "--edit"}:
@@ -13144,48 +13159,73 @@ def pushes_home(push: Push, added: dict[str, tuple[str, str]]) -> bool:
     return target in home or repo_is_own(target)
 
 
-# What may point gh's git at another repository, or its configuration, set before gh
-# (gh_repointed): as for a push (GIT_ELSEWHERE_NAMES), but only what changes which repository or
-# configuration git reads (`GIT_PAGER=cat gh …` changes none), and not PATH: another git there
-# is one the worker wrote, a script's, which the floor doesn't read.
+# What may point gh's git at another repository, or its configuration, set for gh or for what
+# runs after it (gh_env_repointed): as for a push (GIT_ELSEWHERE_NAMES), but only what changes
+# which repository or configuration git reads (`GIT_PAGER=cat gh …` changes none), and not PATH:
+# another git there is one the worker wrote, a script's, which the floor doesn't read.
 GH_ELSEWHERE_NAMES = re.compile(
     r"(?:HOME|XDG_CONFIG_HOME|GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*|CEILING_DIRECTORIES"
     r"|DISCOVERY_ACROSS_FILESYSTEM))="
 )
 GH_ELSEWHERE_NAME = re.compile(GH_ELSEWHERE_NAMES.pattern.removesuffix("="))
-# gh's own pick of a repository among the remotes: `gh repo set-default`, and the key it writes.
-GH_RESOLVES = re.compile(r"gh-resolved|\brepo\s+set-default\b", re.IGNORECASE)
-# The line whose gh's repository the floor reads, and its folder (floor_shell; gh_line_repointed).
+# gh's own pick of a repository among the remotes (`gh repo set-default` but as default_set reads
+# it, and the key it writes), and a file of configuration git includes, which may hold remotes:
+# in what a line runs (gh_view).
+GH_RESOLVES = re.compile(
+    r"gh-resolved|\brepo\s+set-default\b|\binclude\.path\b|\bincludeif\.", re.IGNORECASE
+)
+# What may run a line's gh after a command written after it (gh_later): a job in the background
+# (`&`, not `&&` or `|&`), a coprocess, a trap, a program setsid starts and leaves; a loop's next
+# turn, a function called later.
+GH_BACKGROUND = re.compile(r"(?<![&|])&(?!&)")
+GH_LATER = frozenset({"coproc", "trap", "setsid"})
+GH_LATER_WORDS = frozenset({"for", "while", "until", "select", "function"})
+# `git remote`'s commands that change no remote's URL (gh_reads_only): none (`-v`), the URLs
+# shown, remote-tracking branches pruned or updated, or their HEAD set; and `gh repo
+# set-default`'s options that only show its choice.
+GIT_REMOTE_READS = frozenset({"", "get-url", "show", "prune", "set-head", "update"})
+GH_DEFAULT_SHOWN = frozenset({"-v", "--view", "-h", "--help"})
+# The line whose gh's repository the floor reads, and its folder (floor_shell; here_repo).
 GH_LINE: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "GH_LINE", default=None
 )
 
 
 @functools.lru_cache(maxsize=16)
-def gh_repointed(command: str, cwd: str = "") -> bool:
-    """Whether a line may change, before its last gh, the repository gh resolves from its
-    folder's remotes (QA's R2-2 on 0.1.77 RC2: real gh 2.89.0 then deleted the owner's branch,
-    made a release in their public repository, edited their PR): in what runs up to that gh, and
-    on it, a remote added, set, renamed or removed, or a URL rewritten (line_remotes; a push URL
-    alone moves no gh); `gh repo set-default` or a `gh-resolved` key; GIT_DIR, GIT_WORK_TREE,
-    GIT_CONFIG_…, HOME or XDG_CONFIG_HOME set (gh_env_repointed); a .git replaced or the
-    checkout swapped (F2: git_replaced). True where the line can't be split so."""
+def gh_repoint(command: str, cwd: str = "") -> str | None:
+    """How a line may change the repository gh resolves from its folder's remotes (QA's R2-2 on
+    0.1.77 RC2: real gh 2.89.0 then deleted the owner's branch, made a release in their public
+    repository, edited their PR): None where it doesn't; "" where it may, which isn't known
+    then; the repository `gh repo set-default` names (gh_set_default). Read in what runs up to
+    its last gh (but a set-default), and on it; in all of a line that may run a gh after a
+    command written after it (gh_later). A remote added, set, renamed or removed, or a URL
+    rewritten (line_remotes, of gh_view: what only reads them, and a push URL alone, move no
+    gh); gh's choice otherwise, or a file included (GH_RESOLVES); a file of git's configuration
+    written (`>> .git/config`, `~/.gitconfig`: config_written); GIT_DIR, GIT_WORK_TREE,
+    GIT_CONFIG_…, HOME or XDG_CONFIG_HOME set for gh or for what runs after it
+    (gh_env_repointed); a .git replaced or the checkout swapped (F2: git_replaced). "" where
+    the line can't be split so."""
     parts = line_parts(command)
     if parts is None:
-        return True
-    ghs = [at for at, (text, _) in enumerate(parts)
-           if GH_WORD.search(text) or GH_WORD.search(squashed(text))]  # fmt: skip
+        return ""
+    sets = [default_set(text) for text, _ in parts]
+    ghs = [at for at, (text, _) in enumerate(parts) if sets[at] is None
+           and (GH_WORD.search(text) or GH_WORD.search(squashed(text)))]  # fmt: skip
     if not ghs:
-        return False
-    upto = parts[: ghs[-1] + 1]
-    before = joined_parts(upto)
-    if GH_RESOLVES.search(before) or GH_RESOLVES.search(squashed(before)):
-        return True
-    # (The remotes it changes, read whatever folder its plain `cd`s take it to: gh_folder's.)
-    unmoved = joined_parts([part for part in upto if part[0].split(None, 1)[:1] != ["cd"]])
-    if any(how != "pushurl" for how, _ in line_remotes(unmoved, cwd).values()):
-        return True
-    return git_replaced(before, cwd) or gh_env_repointed(before)
+        return None
+    later = gh_later(command)
+    end = len(parts) if later else ghs[-1] + 1
+    text = joined_parts(parts[:end])
+    if git_replaced(text, cwd) or config_written(text, cwd) or gh_env_repointed(text, later):
+        return ""
+    named = gh_set_default(parts[:end], sets[:end], later)
+    view = gh_view(joined_parts([part for at, part in enumerate(parts[:end])
+                                 if sets[at] in (None, "")]))  # fmt: skip
+    if named == "" or view is None or GH_RESOLVES.search(view):
+        return ""
+    if any(how != "pushurl" for how, _ in line_remotes(view, cwd).values()):
+        return ""
+    return named
 
 
 def joined_parts(parts: Sequence[tuple[str, str]]) -> str:
@@ -13196,25 +13236,152 @@ def joined_parts(parts: Sequence[tuple[str, str]]) -> str:
     )
 
 
-def gh_env_repointed(command: str) -> bool:
-    """Whether a line's words up to its last gh may point git at another repository or its
-    configuration, as a push's do (repoints_before_push) but by GH_ELSEWHERE_NAMES alone: set
-    before a command or on gh itself, or by one that sets or reads variables (repoints); git's
-    own commands are read by line_remotes and git_replaced."""
+def gh_later(command: str) -> bool:
+    """Whether a line may run a gh after a command written after it, so that what changes gh's
+    repository is read in all of it (gh_repoint; QA's re-check of e3658b2a: `(sleep 1; gh …) &
+    git remote set-url …`, `coproc gh …;`, `trap 'gh …' EXIT;`): a job in the background, a
+    coprocess, a trap, setsid (GH_LATER), a loop, a function (GH_LATER_WORDS, `f() {`). True
+    where it can't be read so."""
+    parsed = shell_commands(command)
+    if parsed is None or any(DEFINES_FUNCTION.search(t) for t in (command, squashed(command))):
+        return True
+    for joiner, words in parsed[0]:
+        if GH_BACKGROUND.search(joiner) or (words and words[0] in GH_LATER_WORDS):
+            return True
+        rest = unwrapped(words)[0]
+        if rest and program_of(rest[0]) in GH_LATER:
+            return True
+    return False
+
+
+def default_set(text: str) -> str | None:
+    """What a part of a line (line_parts) that is a plain `gh repo set-default` does: "-" where
+    it only shows gh's choice (`--view`), the repository it names ("owner/repo", on github.com),
+    "" otherwise (`--unset`, another host's); None where it is not one (another command; one
+    with variables set for it, a wrapper, a substitution: read as any other, GH_RESOLVES)."""
+    if "set-default" not in text:
+        return None
+    parsed = shell_commands(text)
+    if parsed is None or parsed[1] or len(parsed[0]) != 1:
+        return None
+    words = parsed[0][0][1]
+    if not words or program_of(words[0]) != "gh":
+        return None
+    path, after = gh_path(list(words[1:]))
+    if path[:2] != ["repo", "set-default"]:
+        return None
+    if GH_DEFAULT_SHOWN & set(after):
+        return "-"
+    if len(after) != 1 or not (after[0].count("/") == 1 or "github.com/" in after[0].lower()):
+        return ""
+    return github_name(after[0])
+
+
+def gh_set_default(
+    parts: Sequence[tuple[str, str]], sets: Sequence[str | None], later: bool
+) -> str | None:
+    """The repository a line's gh works on after its `gh repo set-default <repo>` (default_set:
+    `sets`, of its `parts`), as gh then takes it: None where it has none; that repository where
+    each names it, no gh runs before the first (on the folder's), and each step after it runs
+    only where it did, in its folder (joined by `&&`, none that may move the shell: a `cd`,
+    `source`, `eval`); "" otherwise (in a line that may run its gh later, too: gh_later)."""
+    named = {given for given in sets if given not in (None, "-")}
+    if not named:
+        return None
+    if later or len(named) != 1 or "" in named:
+        return ""
+    first = next(at for at, given in enumerate(sets) if given in named)
+    if any(sets[at] is None and (GH_WORD.search(text) or GH_WORD.search(squashed(text)))
+           for at, (text, _) in enumerate(parts[:first])):  # fmt: skip
+        return ""
+    if any(joiner != "&&" for _, joiner in parts[first:-1]):
+        return ""
+    for text, _ in parts[first + 1 :]:
+        parsed = shell_commands(text)
+        if parsed is None or CD_NAMED.search(squashed(text)):
+            return ""
+        for _, words in parsed[0]:
+            rest = unwrapped(words)[0]
+            if rest and program_of(rest[0]) in SHELL_READS:
+                return ""
+    return named.pop()
+
+
+def gh_view(command: str) -> str | None:
+    """What of a line may change gh's remotes, for line_remotes to read (gh_repoint): each simple
+    command it runs (line_commands: in its substitutions and scripts too), one a line, but what
+    only reads the remotes or git's configuration (gh_reads_only) and its `cd`s (gh_folder
+    follows those); each but gh and xargs without the variables set and wrappers before it, and
+    git without the options that point it at another repository (`HOME=… npm test`, `env
+    GIT_DIR=… git status`, `git --git-dir=… status`: theirs alone, as gh_env_repointed reads
+    them). None where it can't be read, or a `git init` that isn't plain may put the folder's
+    .git elsewhere (`--separate-git-dir`: init_plain)."""
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return None
+    kept: list[str] = []
+    for words, rest in commands:
+        program = program_of(rest[0]) if rest else ""
+        if (program == "cd" and words[:1] == ("cd",)) or gh_reads_only(program, rest):
+            continue
+        if program == "git":
+            sub, _, own = git_command_given(rest)
+            if sub == "init" and not init_plain(own):
+                return None
+            rest = git_here(rest)
+        alone = program not in {"", "gh"} and not unwrapped(list(words))[1]
+        kept.append(shlex.join(rest if alone else words))
+    return "\n".join(kept)
+
+
+def git_here(rest: Sequence[str]) -> tuple[str, ...]:
+    """git's words without its options that point it at another repository (`--git-dir`,
+    `--work-tree`): what it changes read as the folder's own (gh_view)."""
+    kept, at = [rest[0]], 1
+    while at < len(rest) and rest[at].startswith("-"):
+        size = 2 if rest[at] in GIT_GLOBAL_VALUED else 1
+        if rest[at].partition("=")[0] not in {"--git-dir", "--work-tree"}:
+            kept += rest[at : at + size]
+        at += size
+    return (*kept, *rest[at:])
+
+
+def gh_reads_only(program: str, rest: Sequence[str]) -> bool:
+    """Whether a command (its program, its words past env, nice…) only reads the remotes or git's
+    configuration (gh_view): `git remote` but its commands that change a remote
+    (GIT_REMOTE_READS), `git config` that reads (config_reads), `gh repo set-default --view`."""
+    if program == "git":
+        sub, _, own = git_command_given(rest)
+        if sub == "remote":
+            return next((word for word in own if word[:1] != "-"), "") in GIT_REMOTE_READS
+        return sub == "config" and config_reads(list(own))
+    if program == "gh":
+        path, after = gh_path(list(rest[1:]))
+        return path[:2] == ["repo", "set-default"] and bool(GH_DEFAULT_SHOWN & set(after))
+    return False
+
+
+def gh_env_repointed(command: str, whole: bool = False) -> bool:
+    """Whether a line's commands up to its last gh (`whole`: all of them) may point gh's git at
+    another repository or its configuration, as a push's do (repoints_before_push) but by
+    GH_ELSEWHERE_NAMES alone: set for gh (`HOME=… gh`, `env GIT_DIR=… gh`, `nice env …`; for a
+    command that runs gh, `sh -c 'gh …'`), set alone, for what runs after, or by a command that
+    sets or reads variables (`export`, `read`: repoints). Set for another command (`HOME=… npm
+    test`, `GIT_DIR=… git status`), they are its alone; git's own commands are read by
+    line_remotes and git_replaced."""
     parsed = shell_commands(command, True)
     if parsed is None:
         return True
     commands = [words for _, words in parsed[0]]
     runs = [unwrapped(list(words))[0] if words else [] for words in commands]
     ghs = [at for at, rest in enumerate(runs) if rest and program_of(rest[0]) == "gh"]
-    for words, rest in zip(commands[: ghs[-1] + 1 if ghs else None], runs, strict=False):
-        if not words:
-            continue
-        name, after = command_name(list(words))
-        given = words[: max(after - 1, 0)] if name else words  # (Assignments alone: all of them.)
-        if any(GH_ELSEWHERE_NAMES.match(word) for word in given):
-            return True
+    end = ghs[-1] + 1 if ghs and not whole else None
+    for words, rest in zip(commands[:end], runs, strict=False):
         program = program_of(rest[0]) if rest else ""
+        runs_gh = program in {"", "gh"} or (program != "git" and GH_WORD.search(" ".join(rest)))
+        if runs_gh and any(GH_ELSEWHERE_NAMES.match(w) for w in words[: len(words) - len(rest)]):
+            return True
         if program not in {"", "git", "gh"} and repoints(
             rest, GH_ELSEWHERE_NAMES, GH_ELSEWHERE_NAME
         ):
@@ -13223,9 +13390,9 @@ def gh_env_repointed(command: str) -> bool:
 
 
 def gh_line_repointed() -> bool:
-    """Whether the line whose gh's repository the floor reads may re-point it first."""
+    """Whether the line whose gh's repository the floor reads may re-point it (gh_repoint)."""
     line = GH_LINE.get()
-    return line is not None and gh_repointed(*line)
+    return line is not None and gh_repoint(*line) == ""
 
 
 def here_repo() -> str:
@@ -13234,8 +13401,8 @@ def here_repo() -> str:
     not known."""
     if (named := GH_REPO_NAMED.get()) is not None:
         return named  # (GH_REPO's, as gh takes it over the folder's.)
-    if gh_line_repointed():
-        return ""  # (The line re-points it before its gh: QA's R2-2 on 0.1.77 RC2.)
+    if (line := GH_LINE.get()) is not None and (chosen := gh_repoint(*line)) is not None:
+        return chosen  # (Re-pointed in the line, not known: QA's R2-2 on 0.1.77 RC2; or named.)
     folder = GH_HERE.get()
     seen = remotes_of(folder) if folder else None
     if seen is None:

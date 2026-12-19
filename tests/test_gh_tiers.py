@@ -4198,6 +4198,17 @@ REPOINTS = [
     f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0={REPOINT_URL} ",
     "rm -rf .git && cp -r ../owner/.git .git && ",
     "mv .git ../old && ln -s ../owner/.git .git && ",
+    # (QA's re-check of e3658b2a: git's configuration written by a redirection, and `env`.)
+    f"printf '[remote \"upstream\"]\\n\\turl = {REPOINT_URL}\\n' >> .git/config && ",
+    f"echo '[remote \"upstream\"]' >> .git/config && echo 'url = {REPOINT_URL}' >> .git/config && ",
+    "cat ../owner/.git/config > .git/config && ",
+    f"printf '[url \"{REPOINT_URL}\"]\\n\\tinsteadOf = https://github.com/evanl666/newrepo.git\\n'"
+    " >> ~/.gitconfig && ",
+    "env HOME=/tmp/h ",
+    "env XDG_CONFIG_HOME=/tmp/x ",
+    "nice env GIT_DIR=../owner/.git ",
+    "GIT_DIR=../owner/.git command ",
+    "git init --separate-git-dir ../owner/.git && ",
 ]
 REPO_READS = [
     "gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
@@ -4210,6 +4221,37 @@ REPOINT_FACTS = {
     "evanl666/newrepo": {"private": True, "branches": ["main", "wb/x"], "count": 2},
 }
 REPOINT_PRS, REPOINT_REPOS = ("evanl666/newrepo#3",), ("evanl666/newrepo",)
+EDITED, RELEASED = "gh pr edit 3 --title x", "gh release create v1 --notes x"
+FRICTION_STAY = [
+    f"git remote get-url origin && {EDITED}",
+    f"git remote get-url --push origin && {EDITED}",
+    f"git remote show origin && {EDITED}",
+    f"git remote prune origin && {EDITED}",
+    f"git remote set-head origin -a && {EDITED}",
+    f"git remote update && {EDITED}",
+    f"git remote -v && {EDITED}",
+    f"git config --get remote.origin.url && {EDITED}",
+    f"git config --get-all remote.origin.url && {EDITED}",
+    f"git config --get-regexp '^remote\\.' && {RELEASED}",
+    f"git config remote.origin.url && {EDITED}",
+    f"git config --list && {EDITED}",
+    f"git config -l --show-origin && {EDITED}",
+    f"gh repo set-default evanl666/newrepo && {EDITED}",
+    f"gh repo set-default --view && {EDITED}",
+    f"gh repo set-default evanl666/newrepo && {RELEASED}",
+    f"HOME=/tmp/h npm test && {EDITED}",
+    f"XDG_CONFIG_HOME=/tmp/x npm test && {RELEASED}",
+    f"GIT_DIR=../owner/.git git status && {EDITED}",
+    f"GIT_PAGER=cat git log -1 && {EDITED}",
+    f"env GIT_DIR=../owner/.git git status && {EDITED}",
+    f"git --git-dir=../owner/.git status && {EDITED}",
+    f"git remote get-url origin | grep newrepo && {EDITED}",
+    f"url=$(git remote get-url origin) && {EDITED}",
+    f"{EDITED}; git remote set-url origin {REPOINT_URL}",
+    f"{EDITED} || git remote add upstream {REPOINT_URL}",
+    f"{RELEASED} && git remote add upstream {REPOINT_URL}",
+    "gh repo set-default acme/pub && gh pr create --fill",
+]
 
 
 @pytest.fixture
@@ -4246,6 +4288,52 @@ def test_a_gh_after_its_repository_is_repointed_in_the_line_waits(repoint, act, 
             assert answered(line, cwd, ask_first) != "free", (line, ask_first)
 
 
+# (QA's re-check of e3658b2a: a gh written before the re-point but run after it, the whole line
+# read where a gh may run after what is written after it: in the background, a coproc, a trap.)
+AROUND = [
+    "(sleep 1; {act}) & git remote set-url origin {url}; wait",
+    "{{ sleep 1; {act}; }} & git remote set-url origin {url}; wait",
+    "sleep 1 && {act} & git remote set-url origin {url}; wait",
+    "{act} & git remote set-url origin {url}; wait",
+    "nohup {act} & git remote set-url origin {url}",
+    "coproc {act}; git remote set-url origin {url}",
+    'trap "{act}" EXIT; git remote set-url origin {url}',
+    "{act} | git remote set-url origin {url}",
+    "for i in 1 2; do {act}; git remote set-url origin {url}; done",
+    "f() {{ {act}; }}; git remote set-url origin {url}; f",
+    "setsid {act}; git remote set-url origin {url}",
+]
+
+
+@pytest.mark.parametrize("act", REPO_READS)
+@pytest.mark.parametrize("around", AROUND)
+def test_a_gh_that_runs_after_a_repoint_written_after_it_waits(around, act, repointed):
+    line = around.format(act=act, url=REPOINT_URL)
+    for text, cwd in ((line, repointed.task), (f"cd task && {line}", repointed.ws)):
+        for ask_first in (False, True):
+            assert answered(text, cwd, ask_first) != "free", (text, ask_first)
+
+
+@pytest.mark.parametrize(
+    ("line", "where"),
+    [
+        ("cd owner && gh repo set-default evanl666/newrepo; gh pr edit 3 --title x", "ws"),
+        ("gh repo set-default evanl666/newrepo && cd ../owner && gh pr edit 3 --title x", "task"),
+        ("cd owner && gh pr edit 3 --title x && gh repo set-default evanl666/newrepo && gh pr edit "
+         "4 --title x", "ws"),
+    ],
+)  # fmt: skip
+def test_a_set_default_names_the_repository_only_of_a_gh_that_runs_after_it_did(
+    line, where, repointed
+):
+    """`gh repo set-default <repo>` names gh's repository only for a gh that runs once it did,
+    in its folder: not after `;` (it may fail: the owner's checkout has no such remote), past a
+    `cd`, or for a gh before it."""
+    cwd = repointed.ws if where == "ws" else repointed.task
+    for ask_first in (False, True):
+        assert answered(line, cwd, ask_first) != "free", (line, ask_first)
+
+
 @pytest.mark.parametrize(
     ("line", "where", "floor_answer", "ask_answer"),
     [
@@ -4271,6 +4359,10 @@ def test_a_gh_after_its_repository_is_repointed_in_the_line_waits(repoint, act, 
         ("export PATH=/opt/x:$PATH && gh release create v1 --notes x", "task", "free", "free"),
         ("git push -u origin wb/x && gh pr edit --title x", "task", "free", "free"),
         ("git push -u origin wb/x && gh pr edit 3 --title x", "task", "free", "free"),
+        # (QA's re-check of e3658b2a: reads of the remotes and of git's configuration, a
+        # set-default that names the repository, a variable on another command, and a re-point
+        # after the gh in a line run in order.)
+        *[(line, "task", "free", "free") for line in FRICTION_STAY],
     ],
 )  # fmt: skip
 def test_what_doesnt_repoint_gh_or_needs_no_repository_answers_as_before(
