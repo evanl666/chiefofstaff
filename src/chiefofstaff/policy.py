@@ -10731,12 +10731,10 @@ def switched_on(args: Sequence[str], switches: frozenset[str], off: str) -> bool
     return on
 
 
-PFLAG_TRUE = frozenset({"1", "t", "T", "true", "True", "TRUE"})
-
-
 def pflag_on(args: Sequence[str], switch: str) -> bool:
-    """Whether a Go tool's switch (pflag's: its value only after `=`, as strconv.ParseBool reads
-    it, never the next word) is on, given before any `--`, the last one given winning."""
+    """Whether a Go tool's switch (pflag's: its value only after `=`, PFLAG_TRUE as
+    strconv.ParseBool reads it, never the next word) is on, given before any `--`, the last one
+    given winning."""
     on = False
     for word in args:
         if word == "--":
