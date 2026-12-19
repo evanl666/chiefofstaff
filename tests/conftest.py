@@ -755,6 +755,18 @@ def plenty_of_memory(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def no_owner_tokens(monkeypatch):
+    """No GitHub or Slack token of the machine's (shellenv.hidden) is in the environment a test
+    runs in: tests of what workers' commands see set their own. The real Copilot's contract
+    tests keep the one it signs in with."""
+    from chiefofstaff import shellenv
+
+    if os.environ.get("CHIEFOFSTAFF_TEST_COPILOT") != "1":
+        for name in shellenv.hidden(os.environ):
+            monkeypatch.delenv(name)
+
+
+@pytest.fixture(autouse=True)
 def own_code_unscanned(request, monkeypatch):
     """Chief of Staff's own code is not looked up in this machine's uv cache at each connect
     (tests of it pass `own_code` explicitly, or mark themselves `own_code`)."""

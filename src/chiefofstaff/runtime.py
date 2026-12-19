@@ -58,6 +58,7 @@ from . import (
     rules,
     selfdm,
     settings_guard,
+    shellenv,
     threads,
     updates,
 )
@@ -98,6 +99,7 @@ from .backend import (
     owner_tool_search,
     sandbox_supported,
     shell_init,
+    signs_gh_in,
     stop_background,
     switch_model,
 )
@@ -4966,22 +4968,50 @@ class Runtime:
             caches.rust_project, self.project_folders(row)
         )
 
-    async def apply_cache_env(self, row: dict, session: Any):
-        """A sandboxed worker's shell gets its tools pointed at its caches: an init script
-        Copilot sources before each of its commands (set at every open, created or resumed)."""
-        path = await self.cache_script(row)
+    async def apply_shell_script(self, row: dict, session: Any, sandbox: Any = None):
+        """A Copilot worker's shell gets its init script (shell_script), which Copilot sources
+        before each of its commands (set at every open, created or resumed). `sandbox`: its
+        session's sandbox_config, a worker's or its shepherd step's."""
+        path = await self.shell_script(row, COPILOT_AGENT, sandbox)
         try:
             if path is not None and not await shell_init(session, [str(path)]):
-                logger.warning("Worker %s's tools could not be given their caches", row["id"])
+                logger.warning("Worker %s's shell could not be given its init script", row["id"])
         except Exception:
-            logger.warning("Worker %s's tools could not be given their caches", row["id"],
+            logger.warning("Worker %s's shell could not be given its init script", row["id"],
                            exc_info=True)  # fmt: skip
 
-    async def cache_script(self, row: dict) -> Path | None:
+    async def shell_script(self, row: dict, agent: str, sandbox: Any = None) -> Path | None:
+        """A worker's init script, which its agent sources before each of its commands
+        (Copilot's session init scripts, Claude's CLAUDE_ENV_FILE): a sandboxed worker's
+        (`sandbox`: its session's) points its tools at its caches (cache_script), and every
+        worker's unsets the owner's GitHub and Slack credentials in Chief of Staff's environment
+        (shellenv), which its agent keeps. None when it has neither, or could not be made."""
+        names = shellenv.hidden(os.environ)
+        if agent == COPILOT_AGENT and sandbox is not None and signs_gh_in(sandbox):
+            # Copilot's sandbox signs gh in: not with the owner's token, with its stand-in.
+            names = [name for name in names if name != shellenv.SANDBOX_STAND_IN]
+        unset = shellenv.unset(names)
+        lines = f"{shellenv.SAID}\n{unset}\n" if unset else ""
+        if sandbox is not None:
+            return await self.cache_script(row, lines)
+        if not lines:
+            return None
+        try:
+            return await asyncio.to_thread(
+                caches.write_script, self.cache_scripts, row["id"], lines
+            )
+        except Exception:
+            logger.warning("Worker %s's shell could not be given its init script", row["id"],
+                           exc_info=True)  # fmt: skip
+            return None
+
+    async def cache_script(self, row: dict, more: str = "") -> Path | None:
         """A sandboxed worker's init script, which points its tools at its caches (made at every
-        open; its temporary folder and links first): its path, None when it could not be made.
-        Workers' caches are filled from the owner's soon after."""
+        open; its temporary folder and links first), and then has `more`: its path, None when it
+        could not be made. Workers' caches are filled from the owner's soon after."""
         found = self.cache_plan(row)
+        if more:
+            found = replace(found, text=found.text + more)
         path = None
         try:
             path = await asyncio.to_thread(caches.prepare, found, row["id"], self.cache_scripts)
@@ -8941,11 +8971,12 @@ class Runtime:
             if (
                 agent == "claude"
                 and row["role"] == WORKER
-                and options.get("sandbox")
-                and (script := await self.cache_script(row))
+                and not placed
+                and (script := await self.shell_script(row, agent, options.get("sandbox")))
             ):
-                # Its commands' caches, as a Copilot worker's: the same init script, which
-                # Claude sources before each command (CLAUDE_ENV_FILE).
+                # Its init script, as a Copilot worker's (a sandboxed one's caches, the owner's
+                # GitHub and Slack credentials unset), which Claude sources before each command
+                # (CLAUDE_ENV_FILE).
                 options["env_file"] = str(script)
         # A helper's fresh run on another agent has an id of its own (Tools.rerun_special).
         rerun = self.store.get(f"rerun:{row['id']}") if create and agent != COPILOT_AGENT else ""
@@ -9056,9 +9087,10 @@ class Runtime:
                     f"“{row['title']}” wasn't opened, so that none of its commands runs without "
                     f"Chief of Staff's checks: {exc}"
                 ) from exc
-        if agent == COPILOT_AGENT and row["role"] == WORKER and "sandbox_config" in options:
-            # (A worker's sandbox, or its shepherd step's.)
-            await self.apply_cache_env(row, session)
+        if agent == COPILOT_AGENT and row["role"] == WORKER and self.special(row) not in TOOLLESS:
+            # Its init script: a sandbox's caches (a worker's, or its shepherd step's), and the
+            # owner's GitHub and Slack credentials unset.
+            await self.apply_shell_script(row, session, options.get("sandbox_config"))
         session_id = row["id"]
         loop = self.loop or asyncio.get_running_loop()
 

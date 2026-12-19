@@ -45,6 +45,7 @@ each turn refused (usageLimitExceeded), the window at 100% in account/rateLimits
 
 import asyncio
 import contextlib
+import fnmatch
 import json
 import os
 import re
@@ -1157,14 +1158,16 @@ class Server:
         if decision.get("decision") != "accept":
             return
         process = await asyncio.create_subprocess_shell(
-            command, cwd=self.threads[thread_id]["cwd"], start_new_session=True
-        )
+            command, cwd=self.threads[thread_id]["cwd"], env=command_environment(config),
+            start_new_session=True,
+        )  # fmt: skip
         await process.wait()
 
     async def terminal(self, thread_id, turn_id, item, command) -> asyncio.Task:
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=self.threads[thread_id]["cwd"],
+            env=command_environment(self.threads[thread_id].get("config") or {}),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
@@ -1419,6 +1422,20 @@ def ended(how: str):
     if path := os.environ.get("FAKE_CODEX_ENDS"):
         with Path(path).open("a") as file:
             file.write(how + "\n")
+
+
+def command_environment(config: dict) -> dict:
+    """A command's environment, as Codex makes it (shell_environment_policy, 0.173.0 and 0.178.0
+    checked): the app-server's, without the names its `exclude` patterns match (case-insensitive;
+    the thread's table merged over the owner's, FAKE_CODEX_CONFIG, key by key)."""
+    owner = nested(json.loads(os.environ.get("FAKE_CODEX_CONFIG") or "{}"))
+    policy = merged(owner, nested(config)).get("shell_environment_policy") or {}
+    patterns = [str(pattern).upper() for pattern in policy.get("exclude") or []]
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not any(fnmatch.fnmatchcase(name.upper(), pattern) for pattern in patterns)
+    }
 
 
 def shell_off(config: dict) -> bool:

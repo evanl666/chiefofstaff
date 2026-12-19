@@ -25,6 +25,14 @@
   the next waits twice as long, up to 30 minutes, and the pace you set comes back with the first
   one that works. The log says a streak once, and if Slack fails for 30 minutes, Home says so
   once. 60 s stays: a search answers in seconds, and these were Slack's own stalls.
+- **Workers' commands no longer see your GitHub or Slack tokens.** A `GH_TOKEN`, `GITHUB_TOKEN`,
+  `COPILOT_GITHUB_TOKEN` or Slack token in the environment you start Chief of Staff from reached
+  workers' commands on Codex and Claude, and on Copilot outside its sandbox, where any script could
+  read it. Now no worker's command sees them, on any agent, nor a variable that holds a GitHub or
+  Slack token under another name (Homebrew's `HOMEBREW_GITHUB_API_TOKEN`, say). Copilot, Codex,
+  Claude and your MCP servers still sign in with them, and gh and git in a worker sign in through
+  gh's own login, as before. If a `GH_TOKEN` is your only sign-in to gh, run `gh auth login` once
+  so that workers' gh keeps working.
 
 ## 0.1.76 (2026-12-17)
 

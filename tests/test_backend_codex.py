@@ -1347,6 +1347,59 @@ async def test_a_codex_thread_has_no_terminal_to_type_into_as_read_back(tmp_path
         await codex.stop()
 
 
+async def test_a_codex_workers_commands_never_see_the_owners_github_or_slack_tokens(
+    tmp_path, monkeypatch
+):
+    """0.1.77 (QA, again in 0.1.76): a GitHub or Slack token in the environment Chief of Staff
+    started in reached a Codex worker's commands as it was (`env | grep ghp_` printed it, and a
+    script reads it). Its app-server keeps them (an MCP server of the owner's may sign in with
+    one); the commands of every thread, made or resumed, leave them out, by name or by a token's
+    form, after the owner's own exclusions. The rest of the environment is as it was."""
+    github = "ghp_" + "a1B2" * 9
+    tokens = {
+        "GH_TOKEN": github,
+        "GITHUB_TOKEN": github,
+        "GH_ENTERPRISE_TOKEN": github,
+        "COPILOT_GITHUB_TOKEN": github,
+        "SLACK_BOT_TOKEN": "xoxb-1234-5678-abcdefgh",
+        "HOMEBREW_GITHUB_API_TOKEN": github,  # By its form.
+        "TEAM_HOOK": "https://hooks.slack.com/services/T0/B0/abc",
+    }
+    for name, value in tokens.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PLAIN_SETTING", "kept")
+    monkeypatch.setenv("OWNERS_OWN", "left out by the owner")
+    owner = {"shell_environment_policy": {"exclude": ["OWNERS_*"]}}
+    monkeypatch.setenv("FAKE_CODEX_CONFIG", json.dumps(owner))
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        session, turn = await opened(codex, tmp_path)
+        await session.send("Run the shell command `env > made.txt`.")
+        await turn.wait()
+        resumed = await codex.resume_session(session.session_id, on_permission_request=approve)
+        again = Turn(resumed)
+        await resumed.send("Run the shell command `env > resumed.txt`.")
+        await again.wait()
+    finally:
+        await codex.stop()
+    for name in ("made.txt", "resumed.txt"):
+        text = (tmp_path / name).read_text()
+        seen = {line.split("=", 1)[0] for line in text.splitlines() if "=" in line}
+        assert not seen & set(tokens), (name, sorted(seen & set(tokens)))
+        assert github not in text and "xoxb-" not in text, name
+        assert "PLAIN_SETTING=kept" in text.splitlines(), name
+        assert "OWNERS_OWN" not in seen, "the owner's own exclusions stay"
+    (start,) = [
+        json.loads(line)["params"]["config"]["shell_environment_policy"]
+        for line in log.read_text().splitlines()
+        if json.loads(line).get("method") == "thread/start"
+    ]
+    assert start["exclude"][0] == "OWNERS_*" and set(tokens) <= set(start["exclude"])
+
+
 async def test_input_typed_into_a_terminal_is_refused_when_codex_asks(codex, tmp_path):
     """Should a Codex setup ask about what is typed into a terminal (an approval of kind
     writeStdin, whose command is the terminal's), it is refused, and the worker hears why."""

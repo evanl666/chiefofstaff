@@ -60,7 +60,7 @@ from uuid import uuid4
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 from copilot.tools import ToolInvocation
 
-from . import agents, codex_check
+from . import agents, codex_check, shellenv
 from .backend import (
     ATTACHED,
     AgentUpdatedError,
@@ -2044,6 +2044,14 @@ class CodexBackend:
         # gives the worker, PATH as it is, as a Copilot worker's commands do (macOS's login
         # shell puts the system's folders first: another `python3`). The owner's decision.
         config["allow_login_shell"] = False
+        if hidden := shellenv.hidden(os.environ):
+            # The owner's GitHub and Slack credentials in Chief of Staff's environment: its
+            # app-server keeps them (an MCP server's sign-in may read one), its commands never
+            # see them (0.173.0 and 0.178.0, checked), nor what the owner's own patterns leave
+            # out (the table is merged, its list replaced).
+            excluded = mapping(owner.get("shell_environment_policy")).get("exclude")
+            own = [p for p in excluded if isinstance(p, str)] if isinstance(excluded, list) else []
+            config["shell_environment_policy"] = {"exclude": list(dict.fromkeys(own + hidden))}
         if provided:
             # Codex merges these into the owner's own servers, as Copilot does its session's.
             config["mcp_servers"] = dict(provided)
