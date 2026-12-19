@@ -1417,6 +1417,9 @@ def test_a_push_after_the_checkouts_git_is_swapped_by_a_spelling_waits(swap, pus
         "cp README.md docs/ && git push origin main",
         "rm -rf node_modules/.cache && npm ci && git push origin main",
         "cat .gitignore && git push origin main",
+        "cp -f ../prod/README.md . && git push origin main",
+        "cd .. && cp notes.md taskm/ && cd taskm && git push origin main",
+        "mv docs/a.md taskm-notes.md && git push origin main",
     ],
 )
 def test_a_push_after_ordinary_deletions_still_runs(command, task_main):

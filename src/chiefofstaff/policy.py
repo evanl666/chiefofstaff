@@ -4797,9 +4797,10 @@ def spelled_git(name: str, operands: list[str]) -> bool:
 
 
 def checkout_swapped(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], cwd: str) -> bool:
-    """Whether a line moves, links over or removes its own folder (`cwd`, the checkout) or one
-    above it, as a `cd` before took it (`cd .. && mv api old && ln -s prod api`): its pushes,
-    after, go where the folder put there says. A word the shell makes may name it."""
+    """Whether a line moves away or removes its own folder (`cwd`, the checkout) or one above it,
+    as a `cd` before took it (`cd .. && mv api old && ln -s prod api`): its pushes, after, go
+    where the folder put there then says. A word the shell makes may name it; a copy or a link
+    into the folder (`cp ../notes.md .`) leaves it in place."""
     if not cwd.startswith("/"):
         return False
     home = Path.home().parts[1:]
@@ -4812,10 +4813,10 @@ def checkout_swapped(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
         if name in {"cd", "pushd"}:
             here = None if given[:1] == ["-"] else path_reached(given[0] if given else "~", here)
             continue
-        if name == "popd" or name not in SWAPPERS or here is None:
+        if name == "popd" or name not in SWAP_REMOVERS or here is None:
             here = None if name == "popd" else here
             continue
-        named = given if name in SWAP_REMOVERS else given[-1:] if len(given) > 1 else []
+        named = given[:-1] if name == "mv" else given  # (A move's sources; what else removes.)
         for word in named:
             for form in brace_forms(word, room):
                 path = absolute_parts(path_reached(form, here) or (), home)
