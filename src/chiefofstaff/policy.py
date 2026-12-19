@@ -11385,8 +11385,8 @@ def repoints_before_push(command: str) -> bool:
         if any(GIT_ELSEWHERE_NAMES.match(word) for word in given):
             return True  # (PATH, HOME, GIT_… set: another git, or its configuration elsewhere.)
         if at in pushes:
-            if any(MADE_UP in word or (word.startswith("GIT_") and "=" in word) for word in words):
-                return True  # (`GIT_COMMON_DIR=… git push`, `env GIT_DIR=… git push`.)
+            if any(MADE_UP in word or GIT_ELSEWHERE_NAMES.match(word) for word in words):
+                return True  # (`GIT_COMMON_DIR=… git push`, `env PATH=… git push`, `env -S`.)
             continue
         if name and repoints(unwrapped(list(words))[0]):
             return True

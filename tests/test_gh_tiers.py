@@ -2080,6 +2080,10 @@ REPOINTED_BEFORE = [
     "mapfile -t PATH < ./newpath; git push origin main",
     "declare -n r=PATH; r=./b; git push origin main",
     "typeset -n r=PATH; export r=./b && git push origin main",
+    # (And PATH or HOME given the push by env: as before it, QA's note on I1-1.)
+    "env PATH=./b git push origin main",
+    "env -S 'PATH=./b git' push origin main",
+    "env HOME=/tmp/x git push --force origin wb/x",
     # (An upstream set: where a push with no remote named goes.)
     "git branch -u prod/main && git push",
     "git checkout -t prod/main && git push origin main",
