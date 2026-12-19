@@ -736,8 +736,9 @@ that read Slack, except on Codex):
 - On Copilot they never see your GitHub token and can't use your keychain: git and gh sign in
   through Copilot's local proxy with stand-in values. Claude's sandbox leaves the keychain, where gh
   keeps its login, reachable on macOS; Chief of Staff refuses a command that prints a token. A
-  `GH_TOKEN` or `GITHUB_TOKEN` you start Chief of Staff with reaches no worker's commands, sandboxed
-  or not (below).
+  `GH_TOKEN` or `GITHUB_TOKEN` you start Chief of Staff with is kept out of every worker's commands'
+  environment, sandboxed or not (below), and in Copilot's and Claude's sandbox a command can't read
+  it in its agent's own process either (`ps` shows no other process's environment there).
 - On macOS, Copilot workers use `gh` in it once Copilot's certificate is trusted: while the sandbox
   is on, Copilot runs workers and the certificate isn't trusted, Settings → General → Workers →
   *Advanced* opens by itself with a line saying so and *Trust the sandbox's certificate*, which
@@ -2254,14 +2255,22 @@ pattern may print one (`env | grep ghp_`); so does a token's variable only teste
 token can't be taken back once it is in a conversation, so no card or yes lifts this. It is a check
 on the text of the worker's commands, not a wall: a worker runs as your account and can read what
 you can, and a way to print a credential the check doesn't know runs. Chief of Staff puts no token
-in a worker's environment (gh and git sign in as gh is signed in), and the GitHub and Slack tokens
-in the environment it started with reach no worker's commands, on any agent, sandboxed or not:
-`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`,
-`COPILOT_GITHUB_TOKEN`, a `GH_`, `GITHUB_` or `SLACK_` variable named as a secret
-(`SLACK_BOT_TOKEN`), and any variable holding a GitHub or Slack token (`HOMEBREW_GITHUB_API_TOKEN`).
-Copilot, Codex, Claude and your MCP servers still sign in with them: Codex leaves them out of its
-commands' environment, and Copilot and Claude unset them in the script they source before each
-command. A token your shell's own startup files export (zsh's `~/.zshenv`, which Codex's commands
+in a worker's environment (gh and git sign in as gh is signed in), and keeps the GitHub and Slack
+tokens of the environment it started with out of the environment of every worker's commands, on any
+agent, sandboxed or not: `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+`GITHUB_ENTERPRISE_TOKEN` and `COPILOT_GITHUB_TOKEN`; a `GH_`, `GITHUB_` or `SLACK_` variable named
+as a secret (`SLACK_BOT_TOKEN`); and any other variable whose value holds a GitHub token of today's
+forms (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) or a Slack token or webhook
+(`HOMEBREW_GITHUB_API_TOKEN`), but git's `GIT_CONFIG_…` variables, which git reads in pairs. An old
+40-character token under another name (`OLD_PAT`) isn't recognised, and on Copilot and Claude a name
+the shell can't unset (npm's `//registry/:_authToken`) stays. Copilot, Codex, Claude and your MCP
+servers still sign in with them (a `GH_TOKEN`, `GITHUB_TOKEN` or `COPILOT_GITHUB_TOKEN` takes over
+Copilot's sign-in: Copilot prefers it to the login it keeps): Codex leaves them out of its commands'
+environment, and Copilot and Claude unset them in the script they source before each command. That
+is the commands' own environment: a command can still read the tokens from its agent's own process
+(`ps eww` run from a script: the floor refuses it only written in the line), and the OS sandbox is
+what stops that (in Copilot's and Claude's, `ps` shows no other process's environment; Codex workers
+have none). A token your shell's own startup files export (zsh's `~/.zshenv`, which Codex's commands
 read) is set again there. Known gaps: a path the line makes as it runs (a variable, a substitution,
 a link it makes, `CDPATH`), a relative name after a `cd` it can't follow or that climbs from the
 worker's own folder (`cd ../../..`), a relative name read by a redirection after a `cd`, a tool that

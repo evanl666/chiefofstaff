@@ -26,14 +26,20 @@
   the next waits twice as long, up to 30 minutes, and the pace you set comes back with the first
   one that works. The log says a streak once, and if Slack fails for 30 minutes, Home says so
   once. 60 s stays: a search answers in seconds, and these were Slack's own stalls.
-- **Workers' commands no longer see your GitHub or Slack tokens.** A `GH_TOKEN`, `GITHUB_TOKEN`,
-  `COPILOT_GITHUB_TOKEN` or Slack token in the environment you start Chief of Staff from reached
-  workers' commands on Codex and Claude, and on Copilot outside its sandbox, where any script could
-  read it. Now no worker's command sees them, on any agent, nor a variable that holds a GitHub or
-  Slack token under another name (Homebrew's `HOMEBREW_GITHUB_API_TOKEN`, say). Copilot, Codex,
-  Claude and your MCP servers still sign in with them, and gh and git in a worker sign in through
-  gh's own login, as before. If a `GH_TOKEN` is your only sign-in to gh, run `gh auth login` once
-  so that workers' gh keeps working.
+- **Workers' commands no longer inherit your GitHub or Slack tokens.** A `GH_TOKEN`, `GITHUB_TOKEN`,
+  `COPILOT_GITHUB_TOKEN` or Slack token in the environment you start Chief of Staff from was in the
+  environment of workers' commands on Codex and Claude, and on Copilot outside its sandbox, where
+  any script could read it. Now it's kept out of their environment on every agent, and so is a
+  variable holding a GitHub token of today's forms (`ghp_…`, `github_pat_…`) or a Slack token or
+  webhook under another name (Homebrew's `HOMEBREW_GITHUB_API_TOKEN`, say). Git's own `GIT_CONFIG_…`
+  variables and an old 40-character token under another name stay as they are. A command can still
+  read the tokens from its agent's own process (`ps eww` in a script), as it can whatever your
+  account can reach: the OS sandbox stops that (in Copilot's and Claude's, `ps` shows no other
+  process's environment). Copilot, Codex, Claude and your MCP servers still sign in with them, and a
+  `GH_TOKEN` there (or `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`) takes over Copilot's sign-in: Copilot
+  prefers it to the login it keeps. gh and git in a worker sign in through gh's own login, as
+  before. If a `GH_TOKEN` is your only sign-in to gh, run `gh auth login` once so that workers' gh
+  keeps working.
 - **A push after a test or a build runs at once again.** Since 0.1.75 a push to a default branch, or
   a force push, waited for your OK in a line where any command before it could write files:
   `uv run pytest -q && git push origin main` in a repository the task created, or

@@ -2,12 +2,14 @@
 
 Each agent's own process keeps the owner's environment, without Chief of Staff's own variables:
 Copilot, Codex and Claude sign in with what is there, and so do the MCP servers they start. A
-worker's commands (its shell, and every script it runs) don't see the owner's GitHub and Slack
-credentials in it: with one, a script acts on GitHub or Slack as the owner, past Chief of Staff's
-checks of its commands. Its gh and git sign in without them (gh's own login, git's credential
-helper; a sandboxed Copilot worker's through Copilot's proxy). Each agent leaves them out its own
-way: Codex by the thread's shell_environment_policy (CodexBackend.thread_config), Copilot and
-Claude by the init script sourced before each command (Runtime.shell_script).
+worker's commands (its shell, and every script it runs) don't get the owner's GitHub and Slack
+credentials in their environment: with one, a script acts on GitHub or Slack as the owner, past
+Chief of Staff's checks of its commands. (A command can still read its agent's own process
+environment, `ps eww`, where no OS sandbox stops it.) Its gh and git sign in without them (gh's
+own login, git's credential helper; a sandboxed Copilot worker's through Copilot's proxy). Each
+agent leaves them out its own way: Codex by the thread's shell_environment_policy
+(CodexBackend.thread_config), Copilot and Claude by the init script sourced before each command
+(Runtime.shell_script).
 """
 
 from __future__ import annotations
