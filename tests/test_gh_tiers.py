@@ -1222,6 +1222,14 @@ def test_the_pr_of_a_branch_not_its_own_is_edited_with_the_owners_ok(checkout):
     assert isinstance(reason, policy.Gated) and "editing a PR" in reason, reason
 
 
+def test_a_pr_of_a_repository_its_task_created_is_edited_at_once(america):
+    """Any PR of a repository its tasks created is its own: by number, or not named (the PR of
+    the folder's branch, its `main` there too)."""
+    mine = ("evanl666/america-life",)
+    for command in ("gh pr edit --title x", "gh pr edit 3 --title x"):
+        assert floor(command, america, own=("x",), repos=mine) is None, command
+
+
 def test_an_mcp_edit_of_a_pr_its_tasks_opened_runs_another_waits(checkout):
     row = {"role": "worker", "slack": 0, "cwd": str(checkout)}
 

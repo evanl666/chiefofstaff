@@ -7559,15 +7559,20 @@ MCP_PR_STATE = frozenset({"owner", "repo", "pullNumber", "state", "draft", "revi
 def pr_edit_refusal(words: list[str]) -> str | None:
     """`gh pr edit`'s PR by these words: named plainly (pr_label), by its number alone in the
     line's folder's repository (here_repo), or not named, the PR of the folder's branch (its own
-    when the branch is: OWN_BRANCHES, current_branches), or named by that branch; pr_edited."""
+    when the branch is: OWN_BRANCHES, current_branches; or in a repository its tasks created), or
+    named by that branch; pr_edited."""
     named, repo, _ = pr_words(words, PR_EDIT_VALUED)
     label = pr_label(named, repo)
     if not label and not repo and len(named) == 1 and (number := PR_NUMBERED.fullmatch(named[0])):
         label = f"{here}#{int(number[1])}".lower() if (here := here_repo()) else ""
     if not label and not repo and not HOST_ELSEWHERE.get():
         folder = GH_HERE.get()
-        if not named and folder and current_branches(folder) & OWN_BRANCHES.get():
-            return None  # (The PR of its own branch.)
+        if (
+            not named
+            and folder
+            and (current_branches(folder) & OWN_BRANCHES.get() or here_repo() in OWN_REPOS.get())
+        ):
+            return None  # (The PR of its own branch, or of a repository its tasks created.)
         if len(named) == 1 and named[0] in OWN_BRANCHES.get():
             return None
     return pr_edited(label)
