@@ -11192,13 +11192,13 @@ WRITES_READ: contextvars.ContextVar[bool] = contextvars.ContextVar("WRITES_READ"
 # program, an archive). 0.1.77 (the owner's call: many checks add friction; the floor reads
 # command lines, not what their programs write, as with a script): such a push, free alone, runs
 # after a test, a build, an edit or a copy too. It waits for one OK only where the line's own words
-# may point git elsewhere first: an assignment of PATH, HOME, XDG_… or GIT_… (a GIT_… prefix, or a
-# word made as it runs, on the push itself too), a command whose name the line makes up, git
-# beyond its ordinary work (GIT_WORK, a plain init among it: a clone, `update-ref`,
-# `symbolic-ref`…), an upstream set, a rebase that runs commands (repoints_before_push). A
-# remote's or its URL's change is read where it points (line_remotes) or waits (REPOINT_WORDS); a
-# .git named, or a tree copied over the checkout, waits (git_folder_elsewhere); git's
-# configuration written to its files, too (Writes).
+# may point git elsewhere first: an assignment of PATH, HOME, XDG_… or GIT_… (by `export` and the
+# like too; a GIT_… prefix, or a word made as it runs, on the push itself), git's path set by hand
+# (`hash -p`), a command whose name the line makes up, git beyond its ordinary work (GIT_WORK, a
+# plain init among it: a clone, `update-ref`, `symbolic-ref`…), an upstream set, a rebase that
+# runs commands (repoints_before_push). A remote's or its URL's change is read where it points
+# (line_remotes) or waits (REPOINT_WORDS); a .git named, or a tree copied over the checkout, waits
+# (git_folder_elsewhere); git's configuration written to its files, too (Writes).
 GIT_WORK = frozenset(
     "add commit status log diff show fetch pull checkout switch restore reset rm mv stash tag "
     "rev-parse describe merge rebase cherry-pick ls-files branch push remote config init "
@@ -11228,6 +11228,8 @@ UPSTREAM_SETS = {
 GIT_ELSEWHERE_NAMES = re.compile(
     r"(?:PATH|path|fpath|FPATH|HOME|ZDOTDIR|BASH_ENV|ENV|XDG_\w*|GIT_\w*)="
 )
+# The shell's commands that set variables given as words (`export PATH=…`, `declare -x HOME=…`).
+SETS_VARIABLES = frozenset({"export", "declare", "typeset", "local", "readonly"})
 
 
 def git_command_given(rest: Sequence[str]) -> tuple[str, list[str], Sequence[str]]:
@@ -11268,21 +11270,30 @@ def repoints_before_push(command: str) -> bool:
             if any(MADE_UP in word or (word.startswith("GIT_") and "=" in word) for word in words):
                 return True  # (`GIT_COMMON_DIR=… git push`, `env GIT_DIR=… git push`.)
             continue
-        if name and git_repoints(unwrapped(list(words))[0]):
+        if name and repoints(unwrapped(list(words))[0]):
             return True
     return False
 
 
-def git_repoints(rest: Sequence[str]) -> bool:
+def repoints(rest: Sequence[str]) -> bool:
     """Whether a command (past env, nice, xargs…) may point a later push elsewhere: one whose
-    name the line makes up; git beyond its ordinary work (GIT_WORK), an init that isn't plain, an
-    upstream set (UPSTREAM_SETS) or a rebase that runs commands; find running git or a made-up
-    name."""
+    name the line makes up; the shell's own commands that set PATH, HOME, XDG_… or GIT_…
+    (`export`, `declare -x`, `readonly`…: SETS_VARIABLES) or git's path (`hash -p`); git beyond
+    its ordinary work (GIT_WORK), an init that isn't plain, an upstream set (UPSTREAM_SETS) or a
+    rebase that runs commands; find running git or a made-up name."""
+    rest = list(rest)
+    while rest and program_of(rest[0]) == "builtin":
+        rest = rest[1:]
     if not rest:
         return False
     if MADE_UP in rest[0]:
         return True
     program = program_of(rest[0])
+    if program in SETS_VARIABLES:
+        return any(GIT_ELSEWHERE_NAMES.match(word) for word in rest[1:])
+    if program == "hash":  # (`hash -p ./g git`: git's path, given.)
+        given = any(word[:1] == "-" and "p" in word[1:] for word in rest[1:])
+        return given and any(program_of(word) == "git" or MADE_UP in word for word in rest[2:])
     if program == "find":
         return any(
             word in FIND_EXECS

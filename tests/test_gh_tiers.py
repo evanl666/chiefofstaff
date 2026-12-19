@@ -2041,6 +2041,13 @@ REPOINTED_BEFORE = [
     "PATH=./b:$PATH; git push origin main",
     "HOME=/tmp/x; git push origin main",
     "XDG_CONFIG_HOME=/tmp/x; git push --force origin wb/x",
+    # (Set by the shell's own commands too, or git's path given by hand: another git.)
+    "export PATH=./b:$PATH && git push origin main",
+    "declare -x PATH=./b:$PATH; git push origin main",
+    "typeset -x HOME=/tmp/x; git push origin main",
+    "readonly PATH=./b; git push --force origin wb/x",
+    "builtin export GIT_DIR=../prod/.git; git push origin main",
+    "hash -p ./g git && git push origin main",
     # (An upstream set: where a push with no remote named goes.)
     "git branch -u prod/main && git push",
     "git checkout -t prod/main && git push origin main",
@@ -2103,6 +2110,9 @@ WRITES_BEFORE_RUN = [
     "git clean -fdx && git push --force-with-lease origin wb/x",
     "git -c user.name=bot -c user.email=bot@example.com commit -qm init && git push -u origin main",
     "git log --oneline -3 | cat && git push origin main",
+    "export NODE_ENV=production && npm run build && git push origin main",
+    "export PATH; git push origin main",
+    "hash -r && git push origin main",
 ]
 
 

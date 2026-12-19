@@ -2833,10 +2833,11 @@ the model.
   `remote.`, `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or
   `remote` run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by
   `env -S`, or in a function or an alias the line defines; or a line whose own words may point
-  git elsewhere before the push: `PATH`, `HOME`, `XDG_…` or `GIT_…` set (on the push too), an
-  upstream set (`git branch -u`, `checkout -t`, `fetch --set-upstream`), git beyond its ordinary
-  work (`clone`, `symbolic-ref`, `update-ref`, a rebase that runs commands, an `init` that puts its
-  `.git` elsewhere, copies templates or makes it bare), a command whose name the line makes up.
+  git elsewhere before the push: `PATH`, `HOME`, `XDG_…` or `GIT_…` set (by `export` and the
+  like too, or on the push), git's path set by `hash -p`, an upstream set (`git branch -u`,
+  `checkout -t`, `fetch --set-upstream`), git beyond its ordinary work (`clone`, `symbolic-ref`,
+  `update-ref`, a rebase that runs commands, an `init` that puts its `.git` elsewhere, copies
+  templates or makes it bare), a command whose name the line makes up.
   What a test, a build or another program before the push writes isn't read (since 0.1.77; 0.1.75
   and 0.1.76 held the push for it): as with a script, the OS sandbox contains it. Its card says it
   waits for what runs before it, and the worker is told to run the push in a line of its own, where
