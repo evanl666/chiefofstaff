@@ -393,9 +393,12 @@ async def test_claudes_plan_is_read_by_a_process_started_for_it_at_most_each_few
     clock = Clock(monkeypatch)
     _, runs = claude_on_path
     claude_usage(monkeypatch, seven_day=(44, 0))
-    _, runtime, _, _ = await claude_worker(tmp_path)
+    _, runtime, worker, _ = await claude_worker(tmp_path)
     try:
-        await runtime.workers.release_idle(time.time() + 86400)
+        # Its turn's end taken by Chief of Staff too (its session.idle, handled a loop iteration
+        # after the backend's end of it): till then it is at work, and is rightly not let go of.
+        await until(lambda: not runtime.states[worker].busy)
+        assert await runtime.workers.release_idle(time.time() + 86400) == [worker]
         await settle(runtime)
         claude, _ = runtime.connection("claude")
         assert claude and not [w for w in getattr(claude, "workers", {}).values() if w.alive()]
