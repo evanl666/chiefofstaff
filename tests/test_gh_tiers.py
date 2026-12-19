@@ -1312,6 +1312,37 @@ def test_a_push_after_a_cd_joined_by_a_semicolon_says_to_join_them(tmp_path):
     assert isinstance(reason, policy.Gated) and "your tasks didn't create" in reason, reason
 
 
+# Found in the 0.1.77 round (on 0.1.76 too): a bare push, or one of `HEAD`, after a line copies
+# another repository's .git in (or a folder a .git comes with) pushed that one's checked-out branch,
+# its main, while the floor read the branch from the folder's HEAD as it was before the line ran
+# (its own), and let it run. Its branch is not known then: it waits on a card showing the line.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp -r ../prod/.git . && git push",
+        "rm -rf .git && cp -r ../prod/.git . && git push",
+        "cp -a ../prod/. . && git push",
+        "cp -r ../prod/.git . && git push -u origin HEAD",
+    ],
+)
+def test_a_bare_push_after_its_git_is_replaced_waits_on_a_card(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and policy.UNREADABLE_PUSH in reason, (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "cp -r src/ build/ && git push",
+        "cp -a dist/. public/ && git push",
+        "tar -xzf site.tgz -C public && git push",
+        "npm run build && git push",
+    ],
+)
+def test_a_bare_push_after_a_copy_elsewhere_runs(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
     for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
         assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command

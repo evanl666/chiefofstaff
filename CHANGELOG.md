@@ -124,6 +124,12 @@
   `updatePullRequest`, which names a PR by its node, waits. Labels and reviewers keep running at
   once through the API and the MCP server. A private `gh repo create` runs at once and becomes the
   task's own, and CI (`gh run`, `gh workflow`) runs at once, in either mode, as before.
+- **A push after a `.git` copied into the checkout waits on a card.**
+  `cp -r ../prod/.git . && git push` (or a folder copied over the checkout,
+  `rsync -a ../template/ .`, an archive extracted there, then a push that names no branch or `HEAD`)
+  pushed the copied repository's checked-out branch, its main, while the floor read the branch from
+  the checkout as it was before the line ran (0.1.76 too). Its branch isn't known then: it waits for
+  your OK on a card showing the line. A copy elsewhere (`cp -r src/ build/`) runs as before.
 - **Refusals say what to do instead.** A name the shell makes (`g${X}it`) says to name the program
   as itself; git configuration that runs a command says to run git without it (a pager, an editor or
   `ssh` given plain words runs); a line Chief of Staff failed to check says it is Chief of Staff's

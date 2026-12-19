@@ -4677,7 +4677,7 @@ def bare_reading(
     if push.bare_check and new not in checked.get(push.bare_in, set()):
         new, also, unknown = push.alt_new, also | push.alt_also, push.alt_unknown
     base = {new} if new else branches_of(push.bare_in)
-    if unknown or not base:
+    if unknown or not base or (not new and git_replaced(command)):
         return base | also, True, False
     if not (push.configured or push.mapped):
         return base | also, False, bool(also - base)
@@ -4701,6 +4701,72 @@ def bare_reading(
     definite = sent(base)
     extra = sent(also) - definite
     return definite | extra, False, bool(extra)
+
+
+# What may replace a folder's own .git before a bare push (git_replaced): its own .git named
+# (`.git`, `./.git`, or its HEAD, config, refs), a whole .git (`../prod/.git`), a copier (which
+# writes only its last word), and a line that may (a .git named, a tree copier).
+OWN_GIT = re.compile(r"(?:\./)?\.git(?:/(?:HEAD|config|packed-refs|refs(?:/.*)?))?/?")
+WHOLE_GIT = re.compile(r"(?:^|/)\.git/?$")
+COPIERS_INTO = frozenset({"cp", "gcp", "scp", "rsync", "ditto", "install"})
+MAY_REPLACE_GIT = re.compile(
+    r"\.git(?![\w-])|(?<![\w.-])(?:cp|gcp|scp|rsync|ditto|cpio|pax|unzip|tar|gtar|bsdtar|find)"
+    r"(?![\w.-])"
+)
+
+
+@functools.lru_cache(maxsize=32)
+def git_replaced(command: str) -> bool:
+    """Whether a line may replace its folder's own .git (git_replacing), or copies a folder a .git
+    may come with into it (tree_copied, copied_here): a bare push's branch, read from the
+    folder's HEAD as it is before the line runs, isn't known then (found in 0.1.77's round:
+    `cp -r ../prod/.git . && git push` pushed prod's main, read as the worker's own branch). A
+    file read out of a .git (`cp .git/config config.bak`), a build's copy elsewhere
+    (`cp -r src/ build/`), are not."""
+    if not MAY_REPLACE_GIT.search(command):
+        return False
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True
+    for _, rest in commands:
+        name = program_of(rest[0]) if rest else ""
+        if not name or name == "git" or name in GIT_FOLDER_READS:
+            continue
+        if name not in TARS and git_replacing(name, [w for w in rest[1:] if w[:1] != "-"]):
+            return True
+        if tree_copied(name, rest[1:]) and copied_here(name, rest[1:]):
+            return True
+    return False
+
+
+def git_replacing(name: str, operands: list[str]) -> bool:
+    """Whether a command (its program, its words but options) may replace its folder's own .git:
+    a whole .git put into the folder (`cp -r ../prod/.git .`, `mv`, `ln`), a copier's last word
+    its own .git (OWN_GIT), any other's word naming it (`rm -rf .git`, `sed -i … .git/config`)."""
+    last = operands[-1] if len(operands) > 1 else ""
+    if last in {".", "./"} and any(WHOLE_GIT.search(word) for word in operands[:-1]):
+        return True
+    if name in COPIERS_INTO:
+        return OWN_GIT.fullmatch(last) is not None
+    return any(OWN_GIT.fullmatch(word) for word in operands)
+
+
+def copied_here(name: str, arguments: Sequence[str]) -> bool:
+    """Whether a tree copy (tree_copied) may land in the line's own folder: a copier's last word
+    but its options `.` or `./`, an archive extracted with no other folder given (`-C`,
+    `--directory`); another (find's `-exec`) read so."""
+    if name in TARS:
+        for at, word in enumerate(arguments):
+            if word in {"-C", "--directory"}:
+                return arguments[at + 1 : at + 2] in (["."], ["./"])
+            if word.startswith("--directory="):
+                return word.partition("=")[2] in {".", "./"}
+        return True
+    if name in TREE_COPIERS or name in RECURSIVE_COPIERS:
+        operands = [word for word in arguments if word[:1] != "-"]
+        return bool(operands) and operands[-1] in {".", "./"}
+    return True
 
 
 def pushes_default(command: str, cwd: str = "") -> bool:

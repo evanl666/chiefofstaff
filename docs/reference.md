@@ -2880,6 +2880,10 @@ the model.
   (since 0.1.77; 0.1.75 and 0.1.76 held the push for it): as with a script, the OS sandbox contains
   it. Its card says it waits for what runs before it, and the worker is told to run the push in a
   line of its own, where it's judged as any push is. A push of the worker's own branch runs as ever.
+  A push that names no branch (or `HEAD`) after the line copies a `.git` into its folder, or a
+  folder or an archive a `.git` may come with (`cp -r ../prod/.git .`, `rsync -a ../template/ .`),
+  waits for your OK, its branch not known (since 0.1.77; a copy elsewhere, `cp -r src/ build/`,
+  runs).
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for workers
   that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
   the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
