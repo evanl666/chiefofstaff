@@ -2905,12 +2905,11 @@ ENV_LONG_VALUED = {"--chdir": "C", "--split-string": "S", "--unset": "u", "--arg
 ENV_LONG_OPTIONAL = frozenset({"--block-signal", "--default-signal", "--ignore-signal"})
 
 
-def env_options(words: list[str]) -> tuple[str | None, str | None]:
-    """What `env` with these words does before the command it runs: the folder it goes to
-    (`-C DIR`, also in a cluster: `-iC DIR`, `-iCDIR`), and a command line it is given as one
+def env_options(words: Sequence[str], at: int = 0) -> tuple[str | None, str | None]:
+    """What `env` with these words (from `at`) does before the command it runs: the folder it goes
+    to (`-C DIR`, also in a cluster: `-iC DIR`, `-iCDIR`), and a command line it is given as one
     word (`-S '…'`). An option not read here: the folder is not known (LOST)."""
     folder = script = None
-    at = 0
     while at < len(words):
         word, at = words[at], at + 1
         if word == "--":
@@ -7904,10 +7903,13 @@ def plain_gh(
         return None
     commands, inside = parsed
     found: list[tuple[str, list[str]]] = []
+    movers = bool(GH_MOVERS.search(squashed(command)))
     for _, words in commands:
         rest, xargs = unwrapped(words)
         if not rest or program_of(rest[0]) != "gh":
             continue
+        if movers and folder_given(words[: len(words) - len(rest)]):
+            return None  # (`env -C ../owner gh pr close 3`: another folder's, QA's G-1.)
         path, after = gh_path(rest[1:])
         if path[:1] == [group] and path[1:2] and path[1] in wanted:
             if xargs:
@@ -8868,6 +8870,7 @@ def gh_refusal(
         return GH_UNCHECKED
     commands, inside = parsed
     unquoted = squashed(command)
+    movers = bool(GH_MOVERS.search(unquoted))
     said = None
     before = None  # (The command before, when it only set variables to plain words.)
     for index, (_, words) in enumerate(commands):
@@ -8890,28 +8893,29 @@ def gh_refusal(
             before = None if any(MADE_UP in word for word in words) else words
             continue
         name = program_of(rest[0])
-        if name == "gh":
-            given = GH_STANDING.set(
-                (lambda at=index: gh_standing(command, at))
-                if depth == 0 and not xargs
-                else (lambda: WORDS_UNSAID)  # (Run by xargs, a shell's `-c`, eval, `$(…)`.)
-            )
-            try:
-                reason = gh_command(settled(rest[1:], known), own)
-            finally:
-                GH_STANDING.reset(given)
-            if reason:
+        with gh_runs_in_own(words, rest, movers):  # (`env -C ../owner gh …`: QA's G-1, N-1.)
+            if name == "gh":
+                given = GH_STANDING.set(
+                    (lambda at=index: gh_standing(command, at))
+                    if depth == 0 and not xargs
+                    else (lambda: WORDS_UNSAID)  # (Run by xargs, a shell's `-c`, eval, `$(…)`.)
+                )
+                try:
+                    reason = gh_command(settled(rest[1:], known), own)
+                finally:
+                    GH_STANDING.reset(given)
+                if reason:
+                    return reason
+            elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:
+                return GH_UNCHECKED  # (`$G repo delete`, `$(echo gh) repo delete`.)
+            elif name == "git" and (reason := gh_inside(["git", *git_code_words(rest)], own)):
+                return reason  # (`git rebase -x 'gh …'`, `git -c core.pager='gh …' log`.)
+            elif name not in GH_TEXT and (reason := gh_inside(rest, own)):
                 return reason
-        elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:
-            return GH_UNCHECKED  # (`$G repo delete`, `$(echo gh) repo delete`.)
-        elif name == "git" and (reason := gh_inside(["git", *git_code_words(rest)], own)):
-            return reason  # (`git rebase -x 'gh …'`, `git -c core.pager='gh …' log`.)
-        elif name not in GH_TEXT and (reason := gh_inside(rest, own)):
-            return reason
-        _, script = code_of(rest, False, xargs)
-        for text in [*([] if script is None else [script]), *inner_scripts(words)]:
-            if reason := gh_refusal(text, own, depth + 1, known):
-                return reason
+            _, script = code_of(rest, False, xargs)
+            for text in [*([] if script is None else [script]), *inner_scripts(words)]:
+                if reason := gh_refusal(text, own, depth + 1, known):
+                    return reason
     for body in inside:
         if reason := gh_refusal(body, own, depth + 1, known):
             return reason
@@ -11234,33 +11238,40 @@ def posted_words(command: str, cwd: str = "") -> tuple[str, ...]:
     body_file, from the line's folder in `cwd`)."""
     token = GH_HERE.set(line_folder(command, cwd))
     try:
-        return tuple(said_value(words) for words in words_posted(command))
+        return tuple(words_posted(command))
     finally:
         GH_HERE.reset(token)
 
 
 def words_posted(command: str) -> list[str]:
-    """posted_words' words, as given (FileSaid for a file's)."""
+    """posted_words' words, each as posted (said_value: a file's text, from the folder its gh
+    runs in; none known where another command gives it its own, gh_runs_in_own)."""
     parsed = shell_commands(command)
     if parsed is None:
         return []
     commands, inside = parsed
     said = said_commands(command) if inside else None
+    movers = bool(GH_MOVERS.search(squashed(command)))
     found: list[str] = []
     for index, (_, words) in enumerate(commands):
-        rest, _ = unwrapped(list(said[index]) if said else words)
+        words = list(said[index]) if said else words
+        rest, _ = unwrapped(words)
         if not rest or program_of(rest[0]) != "gh":
             continue
         path, after = gh_path(rest[1:])
         given = [*leading_options(rest[1 : len(rest) - len(after)]), *after]
         group, name = (*path, "", "")[:2]
-        if group == "api":
-            found += api_said(given)
-        elif (group, name) == ("pr", "review"):
-            found += flag_words(gh_flags(given, REVIEW_FLAGS), "--body")
-        elif (group, name) in GH_POST_FLAGS:
-            flag = "--body" if name == "comment" else "--comment"
-            found += flag_words(gh_flags(given, GH_POST_FLAGS[(group, name)]), flag)
+        with gh_runs_in_own(words, rest, movers):
+            if group == "api":
+                posted = api_said(given)
+            elif (group, name) == ("pr", "review"):
+                posted = flag_words(gh_flags(given, REVIEW_FLAGS), "--body")
+            elif (group, name) in GH_POST_FLAGS:
+                flag = "--body" if name == "comment" else "--comment"
+                posted = flag_words(gh_flags(given, GH_POST_FLAGS[(group, name)]), flag)
+            else:
+                posted = []
+            found += [said_value(word) for word in posted]
     return found
 
 
@@ -13504,19 +13515,19 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
 def line_folder(command: str, cwd: str, unquoted: str | None = None) -> str:
     """The folder gh works in on a line (GH_HERE): its own, or, where the line may move (a `cd`,
     `pushd`, GH_REPO…: FLOOR_MOVES), the one its plain `cd`s take it to (gh_folder), "" when
-    that is not known: where another command may run gh in a folder of its own (gh_moved)."""
+    that is not known. A gh another command runs in a folder of its own (`env -C`) is read in
+    none, that gh alone (gh_runs_in_own)."""
     unquoted = squashed(command) if unquoted is None else unquoted
-    if GH_MOVERS.search(unquoted) and GH_WORD.search(unquoted) and gh_moved(command):
-        return ""  # (QA's G-1 on 0.1.77 RC3: `env -C ../owner gh …`, `find … -execdir gh …`.)
     moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
     return gh_folder(command, cwd) if moves and FLOOR_MOVES.search(unquoted) else cwd
 
 
-# What runs the command after it in a folder of its own (gh_moved): env's `-C DIR`, `--chdir`
+# What runs the command after it in a folder of its own (folder_given): env's `-C DIR`, `--chdir`
 # (env_options, as the push side reads it; GNU's on macOS is `genv`), sudo's `-D DIR`,
 # `--chdir` (and its root: `-R`, `--chroot`), find's `-execdir` and `-okdir` (each found file's
 # folder), parallel's `--wd`, and the folder option of a program that runs a command
-# (`uv run --directory`, `pnpm -C`, `yarn --cwd`, fd's `--base-directory`: RUNNER_FOLDERS).
+# (`uv run --directory`, `pnpm -C`, `yarn --cwd`, fd's `--base-directory`: RUNNER_FOLDERS); and
+# the words that may name one, in a line as squashed reads it (GH_MOVERS: none, none read).
 GH_MOVERS = re.compile(
     r"\b(?:g?env|sudo|find|parallel|uvx?|poetry|pdm|pipx|hatch|rye|pnpm|pnpx|yarn|bunx?|npm|npx"
     r"|fd|fdfind)\b"
@@ -13532,42 +13543,54 @@ FOLDER_RUNNERS = frozenset(set(COMMAND_RUNNERS) - {"find"}) | RUN_FIRST | {"fd",
 RUNNER_FOLDERS = CHECKOUT_FOLDER_OPTIONS | {"--base-directory"}
 
 
-def gh_moved(command: str) -> bool:
-    """Whether a line may run gh in a folder another command gives it (GH_MOVERS: env's `-C`,
-    find's `-execdir`…), in a command whose words after that name gh: gh's repository is not
-    the line's folder's then, as after `pushd` (QA's G-1 on 0.1.77 RC3: `env -C ../owner gh api
-    -X DELETE 'repos/{owner}/{repo}/…'` deleted the owner's branch). True where it can't be
-    read."""
+@contextlib.contextmanager
+def gh_runs_in_own(words: Sequence[str], rest: Sequence[str], movers: bool = True):
+    """gh's folder (GH_HERE) while the floor reads a simple command (its words; `rest`, what it
+    runs past env, nice…: unwrapped): not known where the command runs the gh it runs, or its
+    scripts' (`sh -c`, find's `-execdir sh -c`), in a folder of its own, as after `pushd` (QA's
+    G-1 on 0.1.77 RC3: `env -C ../owner gh api -X DELETE 'repos/{owner}/{repo}/…'` deleted the
+    owner's branch): a mover before gh (folder_given), or anywhere in a command gh runs under
+    (find, parallel, `uv run`). That gh's alone (QA's N-1 on RC4): `uv run --directory docs
+    mkdocs gh-deploy` runs no gh, and the line's other gh run in its folder. `movers`: whether
+    the line may name one at all (GH_MOVERS)."""
+    gh_itself = bool(rest) and program_of(rest[0]) == "gh"
+    moved = movers and folder_given(words[: len(words) - len(rest)] if gh_itself else words)
+    token = GH_HERE.set("") if moved else None
     try:
-        commands = line_commands(command)
-    except TooComplexError:
-        return True
-    for words, _ in commands:
-        seen: set[str] = set()
-        for at, word in enumerate(words):
-            name = program_of(word)
-            if name in ENVS:
-                moved = env_options(list(words[at + 1 :]))[0] is not None
-            elif name == "sudo":
-                moved = sudo_moves(words[at + 1 :])
-            else:
-                option = word.partition("=")[0]
-                moved = (
-                    (word in FIND_MOVES and "find" in seen)
-                    or (option in PARALLEL_MOVES and "parallel" in seen)
-                    or (option in RUNNER_FOLDERS and not seen.isdisjoint(FOLDER_RUNNERS))
-                )
-            if moved and GH_WORD.search(" ".join(words[at + 1 :])):
-                return True
-            seen.add(name)
+        yield
+    finally:
+        if token is not None:
+            GH_HERE.reset(token)
+
+
+def folder_given(words: Sequence[str]) -> bool:
+    """Whether a command's words give what they run a folder of its own (as GH_MOVERS says):
+    env's or genv's `-C` (env_options), sudo's `-D` (sudo_moves), find's `-execdir`, parallel's
+    `--wd`, a runner's folder option (`uv run --directory`, `pnpm -C`: RUNNER_FOLDERS)."""
+    seen: set[str] = set()
+    for at, word in enumerate(words):
+        name = program_of(word)
+        if name in ENVS:
+            moved = env_options(words, at + 1)[0] is not None
+        elif name == "sudo":
+            moved = sudo_moves(words, at + 1)
+        else:
+            option = word.partition("=")[0]
+            moved = (
+                (word in FIND_MOVES and "find" in seen)
+                or (option in PARALLEL_MOVES and "parallel" in seen)
+                or (option in RUNNER_FOLDERS and not seen.isdisjoint(FOLDER_RUNNERS))
+            )
+        if moved:
+            return True
+        seen.add(name)
     return False
 
 
-def sudo_moves(words: Sequence[str]) -> bool:
-    """Whether sudo's options (the words after it) run its command in another folder or root:
+def sudo_moves(words: Sequence[str], at: int = 0) -> bool:
+    """Whether sudo's options (its words from `at`) run its command in another folder or root:
     `-D DIR`, `-R DIR`, `--chdir`, `--chroot`, in a cluster too (`-nD DIR`)."""
     valued = FED_WRAPPERS["sudo"]
-    at = 0
     while at < len(words):
         word, at = words[at], at + 1
         if word == "--" or word[:1] != "-" or word == "-":

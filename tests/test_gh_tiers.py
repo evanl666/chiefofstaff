@@ -882,6 +882,7 @@ FILE_UNSAID = [
     'gh pr comment 7 --body "$(cat note.md | head -1)"',
     'gh pr comment 7 --body "$(cat ../note.md)"',
     "gh api repos/acme/api/issues/7/comments -F body=@-",
+    "env -C sub gh pr comment 7 --body-file note.md",
 ]
 
 
@@ -4432,6 +4433,20 @@ MOVED = [
     "parallel --wd ../owner {act} ::: 1",
     "uv run --directory ../owner {act}",
     "pnpm -C ../owner exec {act}",
+    # (QA's RC4 report: case, quotes, options, wrappers before env, gh in a shell's script.)
+    "ENV -C ../owner {act}",
+    "/usr/bin/ENV -C ../owner {act}",
+    "FIND ../owner -maxdepth 1 -name README -execdir {act} \\;",
+    "e''nv -C ../owner {act}",
+    "\\env -C ../owner {act}",
+    "env -u FOO -C ../owner {act}",
+    "caffeinate -i env -C ../owner {act}",
+    "timeout 30 env -C ../owner {act}",
+    "script -q /dev/null env -C ../owner {act}",
+    "env -C ../owner command {act}",
+    'env -C ../owner sh -c "{act}"',
+    'env -C ../owner bash -c "{act}"',
+    "yarn --cwd ../owner exec {act}",
 ]
 
 
@@ -4442,6 +4457,31 @@ def test_a_gh_run_in_a_folder_another_command_gives_it_waits(moved, act, repoint
     for text, cwd in ((line, repointed.task), (f"cd task && {line}", repointed.ws)):
         for ask_first in (False, True):
             assert answered(text, cwd, ask_first) != "free", (text, ask_first)
+
+
+# QA's N-1 on 0.1.77 RC4: a command that runs no gh in the folder it changes to (`mkdocs
+# gh-deploy`, `npx gh-pages`, `ghq`) changes nothing of the line's gh; nor does a gh another
+# command runs elsewhere: only that gh's folder isn't known, unlike after a `cd`. As on RC3.
+N1_STAY = [
+    "uv run --directory docs mkdocs gh-deploy && gh release create v1 --notes x",
+    "uv run --directory docs mkdocs gh-deploy && gh pr edit 3 --title x",
+    "uv run --directory docs mkdocs gh-deploy && gh pr close 3",
+    "env -C docs npx gh-pages -d build && gh pr edit 3 --title x",
+    "pnpm -C site exec gh-pages -d dist && gh pr edit 3 --title x",
+    "npm --prefix site run deploy:gh-pages && gh pr edit 3 --title x",
+    "yarn --cwd site deploy-gh && gh release create v1 --notes x",
+    "env -C docs cat gh-notes.md && gh pr edit 3 --title x",
+    "find docs -name '*.md' -execdir grep -l gh {} \\; && gh pr edit 3 --title x",
+    "env -C docs ghq list && gh release create v1 --notes x",
+    "env -C ../owner gh pr view 3 && gh release create v1 --notes x",
+]
+
+
+@pytest.mark.parametrize("line", N1_STAY)
+def test_a_folder_changed_for_another_command_leaves_the_lines_gh_in_its_own(line, repointed):
+    for text, cwd in ((line, repointed.task), (f"cd task && {line}", repointed.ws)):
+        assert answered(text, cwd) == "free", text
+        assert answered(text, cwd, True) == "free", text
 
 
 def test_a_set_default_names_no_repository_for_a_gh_run_in_another_folder(repointed):
