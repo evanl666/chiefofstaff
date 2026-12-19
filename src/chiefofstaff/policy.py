@@ -4826,6 +4826,25 @@ GH_METHOD = re.compile(r"(?:^|\s)(?:-X|--method)[\s=]*([A-Za-z]+)")
 GH_FIELDS = re.compile(r"(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)")
 
 
+def gh_api_said(command: str) -> list[str]:
+    """What each `gh api` write of a line does, for Ask first's card (the owner's real counts,
+    0.1.77): its method and endpoint (`POST repos/o/r/labels`), saying where gh sends a POST of
+    itself (fields or a body given: `-X GET` reads)."""
+    said: list[str] = []
+    for match in GH_API.finditer(command):
+        arguments = match.group(1)
+        try:
+            words = shlex.split(arguments)
+        except ValueError:
+            words = arguments.split()
+        method, endpoint, fields, _, inputs, _ = gh_api_options(words)
+        if method.upper() in GH_API_READS or not (method or fields or inputs):
+            continue
+        implied = "" if method else " (fields given: gh sends a POST; `-X GET` reads)"
+        said.append(f"{(method or 'POST').upper()} {endpoint or '?'}{implied}")
+    return said or ["a write it can't read whole"]
+
+
 def gh_api_writes(command: str) -> bool:
     """gh api defaults to POST as soon as fields or an input body are given."""
     for match in GH_API.finditer(command):
@@ -6259,7 +6278,7 @@ OUTSIDE_WRITE = (
 )
 # What Ask first refuses as it is written (the worker writes it plainly; no OK is for a line
 # the check can't read); the rest it asks the owner first, on a card.
-ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, UNREADABLE_PUSH, FED_SCRIPT})
+ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, FED_SCRIPT})
 
 
 def asked_first(reason: str) -> str:
@@ -6297,10 +6316,7 @@ def shell_denial(
     if first:
         return first
     if gh_api_writes(command):
-        return (
-            "writing to GitHub through gh api (with -f/-F fields gh sends a POST: to read, add "
-            "-X GET)"
-        )
+        return f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
     if reads_slack and getattr(request, "possible_urls", None):
         return "network access from a worker that can read Slack"
     return None
@@ -7743,8 +7759,8 @@ API_DEFAULT_COMMIT = (
     "a commit to the default branch of a repository your tasks didn't create (through gh api)"
 )
 GH_API_UNREAD = (
-    "a GraphQL request the floor can't read (its query from a file, a variable or `--input`): put "
-    "the query in the command itself (`-f query='…'`)"
+    "a GraphQL request the floor can't read (its query from a file, a variable or `--input`), its "
+    "card showing the line (written in the command itself, `-f query='…'`, it is read as any other)"
 )
 GQL_VARIABLES = (
     "a GraphQL mutation with variables (`$name`) in its text, which the floor can't tell from "
@@ -7936,16 +7952,16 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
     comment, review or approval whose words aren't all in the command (RC5-2), are refused,
     saying how to write them."""
     if body:
-        return GH_API_UNREAD
+        return gated(GH_API_UNREAD)  # (0.1.77, R12: its card shows the line.)
     named = any(field.partition("=")[0] == "operationName" for field in fields)
     query = None
     for each in fields:  # (The query's variables can't make it a mutation.)
         key, given, value = each.partition("=")
         if not given or UNSETTLED.search(key):
-            return GH_API_UNREAD
+            return gated(GH_API_UNREAD)
         if key == "query":
             if value.startswith("@") or GH_QUERY_SUBSTITUTED.search(value):
-                return GH_API_UNREAD
+                return gated(GH_API_UNREAD)
             query = value
     if query is None:
         return None  # (GitHub answers with an error: nothing written.)
@@ -7954,7 +7970,7 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
         return gated(GQL_UNREAD)  # (Its text is in the line: its card shows it.)
     if not found:
         if UNSETTLED.search(query) and (named or not GH_QUERY_START.match(query)):
-            return GH_API_UNREAD  # ($name: a GraphQL variable, or the shell's.)
+            return gated(GH_API_UNREAD)  # ($name: a GraphQL variable, or the shell's.)
         return None
     # (A review's event, in the query or given a variable of it.)
     values = [each.partition("=")[2] for each in fields]
@@ -8538,6 +8554,12 @@ GH_WRITES = {
                 "field-create", "field-delete"},
     "ssh-key": {"add", "delete"}, "gpg-key": {"add", "delete"}, "agent-task": {"create"},
 }  # fmt: skip
+# A package manager's commands, which a split name's next word may be (`$PKG install`, `$PM add`,
+# `$PM run build`) without its program being gh's group (0.1.77, R15: maybe_tool read them as gh
+# extension's or ssh-key's).
+PACKAGE_VERBS = frozenset(
+    {"install", "uninstall", "add", "remove", "upgrade", "update", "run", "exec"}
+)
 # A git configuration key given with `-c` (`core.pager=…`).
 GIT_KEY = re.compile(r"[A-Za-z][\w-]*(?:\.[^=\s]+)+")
 # Options of git or gh that take the word after them (skipped to find their command).
@@ -8844,7 +8866,7 @@ def maybe_tool(words: list[str], split: bool = False, named: bool = True) -> str
             if unlifted(lambda: gh_command([command, *rest], OWN_BRANCHES.get()))
             else None
         )
-    if split and any(command in group for group in GH_WRITES.values()):
+    if split and command not in PACKAGE_VERBS and any(command in g for g in GH_WRITES.values()):
         return MAYBE_TOOL
     return None
 
@@ -12150,7 +12172,7 @@ def floor_pushes(command: str, cwd: str, own: frozenset[str], said: str) -> str 
     ):
         return reason
     if pushes_unknown(command, cwd):
-        return UNREADABLE_PUSH
+        return gated(UNREADABLE_PUSH)  # (0.1.77, R12: its card shows the line.)
     return None
 
 

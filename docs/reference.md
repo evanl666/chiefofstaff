@@ -2241,27 +2241,29 @@ worker's gh gets that account's token the way Chief of Staff tells it
 (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
 a repository the same line clones.
 
-**A line the check can't read is refused as it is written** (a push whose branch the command
-doesn't say plainly, a command name the shell makes as it runs, code piped into a shell in a line
-that names gh, a push, git's configuration or a credential, or that decodes it first, git
-configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
-file): the worker writes it plainly, and then it is read as any other. Other code a shell is fed
-(an installer, `curl … | sh`; `source <(npm completion)`) runs, as a script does (since 0.1.77);
-so does a line too long to read in time (over 500,000 characters: a big heredoc writing a file),
-unless its text names gh, a push, git's configuration, the environment printed (`env` alone or by
-its path, `env -0`, `ps eww`), a credential or a file that keeps one (`.ssh/`, `.docker/config`,
-`.aws/`, `.npmrc`…), a package published or a release tool (`semantic-release`, `goreleaser`,
-`np`), or the home folder deleted (`rm`, `find … -delete`, `rmtree`): then it is refused, to be
-split into shorter commands. A line nested too deep to read is refused, whatever it names.
-The floor reads command lines, not scripts or the files they write (into `.git`, a hooks folder
-or git's global configuration too): the OS sandbox is what contains those. A function's body and
-an alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
-`function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
-x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole
-is refused. An alias that names gh is refused as it is written, made by `alias` or by setting
-bash's `BASH_ALIASES` (`BASH_ALIASES[g]='gh auth'`, then `g token`).
-Quoted shell words and heredocs don't exempt a command from inspection; for literal examples in
-documentation, the agent's file edit tool in a writable checkout is used instead.
+**A line the check can't read is refused as it is written** (a command name the shell makes as it
+runs, given git's push or gh's words that write, code piped into a shell in a line that names gh, a
+push, git's configuration or a credential, or that decodes it first, git configuration that runs a
+command, gh or git copied or renamed): the worker writes it plainly, and then it is read as any
+other. A push whose branch the command doesn't say plainly (`git push origin "$BRANCH"`) and a
+GraphQL query read from a file, a variable or `--input` wait for your OK on a card showing the line
+instead, and a package manager's command under a name the line doesn't set (`$PKG install`,
+`$PM run build`) runs (since 0.1.77). Other code a shell is fed (an installer, `curl … | sh`;
+`source <(npm completion)`) runs, as a script does (since 0.1.77); so does a line too long to read
+in time (over 500,000 characters: a big heredoc writing a file), unless its text names gh, a push,
+git's configuration, the environment printed (`env` alone or by its path, `env -0`, `ps eww`), a
+credential or a file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.npmrc`…), a package
+published or a release tool (`semantic-release`, `goreleaser`, `np`), or the home folder deleted
+(`rm`, `find … -delete`, `rmtree`): then it is refused, to be split into shorter commands. A line
+nested too deep to read is refused, whatever it names. The floor reads command lines, not scripts or
+the files they write (into `.git`, a hooks folder or git's global configuration too): the OS sandbox
+is what contains those. A function's body and an alias's value the line defines are read as the
+commands they run, by every tier (`f() { … }`, `function f { … }`, zsh's `function f g { … }`,
+`function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and zsh's `aliases` and
+`functions` set to code); one it can't read whole is refused. An alias that names gh is refused as
+it is written, made by `alias` or by setting bash's `BASH_ALIASES` (`BASH_ALIASES[g]='gh auth'`,
+then `g token`). Quoted shell words and heredocs don't exempt a command from inspection; for literal
+examples in documentation, the agent's file edit tool in a writable checkout is used instead.
 
 **Merging** is ordinary work since 0.1.73: a worker merges any PR its task needs merged, and the
 Router may ask one to. GitHub's protection of the branch still decides: a PR whose rules require a
@@ -2303,19 +2305,19 @@ one the line points elsewhere, or a URL, is judged where it goes. The same tiers
 
 **With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
 card: a force push or a push to the default branch, `sudo`, system-level destructive commands,
-closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's MCP server; any
-merge waits for you on the PR's *Ready to merge* card. A worker's own work runs as the floor lets it
-(since 0.1.77): a force push of its own branch, a push to the default branch of a repository its
-tasks created, and closing a PR its tasks opened, or a PR or an issue of a repository they created,
-named plainly (its URL, its number with `--repo`, or its number alone in the line's folder). Writes
-outside its folders wait for your OK on the same card too (since 0.1.77; refused before, and your
-yes in chat couldn't allow them), a file tool's move from there too, which deletes what it moves:
-the card shows what it writes where, and *Allow once* lets that very write run, once (the worker can
-add a repository of yours with `add_repo` instead). Workers that read Slack can't fetch URLs without
-your OK, and their network reaches only GitHub when sandboxed. These checks read commands as text,
-which can't be fully parsed: they are a best effort (a line too long or complex to check is refused,
-saying so; see [Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub
-as well.
+closing or reviewing PRs, changing issues, any write through `gh api` (its card shows the method and
+endpoint, `POST repos/<owner>/<repo>/labels`) or GitHub's MCP server; any merge waits for you on the
+PR's *Ready to merge* card. A worker's own work runs as the floor lets it (since 0.1.77): a force
+push of its own branch, a push to the default branch of a repository its tasks created, and closing
+a PR its tasks opened, or a PR or an issue of a repository they created, named plainly (its URL, its
+number with `--repo`, or its number alone in the line's folder). Writes outside its folders wait for
+your OK on the same card too (since 0.1.77; refused before, and your yes in chat couldn't allow
+them), a file tool's move from there too, which deletes what it moves: the card shows what it writes
+where, and *Allow once* lets that very write run, once (the worker can add a repository of yours
+with `add_repo` instead). Workers that read Slack can't fetch URLs without your OK, and their
+network reaches only GitHub when sandboxed. These checks read commands as text, which can't be fully
+parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
+[Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
 
 **Yolo** is on by default: workers act on their own, as in your own sessions. Choose *Ask before
 changing things* under *Workers* in Settings → General (under the choice, a line says what holds

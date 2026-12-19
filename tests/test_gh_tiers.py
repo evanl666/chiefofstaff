@@ -920,6 +920,71 @@ async def test_the_owners_ok_of_a_comment_from_a_file_holds_for_the_words_it_sho
     assert await asked(runtime, worker, command) is None, "the words the owner allowed"
 
 
+# 0.1.77 (the friction review, R12 and R15): a package manager's command named by a variable runs
+# (`$PKG install` was refused, the variable maybe "gh extension"), and the two lines the floor
+# can't read that still refused, a push whose branch the line doesn't say and a GraphQL request
+# read from a file or a variable, wait on a card showing the line instead: with Ask first too.
+# A variable's program given git's push or gh's command that waits stays refused.
+PACKAGE_RUNS = [
+    "$PKG install",
+    "$PM add lodash",
+    "$PM run build",
+    "$PIP install -r requirements.txt",
+    "$PKG upgrade",
+]
+NAMED_STILL_REFUSED = [
+    "$X push origin main",
+    "$G delete acme/api --yes",
+    '"$G" repo delete acme/api --yes',
+]
+UNREAD_CARDED = [
+    ('git push origin "$BRANCH"', policy.UNREADABLE_PUSH),
+    ("git push origin $(cat branch.txt)", policy.UNREADABLE_PUSH),
+    ("gh api graphql -F query=@q.graphql", policy.GH_API_UNREAD),
+    ("gh api graphql --input q.json", policy.GH_API_UNREAD),
+]
+
+
+@pytest.mark.parametrize("command", PACKAGE_RUNS)
+def test_a_package_managers_command_a_variable_names_runs(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+@pytest.mark.parametrize("command", NAMED_STILL_REFUSED)
+def test_a_variables_program_given_gits_push_or_ghs_writes_stays_refused(command, checkout):
+    reason = floor(command, checkout)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+
+
+@pytest.mark.parametrize(("command", "why"), UNREAD_CARDED)
+def test_a_line_the_floor_cant_read_waits_on_a_card(command, why, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and why in reason, (command, reason)
+    assert floor(command, checkout, lifted=True) is None, command
+    row = {"role": "worker", "slack": 0, "cwd": str(checkout)}
+    request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+    if why == policy.UNREADABLE_PUSH:  # (Ask first's own reading of a push: a card too.)
+        asked_first = policy.permission_denial(row, request)
+        assert isinstance(asked_first, policy.Gated) and why in asked_first, asked_first
+
+
+@pytest.mark.parametrize(
+    ("command", "shown"),
+    [
+        ("gh api -X POST repos/acme/api/labels -f name=x", "POST repos/acme/api/labels"),
+        ("gh api repos/acme/api/issues/3/labels -f 'labels[]=bug'", "POST repos/acme/api/issues/3"),
+        ("gh api --method DELETE repos/acme/api/issues/comments/9", "DELETE repos/acme/api"),
+    ],
+)
+def test_ask_firsts_card_for_a_gh_api_write_shows_its_method_and_endpoint(command, shown, checkout):
+    """The owner's real counts: Ask first's card for a gh api write said only "writing to GitHub
+    through gh api"; it shows what it writes where now."""
+    row = {"role": "worker", "slack": 0, "cwd": str(checkout)}
+    request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+    reason = policy.permission_denial(row, request)
+    assert isinstance(reason, policy.Gated) and shown in reason, (command, reason)
+
+
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
     for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
         assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command

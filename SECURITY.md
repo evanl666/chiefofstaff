@@ -331,12 +331,13 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   don't read Slack run with your access, as your own agent sessions do.
 - The floor reads each command as written and refuses lines it can't read where they name gh, a
   push, git's configuration or a credential (a shell fed code it can't read, or a line too long to
-  read, otherwise runs, as a script does; one nested too deep is refused), but what a script or
-  another program does is not read, nor what a line writes in files (into `.git`, a hooks folder or
-  git's global configuration too), and a model set on getting around it may find a way. The OS
-  sandbox is the boundary for files and the network; protect your default branch on GitHub too.
-  Your *Allow once* lets that exact command run once: approve the command the card shows, not
-  what the worker says it does.
+  read, otherwise runs, as a script does; one nested too deep is refused; a push whose branch it
+  can't tell, or a GraphQL query read from a file, waits for your OK on a card showing the line),
+  but what a script or another program does is not read, nor what a line writes in files (into
+  `.git`, a hooks folder or git's global configuration too), and a model set on getting around it
+  may find a way. The OS sandbox is the boundary for files and the network; protect your default
+  branch on GitHub too. Your *Allow once* lets that exact command run once: approve the command the
+  card shows, not what the worker says it does.
 - Ordinary GitHub work runs as you at once (since 0.1.73): a worker opens, edits, closes and
   merges PRs, any PR its task needs merged, and opens and closes issues, as your account. GitHub's
   own branch protection (required reviews and checks) is what stops an important PR from merging

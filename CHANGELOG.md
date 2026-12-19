@@ -90,6 +90,16 @@
   private repository runs at once, GitHub asked as the floor reads the line; in a public one it
   waits for your OK. When GitHub can't say (it doesn't answer, a `cd` before gh, another host), the
   card read "a repository that may be public"; it says now that GitHub didn't say.
+- **A push or a GraphQL request the floor can't read waits on a card.** A push whose branch the line
+  doesn't say (`git push origin "$BRANCH"`, `git push origin $(cat branch.txt)`) and a GraphQL
+  request whose query comes from a file, a variable or `--input` were refused in every mode, the
+  worker told to write them plainly. They wait for your OK on a card showing the line now, with *Ask
+  first* too. A package manager's command under a name the line doesn't set (`$PKG install`,
+  `$PM run build`) runs: it was refused as maybe gh's `extension install`. A name the line sets is
+  read as before (`G="gh ssh-key"; $G add k.pub` waits on its card), and one given git's push or
+  gh's commands that wait stays refused. With *Ask first*, the card for a `gh api` write shows its
+  method and endpoint (`POST repos/<owner>/<repo>/labels`), not only "writing to GitHub through gh
+  api".
 
 ## 0.1.76 (2026-12-17)
 
