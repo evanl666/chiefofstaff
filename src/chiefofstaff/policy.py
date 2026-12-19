@@ -11338,8 +11338,11 @@ UPSTREAM_SETS = {
 GIT_ELSEWHERE_NAMES = re.compile(
     r"(?:PATH|path|fpath|FPATH|HOME|ZDOTDIR|BASH_ENV|ENV|XDG_\w*|GIT_\w*)="
 )
-# The shell's commands that set variables given as words (`export PATH=…`, `declare -x HOME=…`).
+# The shell's commands that set variables given as words (`export PATH=…`, `declare -x HOME=…`),
+# and those that read a value into one they name (`read -r PATH`, `printf -v PATH …`: I1-1).
 SETS_VARIABLES = frozenset({"export", "declare", "typeset", "local", "readonly"})
+READS_VARIABLES = frozenset({"read", "mapfile", "readarray", "getopts"})
+GIT_ELSEWHERE_NAME = re.compile(GIT_ELSEWHERE_NAMES.pattern.removesuffix("="))
 
 
 def git_command_given(rest: Sequence[str]) -> tuple[str, list[str], Sequence[str]]:
@@ -11388,9 +11391,11 @@ def repoints_before_push(command: str) -> bool:
 def repoints(rest: Sequence[str]) -> bool:
     """Whether a command (past env, nice, xargs…) may point a later push elsewhere: one whose
     name the line makes up; the shell's own commands that set PATH, HOME, XDG_… or GIT_…
-    (`export`, `declare -x`, `readonly`…: SETS_VARIABLES) or git's path (`hash -p`); git beyond
-    its ordinary work (GIT_WORK), an init that isn't plain, an upstream set (UPSTREAM_SETS) or a
-    rebase that runs commands; find running git or a made-up name."""
+    (`export`, `declare -x`, `readonly`…: SETS_VARIABLES; a name the line makes up, or a
+    reference to another, `-n`, too) or read a value into one (`read`, `printf -v`, `mapfile`:
+    READS_VARIABLES), or git's path (`hash -p`); git beyond its ordinary work (GIT_WORK), an
+    init that isn't plain, an upstream set (UPSTREAM_SETS) or a rebase that runs commands; find
+    running git or a made-up name."""
     rest = list(rest)
     while rest and program_of(rest[0]) == "builtin":
         rest = rest[1:]
@@ -11400,7 +11405,20 @@ def repoints(rest: Sequence[str]) -> bool:
         return True
     program = program_of(rest[0])
     if program in SETS_VARIABLES:
-        return any(GIT_ELSEWHERE_NAMES.match(word) for word in rest[1:])
+        return any(
+            GIT_ELSEWHERE_NAMES.match(word)
+            or UNSETTLED.search(word.partition("=")[0])
+            or (word[:1] == "-" and word[1:2] != "-" and "n" in word[1:])
+            for word in rest[1:]
+        )
+    if program in READS_VARIABLES:
+        named = [word for word in rest[1:] if word[:1] != "-"]
+    elif program == "printf" and rest[1:2] and rest[1].startswith("-v"):
+        named = [rest[1][2:] or (rest[2] if len(rest) > 2 else "")]
+    else:
+        named = []
+    if any(GIT_ELSEWHERE_NAME.fullmatch(word) or UNSETTLED.search(word) for word in named):
+        return True
     if program == "hash":  # (`hash -p ./g git`: git's path, given.)
         given = any(word[:1] == "-" and "p" in word[1:] for word in rest[1:])
         return given and any(program_of(word) == "git" or MADE_UP in word for word in rest[2:])

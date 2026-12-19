@@ -2069,6 +2069,17 @@ REPOINTED_BEFORE = [
     "readonly PATH=./b; git push --force origin wb/x",
     "builtin export GIT_DIR=../prod/.git; git push origin main",
     "hash -p ./g git && git push origin main",
+    # (QA's early pass on 1898f890, I1-1: the variable named as the line runs, or set by a
+    # builtin that reads a value into it, or through a reference to it.)
+    "export ${p:-PATH}=./b:$PATH && git push origin main",
+    'p=PATH; declare -x "$p"=./b && git push origin main',
+    "p=HOME; export $p=./h && git push origin main",
+    "printf -v PATH './b:%s' \"$PATH\"; export PATH; git push origin main",
+    "read -r PATH <<< './b'; export PATH; git push origin main",
+    "IFS= read -r PATH < ./newpath; git push origin main",
+    "mapfile -t PATH < ./newpath; git push origin main",
+    "declare -n r=PATH; r=./b; git push origin main",
+    "typeset -n r=PATH; export r=./b && git push origin main",
     # (An upstream set: where a push with no remote named goes.)
     "git branch -u prod/main && git push",
     "git checkout -t prod/main && git push origin main",
@@ -2134,6 +2145,9 @@ WRITES_BEFORE_RUN = [
     "export NODE_ENV=production && npm run build && git push origin main",
     "export PATH; git push origin main",
     "hash -r && git push origin main",
+    "read -r answer < notes.txt && git push origin main",
+    'printf -v stamp \'%s\' "$(date +%F)" && git commit -qm "$stamp" && git push origin main',
+    "declare -a xs=(1 2) && git push origin main",
 ]
 
 
