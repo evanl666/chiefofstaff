@@ -1186,6 +1186,31 @@ def test_a_word_given_again_is_read_once(monkeypatch):
     assert counted["tool_of"] <= 8 and counted["path_reached"] <= 32, counted
 
 
+@pytest.mark.parametrize("unit", ["{a,b,c} ", ".g{i,}t ", "a{b,c} ", "build ", "~/a "])
+def test_an_rms_words_are_read_for_the_home_folder_only_where_they_may_reach_it(unit, monkeypatch):
+    """0.1.77 (QA's S-1 on 201f7d9f): an `rm` of 499,000 characters, from a folder below the
+    home folder, held the loop up to 0.98 s, each of its words' forms read for where it reaches
+    and the home folder's path made anew for each (Path.home()). A name there, or a folder in the
+    home folder, can't be it: none is read, and the home folder's path is made once. Counted,
+    whatever the machine."""
+    counted = {"path_reached": 0, "home": 0}
+    path_reached, home = policy.path_reached, Path.home
+
+    def reaching(word, here):
+        counted["path_reached"] += 1
+        return path_reached(word, here)
+
+    def homing():
+        counted["home"] += 1
+        return home()
+
+    monkeypatch.setattr(policy, "path_reached", reaching)
+    monkeypatch.setattr(Path, "home", staticmethod(homing))
+    line = "rm -rf " + repeated(unit, 50_000)
+    assert policy.home_deleted(line, "/private/var/empty/build") is None
+    assert counted["path_reached"] <= 2 and counted["home"] <= 2, (unit, counted)
+
+
 @pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in LINE_SHAPES])
 def test_a_workers_command_line_at_200k_and_450k(shape):
     """At 20,000 and 200,000 characters, then 45,000 and 450,000 (a line may hold 500,000)."""

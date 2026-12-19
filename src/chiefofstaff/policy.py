@@ -10100,10 +10100,23 @@ def path_reached(word: str, here: tuple[str, ...] | None) -> tuple[str, ...] | N
             return None
     parts = [base[0], *path_parts("/".join([*base[1:], rest]))]
     if parts[0] == "/":
-        home = Path.home().parts[1:]
+        home = home_parts()
         if tuple(parts[1 : 1 + len(home)]) == home:
             parts = ["~", *parts[1 + len(home) :]]
     return tuple(parts)
+
+
+@functools.lru_cache(maxsize=8)
+def home_parts_of(home: str) -> tuple[str, ...]:
+    """A home folder's path's parts, past its root."""
+    return Path(home).parts[1:]
+
+
+def home_parts() -> tuple[str, ...]:
+    """The home folder's parts (Path.home's), read once a value of it: path_reached asks at each
+    word, and Path.home() made a path each time (QA's S-1 on 201f7d9f: 63,145 of them, 1.1 s,
+    for a line of 499,000 characters of `rm` words)."""
+    return home_parts_of(os.path.expanduser("~"))  # noqa: PTH111 (no Path made: S-1's cost)
 
 
 def credential_place(path: tuple[str, ...]) -> bool:
@@ -10820,6 +10833,9 @@ def container_pushes(tool: str, args: list[str]) -> tuple[str, bool] | None:
 # program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused before, as reaching
 # the owner's credentials (credential_paths), with no card.
 HOME_DELETED = "deleting the home folder or everything in it (`{what}`)"
+# What a word needs to reach above the folder it is read from (home_deleted): a path's separator,
+# the home folder by name, a word the shell makes.
+HOME_REACH = re.compile(r"[/~$\x00\x01\x02]")
 HOME_DELETES = re.compile(r"(?<![\w.-])(?:rm|find)(?![\w.-])|rmtree")
 HOME_SPELLED = re.compile(r"\$\{HOME(?::?[-?=][^}]{0,256}|%%?/)?\}")
 FIND_LEADING = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
@@ -10882,12 +10898,39 @@ def home_deleted(command: str, cwd: str) -> str | None:
         if PYTHONS.fullmatch(name) and python_deletes_home(given, here, home):
             return HOME_DELETED.format(what="rmtree")
         targets, what = deleted_paths(name, given)
+        high = here is None or len(here) <= 2 or home_or_above(here, home)
         for word in targets:
-            for form in brace_forms(owners_home(word, home), room):
+            word = owners_home(word, home)
+            if not high and not HOME_REACH.search(word) and not dots_maybe(word):
+                continue  # (A name in a folder below the home folder: deeper still, S-1.)
+            for form in brace_forms(word, room):
+                if beneath(form, high):
+                    continue
                 path = path_reached(form, here)
                 if path is not None and home_or_above(path, home):
                     return HOME_DELETED.format(what=what)
     return None
+
+
+def beneath(form: str, high: bool) -> bool:
+    """Whether a path a line names is surely below the home folder, not read further (S-1): a
+    name in a folder below it (`high`: the line's folder is not), or a path from the home folder
+    whose first part names a folder in it (`~/src/x`; not `~/..`, `~/.`, `~/*`)."""
+    if not high and form not in {".", ".."} and not HOME_REACH.search(form):
+        return True
+    if not form.startswith("~/") or ".." in form or "$" in form:
+        return False
+    first = form[2:].lstrip("/").split("/", 1)[0]
+    return first not in {"", "."} and not EVERYTHING.fullmatch(first)
+
+
+def dots_maybe(word: str) -> bool:
+    """Whether a word, its braces written out, may be `.` or `..`: nothing but dots outside its
+    braces (`.g{i,}t`'s forms all hold a `g`), and a dot in it (`{a,b,c}`'s forms hold none)."""
+    if "{" not in word or "." not in word:
+        return word in {".", ".."}
+    first, last = word.find("{"), word.rfind("}")
+    return set(word[:first] + (word[last + 1 :] if last > first else "")) <= {"."}
 
 
 def owners_home(word: str, home: Path) -> str:
