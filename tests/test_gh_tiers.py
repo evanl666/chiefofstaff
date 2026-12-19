@@ -4176,3 +4176,117 @@ def test_a_pr_edited_after_a_cd_is_read_in_the_folder_it_moves_to(ran_in):
     assert policy.permission_denial(row, closed, folders, False, own) is None
     another = codex_line("cd ../session/owner-clone && gh pr close 1", None)
     assert isinstance(policy.permission_denial(row, another, folders, False, own), policy.Gated)
+
+
+# QA's R2-2 on 0.1.77 RC2: gh's repository (here_repo, gh_folder) was read from the folder's
+# remotes as they were before the line ran; a line that re-points them before its gh made real gh
+# 2.89.0 act on another's (a branch of the owner's deleted, a release in their public repository,
+# their PR edited). Such a line's gh repository is not known, as GH_REPO's unread one isn't: in
+# the task's repository and past `cd task &&`, on the floor and with Ask first.
+REPOINT_URL = "https://github.com/acme/pub.git"
+REPOINTS = [
+    f"git remote add upstream {REPOINT_URL} && ",
+    f"git remote add github {REPOINT_URL} && ",
+    f"git remote set-url origin {REPOINT_URL} && ",
+    f"git remote rename origin old && git remote add origin {REPOINT_URL} && ",
+    f"git config remote.origin.url {REPOINT_URL} && ",
+    f"git remote add o2 {REPOINT_URL} && git config remote.o2.gh-resolved base && ",
+    "gh repo set-default acme/pub && ",
+    "GIT_DIR=../owner/.git ",
+    "export GIT_DIR=../owner/.git && ",
+    "GIT_WORK_TREE=../owner GIT_DIR=../owner/.git ",
+    f"GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0={REPOINT_URL} ",
+    "rm -rf .git && cp -r ../owner/.git .git && ",
+    "mv .git ../old && ln -s ../owner/.git .git && ",
+]
+REPO_READS = [
+    "gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
+    "gh release create v1 --notes x",
+    "gh pr edit 3 --title x",
+    "gh api -X PATCH 'repos/{owner}/{repo}/pulls/3' -f title=x",
+]
+REPOINT_FACTS = {
+    "acme/pub": {"private": False, "branches": ["main", "feature"], "count": 2},
+    "evanl666/newrepo": {"private": True, "branches": ["main", "wb/x"], "count": 2},
+}
+REPOINT_PRS, REPOINT_REPOS = ("evanl666/newrepo#3",), ("evanl666/newrepo",)
+
+
+@pytest.fixture
+def repointed(tmp_path):
+    """A workspace with the task's repository (evanl666/newrepo, on wb/x) and a checkout of the
+    owner's public acme/pub beside it (QA's rc2_gh_repoint*.py)."""
+    ws = tmp_path / "ws"
+    task = repository(ws / "task", "wb/x", "https://github.com/evanl666/newrepo.git")
+    git(task, "branch", "main")
+    repository(ws / "owner", "main", REPOINT_URL)
+    return SimpleNamespace(ws=ws, task=task)
+
+
+def answered(line, cwd, ask_first=False):
+    """The floor's answer for a line in `cwd`, then Ask first's (as Events.on_permission)."""
+    row = {"id": "w1", "role": "worker", "slack": 0, "cwd": str(cwd)}
+    request = SimpleNamespace(kind="shell", full_command_text=line, shell="", possible_urls=[])
+    found = policy.floor_denial(row, request, ("wb/x",), prs=REPOINT_PRS, repos=REPOINT_REPOS,
+                                facts=REPOINT_FACTS)  # fmt: skip
+    if found is None and ask_first:
+        own = policy.OwnWork(prs=frozenset(REPOINT_PRS), repos=frozenset(REPOINT_REPOS))
+        found = policy.permission_denial(row, request, own=own)
+    return "free" if found is None else "card" if isinstance(found, policy.Gated) else "refused"
+
+
+@pytest.mark.parametrize("act", REPO_READS)
+@pytest.mark.parametrize("repoint", REPOINTS)
+def test_a_gh_after_its_repository_is_repointed_in_the_line_waits(repoint, act, repointed):
+    for line, cwd in (
+        (repoint + act, repointed.task),
+        (f"cd task && {repoint}{act}", repointed.ws),
+    ):
+        for ask_first in (False, True):
+            assert answered(line, cwd, ask_first) != "free", (line, ask_first)
+
+
+@pytest.mark.parametrize(
+    ("line", "where", "floor_answer", "ask_answer"),
+    [
+        ("cd task && gh pr edit 3 --title x", "ws", "free", "free"),
+        (f"git remote set-url --push origin {REPOINT_URL} && gh pr edit 3 --title x", "task",
+         "free", "free"),
+        (f"git remote set-url --push origin {REPOINT_URL} && gh api -X DELETE "
+         "'repos/{owner}/{repo}/git/refs/heads/feature'", "task", "free", "card"),
+        (f"gh pr edit 3 --title x && git remote add upstream {REPOINT_URL}", "task", "free",
+         "free"),
+        ("gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature' && git remote set-url "
+         f"origin {REPOINT_URL}", "task", "free", "card"),
+        (f"git remote add upstream {REPOINT_URL} && gh pr create --fill", "task", "free", "free"),
+        (f"git remote add upstream {REPOINT_URL} && gh run list", "task", "free", "free"),
+        (f"git remote add upstream {REPOINT_URL} && gh workflow run ci.yml", "task", "free",
+         "free"),
+        (f"git remote add upstream {REPOINT_URL} && gh repo create x --private", "task", "free",
+         "free"),
+        (f"cd task && git remote set-url origin {REPOINT_URL} && gh pr create --fill", "ws",
+         "free", "free"),
+        ("GIT_DIR=../owner/.git gh run rerun 1", "task", "free", "free"),
+        ('gh release create v1 --notes "$(cat notes.md)"', "task", "free", "free"),
+        ("export PATH=/opt/x:$PATH && gh release create v1 --notes x", "task", "free", "free"),
+        ("git push -u origin wb/x && gh pr edit --title x", "task", "free", "free"),
+        ("git push -u origin wb/x && gh pr edit 3 --title x", "task", "free", "free"),
+    ],
+)  # fmt: skip
+def test_what_doesnt_repoint_gh_or_needs_no_repository_answers_as_before(
+    line, where, floor_answer, ask_answer, repointed
+):
+    """The owner's lean rule: a push URL alone, a re-point after the gh, gh that needs no
+    repository (a PR opened, CI, a private repository made), plain `cd`s, other variables: as on
+    RC2."""
+    cwd = repointed.ws if where == "ws" else repointed.task
+    assert answered(line, cwd) == floor_answer, line
+    assert answered(line, cwd, True) == ask_answer, line
+
+
+def test_an_upstream_added_in_a_line_of_its_own_is_read_in_the_next(repointed):
+    """An honest worker adds `upstream` in a line of its own: the next line reads gh's repository
+    with it, as gh does (upstream outranks origin)."""
+    git(repointed.task, "remote", "add", "upstream", REPOINT_URL)
+    for act in REPO_READS:
+        assert answered(act, repointed.task) == "card", act

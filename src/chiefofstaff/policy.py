@@ -6534,7 +6534,9 @@ class OwnWork:
                 if found_repo := REPO_NAMED.fullmatch(repo):
                     repo = f"{found_repo[1]}/{found_repo[2]}".lower()
                 else:
-                    repo = "" if repo or not here else folder_repo(here)
+                    repo = (
+                        "" if repo or not here or gh_repointed(command, cwd) else folder_repo(here)
+                    )
                 number = int(number_named[1])
             else:
                 return False
@@ -7838,6 +7840,7 @@ def pr_edit_refusal(words: list[str]) -> str | None:
         if (
             not named
             and folder
+            and not gh_line_repointed()  # (GIT_DIR, a .git swapped: another's branch too.)
             and (current_branches(folder) & OWN_BRANCHES.get() or here_repo() in OWN_REPOS.get())
         ):
             return None  # (The PR of its own branch, or of a repository its tasks created.)
@@ -12694,7 +12697,11 @@ def repoints_before_push(command: str) -> bool:
     return False
 
 
-def repoints(rest: Sequence[str]) -> bool:
+def repoints(
+    rest: Sequence[str],
+    names: re.Pattern[str] = GIT_ELSEWHERE_NAMES,
+    name_alone: re.Pattern[str] = GIT_ELSEWHERE_NAME,
+) -> bool:
     """Whether a command (past env, nice, xargs…) may point a later push elsewhere: one whose
     name the line makes up; the shell's own commands that set PATH, HOME, XDG_… or GIT_…
     (`export`, `declare -x`, `readonly`…: SETS_VARIABLES; a name the line makes up, or a
@@ -12712,7 +12719,7 @@ def repoints(rest: Sequence[str]) -> bool:
     program = program_of(rest[0])
     if program in SETS_VARIABLES:
         return any(
-            GIT_ELSEWHERE_NAMES.match(word)
+            names.match(word)
             or UNSETTLED.search(word.partition("=")[0])
             or (word[:1] == "-" and word[1:2] != "-" and "n" in word[1:])
             for word in rest[1:]
@@ -12723,7 +12730,7 @@ def repoints(rest: Sequence[str]) -> bool:
         named = [rest[1][2:] or (rest[2] if len(rest) > 2 else "")]
     else:
         named = []
-    if any(GIT_ELSEWHERE_NAME.fullmatch(word) or UNSETTLED.search(word) for word in named):
+    if any(name_alone.fullmatch(word) or UNSETTLED.search(word) for word in named):
         return True
     if program == "hash":  # (`hash -p ./g git`: git's path, given.)
         given = any(word[:1] == "-" and "p" in word[1:] for word in rest[1:])
@@ -13137,12 +13144,98 @@ def pushes_home(push: Push, added: dict[str, tuple[str, str]]) -> bool:
     return target in home or repo_is_own(target)
 
 
+# What may point gh's git at another repository, or its configuration, set before gh
+# (gh_repointed): as for a push (GIT_ELSEWHERE_NAMES), but only what changes which repository or
+# configuration git reads (`GIT_PAGER=cat gh …` changes none), and not PATH: another git there
+# is one the worker wrote, a script's, which the floor doesn't read.
+GH_ELSEWHERE_NAMES = re.compile(
+    r"(?:HOME|XDG_CONFIG_HOME|GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*|CEILING_DIRECTORIES"
+    r"|DISCOVERY_ACROSS_FILESYSTEM))="
+)
+GH_ELSEWHERE_NAME = re.compile(GH_ELSEWHERE_NAMES.pattern.removesuffix("="))
+# gh's own pick of a repository among the remotes: `gh repo set-default`, and the key it writes.
+GH_RESOLVES = re.compile(r"gh-resolved|\brepo\s+set-default\b", re.IGNORECASE)
+# The line whose gh's repository the floor reads, and its folder (floor_shell; gh_line_repointed).
+GH_LINE: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "GH_LINE", default=None
+)
+
+
+@functools.lru_cache(maxsize=16)
+def gh_repointed(command: str, cwd: str = "") -> bool:
+    """Whether a line may change, before its last gh, the repository gh resolves from its
+    folder's remotes (QA's R2-2 on 0.1.77 RC2: real gh 2.89.0 then deleted the owner's branch,
+    made a release in their public repository, edited their PR): in what runs up to that gh, and
+    on it, a remote added, set, renamed or removed, or a URL rewritten (line_remotes; a push URL
+    alone moves no gh); `gh repo set-default` or a `gh-resolved` key; GIT_DIR, GIT_WORK_TREE,
+    GIT_CONFIG_…, HOME or XDG_CONFIG_HOME set (gh_env_repointed); a .git replaced or the
+    checkout swapped (F2: git_replaced). True where the line can't be split so."""
+    parts = line_parts(command)
+    if parts is None:
+        return True
+    ghs = [at for at, (text, _) in enumerate(parts)
+           if GH_WORD.search(text) or GH_WORD.search(squashed(text))]  # fmt: skip
+    if not ghs:
+        return False
+    upto = parts[: ghs[-1] + 1]
+    before = joined_parts(upto)
+    if GH_RESOLVES.search(before) or GH_RESOLVES.search(squashed(before)):
+        return True
+    # (The remotes it changes, read whatever folder its plain `cd`s take it to: gh_folder's.)
+    unmoved = joined_parts([part for part in upto if part[0].split(None, 1)[:1] != ["cd"]])
+    if any(how != "pushurl" for how, _ in line_remotes(unmoved, cwd).values()):
+        return True
+    return git_replaced(before, cwd) or gh_env_repointed(before)
+
+
+def joined_parts(parts: Sequence[tuple[str, str]]) -> str:
+    """A line's top-level commands (line_parts) written again, each joined to the next as it was."""
+    return " ".join(
+        text if at == len(parts) - 1 else f"{text} {joiner}"
+        for at, (text, joiner) in enumerate(parts)
+    )
+
+
+def gh_env_repointed(command: str) -> bool:
+    """Whether a line's words up to its last gh may point git at another repository or its
+    configuration, as a push's do (repoints_before_push) but by GH_ELSEWHERE_NAMES alone: set
+    before a command or on gh itself, or by one that sets or reads variables (repoints); git's
+    own commands are read by line_remotes and git_replaced."""
+    parsed = shell_commands(command, True)
+    if parsed is None:
+        return True
+    commands = [words for _, words in parsed[0]]
+    runs = [unwrapped(list(words))[0] if words else [] for words in commands]
+    ghs = [at for at, rest in enumerate(runs) if rest and program_of(rest[0]) == "gh"]
+    for words, rest in zip(commands[: ghs[-1] + 1 if ghs else None], runs, strict=False):
+        if not words:
+            continue
+        name, after = command_name(list(words))
+        given = words[: max(after - 1, 0)] if name else words  # (Assignments alone: all of them.)
+        if any(GH_ELSEWHERE_NAMES.match(word) for word in given):
+            return True
+        program = program_of(rest[0]) if rest else ""
+        if program not in {"", "git", "gh"} and repoints(
+            rest, GH_ELSEWHERE_NAMES, GH_ELSEWHERE_NAME
+        ):
+            return True
+    return False
+
+
+def gh_line_repointed() -> bool:
+    """Whether the line whose gh's repository the floor reads may re-point it first."""
+    line = GH_LINE.get()
+    return line is not None and gh_repointed(*line)
+
+
 def here_repo() -> str:
     """The GitHub repository gh works on in the line's folder (GH_HERE), as gh picks it: the one
     `gh repo set-default` chose, else upstream, github or origin, else its one remote; "" when
     not known."""
     if (named := GH_REPO_NAMED.get()) is not None:
         return named  # (GH_REPO's, as gh takes it over the folder's.)
+    if gh_line_repointed():
+        return ""  # (The line re-points it before its gh: QA's R2-2 on 0.1.77 RC2.)
     folder = GH_HERE.get()
     seen = remotes_of(folder) if folder else None
     if seen is None:
@@ -13284,6 +13377,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     branches = OWN_BRANCHES.set(own)
     here = GH_HERE.set(line_folder(command, cwd, unquoted))
+    line = GH_LINE.set((command, cwd))
     named = gh_repo_named(command)
     repo = GH_REPO_NAMED.set("" if named is None and GH_REPO_EARLIER.get() else named)
     remotes = REMOTES.set({})
@@ -13299,6 +13393,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     finally:
         REMOTES.reset(remotes)
         GH_REPO_NAMED.reset(repo)
+        GH_LINE.reset(line)
         GH_HERE.reset(here)
         OWN_BRANCHES.reset(branches)
 
