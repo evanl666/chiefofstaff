@@ -6,6 +6,9 @@ Thanks for helping. This page gets you from a clone to a merged change. The map 
 
 ## Set up
 
+For contributor questions, contact [liut9012@outlook.com](mailto:liut9012@outlook.com).
+Report vulnerabilities privately as described in [Security](SECURITY.md).
+
 You need Python 3.11+ and [uv](https://docs.astral.sh/uv/). A Copilot account is optional:
 most work needs none.
 

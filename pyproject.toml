@@ -10,6 +10,7 @@ license = "MIT"
 dynamic = ["readme"]
 license-files = ["LICENSE"]
 authors = [{ name = "evanl666" }]
+maintainers = [{ name = "evanl666", email = "liut9012@outlook.com" }]
 requires-python = ">=3.11"
 keywords = ["coding-agents", "github-copilot", "codex", "claude-code", "ai-agents", "multi-agent", "agent-orchestration", "human-in-the-loop", "slack", "developer-tools"]
 classifiers = [
@@ -47,6 +48,7 @@ Source = "https://github.com/evanl666/chiefofstaff"
 Documentation = "https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md"
 Changelog = "https://github.com/evanl666/chiefofstaff/blob/main/CHANGELOG.md"
 Issues = "https://github.com/evanl666/chiefofstaff/issues"
+Contact = "mailto:liut9012@outlook.com"
 
 [project.optional-dependencies]
 # Claude workers (more-agents.md 5.12): the SDK drives the owner's installed `claude`, never the
