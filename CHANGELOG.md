@@ -9,6 +9,12 @@
   anywhere in its words made every gh of the line read as if its repository weren't known. Only a gh
   that command itself runs (its program, or one in its `sh -c` or `-execdir` script) is read so now;
   the line's other gh are read in its own folder, as before 0.1.77.
+- **With *Ask first*, closing another's PR or issue through another program asks again.** In 0.1.77,
+  `uv run gh pr close 99`, `npx gh pr close 99`, `find . -exec gh pr close 99 \;`,
+  `sh -c 'gh pr close 99'` or `eval 'gh pr close 99'` (and the same with `gh issue close`) closed
+  another's PR or issue without asking: the check that lets a worker close its own found no plain
+  close to check, and took them for its own. They wait for your OK again, as in 0.1.76, as does a
+  line with such a close beside a plain one of its own. A plain close of its own still runs.
 
 ## 0.1.77 (2026-12-19)
 

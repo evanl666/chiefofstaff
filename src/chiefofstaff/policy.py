@@ -6483,8 +6483,9 @@ def permission_denial(
 # its own and a push to a default branch of a repository its tasks didn't create itself, so a
 # line it let run pushes the worker's own (ASK_OWN_PUSHES); a close of a PR its tasks opened, or
 # of a PR or an issue of a repository they created, named plainly (its URL, its number with
-# --repo, or its number alone in the line's folder, no `cd` before it), runs too
-# (OwnWork.closes_own). Their comments, edits, deletions and reviews still ask.
+# --repo, or its number alone in the line's folder, no `cd` before it), runs too, where each
+# close the line names is one (OwnWork.closes_own: one run through `uv run` or `sh -c` asks).
+# Their comments, edits, deletions and reviews still ask.
 ASK_OWN_PUSHES = frozenset({"force push", "push to the default branch"})
 ASK_CLOSES = {
     PR_WRITES: ("pr", frozenset({"merge", "close", "review", "comment"})),
@@ -6517,10 +6518,15 @@ class OwnWork:
     def closes_own(self, command: str, cwd: str, group: str, held: frozenset[str]) -> bool:
         """Whether each `gh <group> <command>` of `held` a line runs is a close of the worker's
         own (a PR its tasks opened, a PR or an issue of a repository they created), named
-        plainly; False when the line doesn't parse."""
+        plainly; False when the line doesn't parse, or names one in its words (as Ask first's
+        check does, but in what only prints them: spoken) that it doesn't run plainly (0.1.77
+        let `uv run gh pr close 99`, `sh -c 'gh pr close 99'` in the owner's checkout run, no
+        plain close found to check; v0.1.76 asked)."""
         found = plain_gh(command, group, held)
         if found is None or other_host(command):
             return False  # (Another host's repository of that name: not the task's, QA's I7-1.)
+        if len(gh_named(group, held).findall(spoken(command))) > len(found):
+            return False  # (One run otherwise: through `uv run`, `npx`, `find -exec`, a script.)
         here = line_folder(command, cwd)  # (Where its `cd`s take it, as the floor reads gh.)
         for verb, words in found:
             if verb != "close":
@@ -6545,6 +6551,12 @@ class OwnWork:
             if group == "issue" and repo not in self.repos:
                 return False  # (An issue is its own in a repository its tasks created only.)
         return True
+
+
+@functools.lru_cache(maxsize=8)
+def gh_named(group: str, held: frozenset[str]) -> re.Pattern[str]:
+    """`gh <group> <command>` of `held`, as Ask first's check finds it in a line (DANGEROUS)."""
+    return re.compile(rf"\bgh\s+{group}\s+(?:{'|'.join(sorted(held))})\b")
 
 
 def folder_repo(cwd: str) -> str:

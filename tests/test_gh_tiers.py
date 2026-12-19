@@ -4516,3 +4516,51 @@ def test_what_runs_gh_in_its_own_folder_answers_as_on_rc3(
     no re-point after it, PATH appended: as on RC3."""
     assert answered(line, repointed.task) == floor_answer, line
     assert answered(line, repointed.task, True) == ask_answer, line
+
+
+# 0.1.77's Ask first counted a close as the worker's own when the line ran no plain close at all
+# (closes_own found none to check): in the owner's checkout, `uv run gh pr close 99` closed
+# another's PR unasked, where v0.1.76 asked. Every close Ask first matches must be a plain one of
+# the worker's own (OwnWork.closes_own); what only prints the words (`echo`) closes nothing.
+CLOSED_ELSEWISE = [
+    "uv run gh {group} close 99",
+    "npx gh {group} close 99",
+    "find . -exec gh {group} close 99 \\;",
+    "sh -c 'gh {group} close 99'",
+    "eval 'gh {group} close 99'",
+]
+
+
+@pytest.mark.parametrize("group", ["pr", "issue"])
+@pytest.mark.parametrize("closed", CLOSED_ELSEWISE)
+def test_a_close_run_otherwise_than_plainly_asks_first(closed, group, repointed):
+    line = closed.format(group=group)
+    owner = repointed.ws / "owner"
+    assert answered(line, owner) == "free", line  # (The floor never held a close.)
+    assert answered(line, owner, True) == "card", line
+    assert answered(f"cd owner && {line}", repointed.ws, True) == "card", line
+
+
+def test_a_close_of_its_own_doesnt_cover_another_run_otherwise(repointed):
+    line = "gh pr close 3 --repo evanl666/newrepo && uv run gh pr close 99"
+    assert answered(line, repointed.ws / "owner", True) == "card"
+
+
+@pytest.mark.parametrize(
+    ("line", "where"),
+    [
+        ("gh pr close 3", "task"),
+        ("gh issue close 5 --reason completed", "task"),
+        ("gh pr close https://github.com/evanl666/newrepo/pull/3", "owner"),
+        ("gh pr close 3 --repo evanl666/newrepo", "owner"),
+        ("gh issue close 5", "task"),
+        ("env GH_PROMPT_DISABLED=1 gh issue close 5", "task"),
+        ("cd task && gh pr close 3", "ws"),
+        ('echo "gh pr close 99"', "owner"),
+        ("grep -n 'gh issue close' notes.md", "owner"),
+    ],
+)
+def test_a_plain_close_of_its_own_runs_with_ask_first_as_before(line, where, repointed):
+    cwd = {"task": repointed.task, "owner": repointed.ws / "owner", "ws": repointed.ws}[where]
+    assert answered(line, cwd) == "free", line
+    assert answered(line, cwd, True) == "free", line
