@@ -124,6 +124,16 @@
   `updatePullRequest`, which names a PR by its node, waits. Labels and reviewers keep running at
   once through the API and the MCP server. A private `gh repo create` runs at once and becomes the
   task's own, and CI (`gh run`, `gh workflow`) runs at once, in either mode, as before.
+- **Refusals say what to do instead.** A name the shell makes (`g${X}it`) says to name the program
+  as itself; git configuration that runs a command says to run git without it (a pager, an editor or
+  `ssh` given plain words runs); a line Chief of Staff failed to check says it is Chief of Staff's
+  own error, not "write it plainly". A new repository's first push after `;`s
+  (`cd new; git init; …; git push -u origin main`) says it waits because a step that fails leaves
+  the rest to run elsewhere, and that joined with `&&` it runs, not "a repository your tasks didn't
+  create". A file-tool write in your checkout names the worker's own worktree of it when it has one,
+  not `add_repo`; a move whose paths can't be read says to use `mv`; a repository's agent settings
+  say to put the change in the report or the PR's description. The Router no longer tells you to
+  allow a card for a request it refused: nothing reached a worker, so no card exists yet.
 
 ## 0.1.76 (2026-12-17)
 

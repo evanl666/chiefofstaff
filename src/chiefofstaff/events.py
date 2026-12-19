@@ -31,6 +31,7 @@ from .policy import (
     CREATED_PR_URL,
     MERGING_ASKS,
     MOVE_UNREAD,
+    MOVE_UNREAD_SAID,
     NOT_CHECKED,
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
@@ -2159,7 +2160,7 @@ class Events:
             return None
         paths = write_paths(request)
         if paths is None:
-            return f"Not written: {MOVE_UNREAD}."
+            return f"Not written: {MOVE_UNREAD}. {MOVE_UNREAD_SAID}"
         for path in paths:
             one = SimpleNamespace(kind="write", file_name=path, resolved_path=path, path=path)
             reason = (

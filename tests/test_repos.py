@@ -2886,7 +2886,7 @@ async def test_a_workers_edit_of_a_file_its_settings_run_is_refused(
         await settle(runtime)
         request = SimpleNamespace(kind="write", resolved_path=str(cwd / "guard.sh"))
         decision = await runtime.events.on_permission(request, {"session_id": worker})
-        assert decision.feedback == RUN_WRITE
+        assert decision.feedback == RUN_WRITE and "your report" in RUN_WRITE
     finally:
         await runtime.stop()
 
@@ -7802,6 +7802,8 @@ async def test_every_path_a_write_names_is_checked(tmp_path, monkeypatch):
         unread = copilot_write(tree / "src/d.txt", edits=False, intention="Move and update file")
         unread.diff = ""
         assert not await approved(unread)
+        said = (await runtime.events.on_permission(unread, {"session_id": row["id"]})).feedback
+        assert "`mv`" in said, said  # (What it may do instead.)
         # (0.1.76 RC3: a write into `.git` or a hooks folder runs, as on v0.1.75: a file tool's
         # edit of husky's `.husky/pre-commit` in a husky repository too.)
         await asyncio.to_thread(git_says, tree, "config", "core.hooksPath", ".husky/_")
@@ -7888,6 +7890,14 @@ async def test_a_worker_in_the_owner_s_checkout_writes_in_its_own_worktree(tmp_p
                 quoted.diff = f'\ndiff --git "a{source}" "b{destination}"\n'
                 assert not await approved(quoted), (yolo, source, destination)
             assert (api / "src" / "c.txt").exists() and not (common / "hooks" / "pre-push").exists()
+            # (R76d-I1: the refusal names the worktree it has, not add_repo.)
+            for request in (
+                copilot_write(api / "src" / "c.txt"),
+                copilot_write(tree / "src" / "c.txt", api / "src" / "c.txt"),
+            ):
+                decision = await runtime.events.on_permission(request, {"session_id": worker})
+                said = decision.feedback or ""
+                assert str(tree) in said and "add_repo" not in said, (yolo, said)
 
         codex = SimpleNamespace(
             backend=SimpleNamespace(changes={}), emit=lambda *a, **k: None, turn="", own=set(),

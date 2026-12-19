@@ -2865,7 +2865,8 @@ the model.
   first git, each step up to the push joined by `&&`:
   `cd new && git init … && git remote add origin … && git push -u origin main`; a plain `git init`
   in a folder inside another repository, joined so, makes one with none of its remotes) waits for
-  your OK, a force push of its own branch there too. So does a push to a default branch, or a force
+  your OK, a force push of its own branch there too (one held only for a step not joined so says so,
+  and that joined with `&&` it runs: since 0.1.77). So does a push to a default branch, or a force
   push, in a line that may point a remote elsewhere in a way the floor doesn't read: `config` with
   `remote.`, `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or
   `remote` run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by

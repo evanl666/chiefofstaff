@@ -1261,6 +1261,57 @@ async def test_events_reads_the_prs_its_tasks_opened_for_an_edit(tmp_path):
     assert refused and WAITING in refused, refused
 
 
+# 0.1.77 (the friction review's messages): what the floor can't read says what to do instead,
+# by its reason, not only "Write it plainly…": a name the shell makes, git configuration that
+# runs a command, a line Chief of Staff failed to check (its own error, not the line's).
+@pytest.mark.parametrize(
+    ("command", "steer"),
+    [
+        ("g${X}it push origin main", "Name it as itself"),
+        ("g?t status", "Name it as itself"),
+        ("git -c core.pager='less | tee x' log", "Run git without that setting"),
+        ("git -c alias.x='!sh -c id' x", "Run git without that setting"),
+    ],
+)
+def test_a_line_the_floor_cant_read_says_what_to_do_instead(command, steer, checkout):
+    reason = floor(command, checkout)
+    assert reason and steer in reason and "Write it plainly" not in reason, reason
+
+
+def test_a_line_chief_of_staff_failed_to_check_says_it_is_its_own_error(checkout, monkeypatch):
+    def broken(*args, **kwargs):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(policy, "floor_line", broken)
+    reason = floor("git status", checkout)
+    assert reason and policy.NOT_CHECKED in reason and "own error" in reason, reason
+    assert "Write it plainly" not in reason, reason
+
+
+def test_a_push_after_a_cd_joined_by_a_semicolon_says_to_join_them(tmp_path):
+    """0.1.76's Copilot lane (K8c): a new repository's first push after `;`s (`cd new; git init;
+    …; git push -u origin main`) waits, as a step that fails leaves the rest to run elsewhere, its
+    card saying "a repository your tasks didn't create" though the task made it. It says now why,
+    and how to send it (the same line joined with `&&` runs at once)."""
+    folder = tmp_path / "workspace"
+    (folder / "newrepo").mkdir(parents=True)
+    repository(tmp_path / "prod", "main", "https://github.com/acme/prod.git")
+    mine = ("evanl666/newrepo",)
+    steps = (
+        "cd newrepo", "git init -q -b main", "git add -A", "git commit -qm init",
+        "git remote add origin https://github.com/evanl666/newrepo.git", "git push -u origin main",
+    )  # fmt: skip
+    for joiner in ("; ", "\n"):
+        reason = floor(joiner.join(steps), folder, ("x",), repos=mine)
+        assert isinstance(reason, policy.Gated) and "joined" in reason and "`&&`" in reason, (
+            joiner, reason,
+        )  # fmt: skip
+        assert "your tasks didn't create" not in reason, reason
+    assert floor(" && ".join(steps), folder, ("x",), repos=mine) is None
+    reason = floor("cd ../prod; git push origin main", folder, ("x",), repos=mine)
+    assert isinstance(reason, policy.Gated) and "your tasks didn't create" in reason, reason
+
+
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
     for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
         assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command

@@ -4953,12 +4953,12 @@ AGENT_SETTINGS = REPOSITORY_SETTINGS + CODEX_SETTINGS
 RUN_WRITE = (
     "The repository's agent settings run this file (a hook's script, a server's): a change to it "
     "would run outside Chief of Staff's checks, so workers don't write it. Leave that change to "
-    "the owner."
+    "the owner: put it in your report (the file and its new text), or in the PR's description."
 )
 SETTINGS_WRITE = (
     "A coding agent loads this file as the repository's own settings (hooks, MCP servers, "
     "agents), outside Chief of Staff's checks: workers don't write it. Leave that change to "
-    "the owner."
+    "the owner: put it in your report (the file and its new text), or in the PR's description."
 )
 
 
@@ -5001,6 +5001,7 @@ def settings_write(row: dict, request: Any, ran: Iterable[str] = ()) -> str | No
 # goes: Copilot's `fileEdits`; a move with none, by its diff's `diff --git a… b…`), none skipped;
 # one whose move can't be read is refused.
 MOVE_UNREAD = "a move whose paths can't be read: what it deletes and where it writes can't be told"
+MOVE_UNREAD_SAID = "Move it with `mv` in a command, or change the file where it is."
 DIFF_HEADER = re.compile(
     r'^diff --git (?:a(\S+) b(\S+)|"a((?:[^"\\]|\\.)*)" "b((?:[^"\\]|\\.)*)")$', re.MULTILINE
 )
@@ -5161,7 +5162,8 @@ def quoted_path(text: str) -> str | None:
 OWNERS_CHECKOUT = (
     "This folder is the owner's own checkout: nothing is written there. To change it or run "
     "what writes files (installs, builds, tests), add_repo it: you get your own worktree and "
-    "branch, and work there."
+    "branch, and work there (for a task that changes nothing, say in your report what you would "
+    "change instead)."
 )
 OWNERS_CHECKOUT_ASK = (
     "This runs a program Chief of Staff can't read on files in the owner's own checkout, where "
@@ -6103,11 +6105,11 @@ def owners_checkout(row: dict, request: Any, checkouts: list[dict]) -> str | Non
         from .winshell import plain_path
 
         target = plain_path(target)  # (`\\?\C:\…` is C:\…; `app.` is `app`.)
-    if any(within(target, folder) for folder in kept):
-        return OWNERS_CHECKOUT
-    for repo, tree in behind.items():
+    for repo, tree in behind.items():  # (Its own worktree of it named first: R76d-I1.)
         if within(target, repo):
             return OWNERS_CHECKOUT_TREE.format(path=tree)
+    if any(within(target, folder) for folder in kept):
+        return OWNERS_CHECKOUT
     return None
 
 
@@ -6186,8 +6188,8 @@ def permission_denial(
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
         if reason == PR_WRITES and GH_PR_MERGE.search(spoken(command)):
             return None if lifted else f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
-        if reason in ASK_FIRST_PLAIN or (reason or "").startswith(NOT_CHECKED):
-            return f"Denied: {reason}. {FLOOR_PLAIN}"
+        if reason and (reason in ASK_FIRST_PLAIN or reason.startswith(NOT_CHECKED)):
+            return plain_said(reason)
         if reason:
             return None if lifted else asked_first(reason)
     return None
@@ -6420,6 +6422,43 @@ FLOOR_PLAIN = (
     "Write it plainly, as commands of their own: then it is checked as any other (ordinary "
     "GitHub work runs at once; what needs the owner waits on a card for their OK)."
 )
+# What to do instead, by the reason (0.1.77, the friction review's messages: plain_said): a line
+# Chief of Staff failed to check, git configuration that runs a command, a name the shell makes.
+NOT_CHECKED_SAID = (
+    "That is Chief of Staff's own error, not the line's: split it into simpler commands, and say "
+    "in your report that this one couldn't be checked."
+)
+GIT_RUNS_SAID = (
+    "Run git without that setting: a pager, an editor or `ssh` given plain words "
+    "(`-c core.pager=cat`) runs as it is."
+)
+UNREAD_NAME_SAID = (
+    "Name it as itself (`git`, not `g${X}it` or `g?t`): then the line is checked as any other."
+)
+# A push to a default branch held only for a step before it the line doesn't join with `&&`
+# (0.1.76's Copilot lane, K8c: `cd new; git push -u origin main` from a checkout of the owner's, a
+# `cd` that fails pushing from there): its own reason, and how to send it (unchained_push).
+PUSH_UNCHAINED = (
+    "a push to a default branch after a step not joined to it with `&&` (if that step fails, the "
+    "push runs from this folder, to its repository)"
+)
+FLOOR_CHAIN = "Join each step up to the push with `&&`: then the push is read where it runs."
+
+
+def plain_said(reason: str) -> str:
+    """What a worker is told of a line refused as it is written: why, and what to do instead
+    (NOT_CHECKED_SAID, GIT_RUNS_SAID, UNREAD_NAME_SAID; FLOOR_PLAIN for any other)."""
+    if reason.startswith(NOT_CHECKED):
+        steer = NOT_CHECKED_SAID
+    elif reason.startswith(GIT_RUNS.split("{", 1)[0]):
+        steer = GIT_RUNS_SAID
+    elif reason == UNREAD_NAME:
+        steer = UNREAD_NAME_SAID
+    else:
+        steer = FLOOR_PLAIN
+    return f"Denied: {reason}. {steer}"
+
+
 GH_API_WRITE = (
     "a write through gh api of a kind the floor doesn't know ({what}): it may write to GitHub as "
     "the owner"
@@ -8546,8 +8585,7 @@ def gh_refusal(
 # makes that can't be read, a shell fed code (a pipe, a heredoc, a process substitution), and
 # git configuration that runs a command (hooks, a `!` alias, a pager, an ssh command…).
 UNREAD_NAME = (
-    "a command whose name the shell makes as it runs (an expansion, a quote or a glob in it): "
-    "name the program plainly"
+    "a command whose name the shell makes as it runs (an expansion, a quote or a glob in it)"
 )
 GH_COPIED = "copying or linking gh or git (run them by their own names)"
 GH_RENAMED = "git under another name (run it as git)"
@@ -10572,6 +10610,9 @@ def floor_denial(
         reason = floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders)
         if reason in UNREAD_LINES and not owner_words(command):
             reason = None  # (0.1.77, R6: as a script runs; one that names the owner's: plainly.)
+        if isinstance(reason, Gated) and reason.reason == DEFAULT_PUSH and not lifted:
+            cwd = row["cwd"] or ""
+            reason = unchained_push(command, cwd, frozenset(own), request, folders) or reason
         if isinstance(reason, Gated) and not lifted:
             # What else the line holds: one that never runs, an OK would not let run (no card).
             LIFTED.set(True)
@@ -10591,6 +10632,26 @@ def floor_denial(
         for var, token in reversed(tokens):
             var.reset(token)  # type: ignore[attr-defined]
     return floor_said(reason, wanted) if reason else None
+
+
+def unchained_push(
+    command: str, cwd: str, own: frozenset[str], request: Any, folders: Iterable[str]
+) -> str | None:
+    """PUSH_UNCHAINED for a line whose push to a default branch the floor holds (DEFAULT_PUSH)
+    only for the steps before it the line doesn't join with `&&` (chained_to_push): the same
+    line with its `;` and new lines made `&&` runs (K8c); else None."""
+    if chained_to_push(command) or not re.search(r"\b(?:cd|pushd)\b", command):
+        return None
+    parts = line_parts(command)
+    if parts is None or not 1 < len(parts) <= MOST_PARTS:
+        return None
+    joined = "".join(
+        f"{text} && " if joiner in {";", "\n"} else f"{text} {joiner} " if joiner else text
+        for text, joiner in parts
+    )
+    if floor_line(joined, cwd, own, request, 0, folders) is not None:
+        return None
+    return gated(PUSH_UNCHAINED)
 
 
 def posted_words(command: str, cwd: str = "") -> tuple[str, ...]:
@@ -10977,6 +11038,8 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
             tail += f" {FLOOR_ROUTE}"
         elif reason.reason == PUSH_REPOINTED:
             tail += f" {FLOOR_PUSH_ALONE}"
+        elif reason.reason == PUSH_UNCHAINED:
+            tail += f" {FLOOR_CHAIN}"
         elif COMMENTING in reason.reason:
             tail += f" {FLOOR_REPLY}"
         said = Gated(f"Denied: {reason}. {tail}")
@@ -10987,7 +11050,7 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         return f"Denied: {reason}. {FLOOR_NEVER}"
     if reason in WORDS_SAID:
         return f"Denied: {reason}. {WORDS_SAID[reason]}"
-    return f"Denied: {reason}. {FLOOR_PLAIN}"
+    return plain_said(reason)
 
 
 # GitHub's MCP server's tools (0.1.73), as the floor's tiers have their gh commands: those of
