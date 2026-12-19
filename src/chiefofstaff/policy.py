@@ -10474,7 +10474,10 @@ CHANGE_VERBS: dict[str, frozenset[str]] = {
     "mix": frozenset({"hex.retire"}),
 }  # fmt: skip
 OWNERS_CHANGED = frozenset({"-a", "--add", "-r", "--remove"})
-TOOL_OPTIONS_VALUED = frozenset({"-Z", "--config", "-C", "--color", "--manifest-path",
+TOOL_OPTIONS_VALUED = frozenset({"--file", "--profile", "--env-file", "--project-name",
+                                 "--project-directory", "--directory", "--project", "-P", "-e",
+                                 "--env", "--tlscacert", "--tlscert", "--tlskey",
+                                 "-Z", "--config", "-C", "--color", "--manifest-path",
                                  "--registry", "--index", "--token", "-H", "--host",
                                  "--context", "-c", "-l", "--log-level", "--url",
                                  "--connection", "-f", "--parallelism", "-p", "--timeout",
@@ -10491,7 +10494,10 @@ PUBLISH_SWITCHED = {("cargo", "release"): frozenset({"--execute", "-x"}),
 KO_LOCAL = frozenset({"--local", "-L", "--push=false"})
 RELEASE_TOOLS = frozenset({"semantic-release", "release-it"})
 CONTAINER_TOOLS = frozenset({"docker", "podman", "nerdctl", "finch"})
-REGISTRY_OUTPUT = re.compile(r"(?:^|[\s,=])(?:type=registry|push=true)(?:[\s,]|$)")
+REGISTRY_OUTPUT = re.compile(
+    r"(?:^|[\s,=])(?:type=registry|push=(?:true|t|1))(?:[\s,]|$)", re.IGNORECASE
+)
+TRUE_SWITCH = frozenset({"true", "t", "1"})  # (pflag's ParseBool, as BuildKit reads `--push=`.)
 MVN_VALUED = frozenset({"-P", "--activate-profiles", "-pl", "--projects", "-f", "--file", "-s",
                         "--settings", "-gs", "--global-settings", "-t", "--toolchains", "-T",
                         "--threads", "-rf", "--resume-from", "-l", "--log-file", "-b",
@@ -10507,10 +10513,12 @@ DRY_RUNS: dict[str, frozenset[str]] = {
                     frozenset({"--dry-run"})),
     **dict.fromkeys(("dart", "flutter"), frozenset({"--dry-run", "-n"})),
     **dict.fromkeys(("semantic-release", "release-it", "nx"), frozenset({"--dry-run", "-d"})),
+    "np": frozenset({"--preview"}),
 }  # fmt: skip
 
 
 DRY_ON = frozenset({"true", "1"})
+NX_SKIPS = frozenset({"--skip-publish"})
 BOOLEAN_WORDS = frozenset({"true", "false", "1", "0", "yes", "no", "on", "off", "y", "n"})
 
 
@@ -10586,7 +10594,7 @@ def published(rest: Sequence[str]) -> str | None:
     """Why a command (its words past its wrappers) waits for the owner's OK as publishing as
     them (PUBLISHING, REPUBLISHING: publishing), or None; a dry run (DRY_RUNS) runs."""
     words = runs_tool(rest)
-    if not words or {"--help", "-h"} & set(words[1:]):
+    if not words or asks_help(words[1:]):
         return None  # (Its help: QA's L-6.)
     tool, args = tool_name(words[0]), list(words[1:])
     found = publishing(tool, args)
@@ -10598,25 +10606,73 @@ def published(rest: Sequence[str]) -> str | None:
     return (REPUBLISHING if changes else PUBLISHING).format(what=what)
 
 
+def switch_values_dropped(args: Sequence[str], switches: frozenset[str]) -> list[str]:
+    """A tool's words without the value a switch of `switches` is given as the next word
+    (`--dry-run false`), so that its commands are read as the tool reads them."""
+    dropped: list[str] = []
+    for at, word in enumerate(args):
+        if at and args[at - 1] in switches and word.lower() in BOOLEAN_WORDS:
+            continue
+        dropped.append(word)
+    return dropped
+
+
+def asks_help(args: Sequence[str]) -> bool:
+    """Whether a tool's words ask for its help: `--help` or `-h` as an option of its own, before
+    any `--` and not right after an option that may take it as its value (QA's N-2 on 201f7d9f:
+    `--label -h`, as pflag reads it, is a label)."""
+    for at, word in enumerate(args):
+        if word == "--":
+            return False
+        if word in {"--help", "-h"} and not (
+            at and args[at - 1][:1] == "-" and "=" not in args[at - 1]
+        ):
+            return True
+    return False
+
+
 def dry_run(tool: str, args: Sequence[str]) -> bool:
     """Whether a tool's publishing only shows what it would do: its dry run's switch (DRY_RUNS)
     given before any `--`, on as the tool reads it: alone, `=true` or `=1`, or followed by
     `true` or `1`; another value (`--dry-run false`: npm's, pnpm's and yargs' read the word
     after a switch as its value: QA's P-1 on 2c2d8297) or `--no-dry-run` turns it off, and the
     last one given wins."""
-    switches = DRY_RUNS.get(tool, frozenset())
+    return switched_on(args, DRY_RUNS.get(tool, frozenset()), "--no-dry-run")
+
+
+def switched_on(args: Sequence[str], switches: frozenset[str], off: str) -> bool:
+    """Whether a switch (`switches`; `off` turns it off) is on as npm's and yargs' read it, given
+    before any `--`: alone, `=true` or `=1`, or followed by `true` or `1`; the last one given
+    wins (dry_run's)."""
     given = list(args[: list(args).index("--")]) if "--" in args else list(args)
-    dry = False
+    on = False
     for at, word in enumerate(given):
         name, equals, value = word.partition("=")
-        if name == "--no-dry-run":
-            dry = False
+        if name == off:
+            on = False
         elif name in switches and equals:
-            dry = value.lower() in DRY_ON
+            on = value.lower() in DRY_ON
         elif name in switches:
             after = given[at + 1].lower() if at + 1 < len(given) else ""
-            dry = after in DRY_ON or after not in BOOLEAN_WORDS
-    return dry
+            on = after in DRY_ON or after not in BOOLEAN_WORDS
+    return on
+
+
+PFLAG_TRUE = frozenset({"1", "t", "T", "true", "True", "TRUE"})
+
+
+def pflag_on(args: Sequence[str], switch: str) -> bool:
+    """Whether a Go tool's switch (pflag's: its value only after `=`, as strconv.ParseBool reads
+    it, never the next word) is on, given before any `--`, the last one given winning."""
+    on = False
+    for word in args:
+        if word == "--":
+            break
+        if word == switch:
+            on = True
+        elif word.startswith(switch + "="):
+            on = word[len(switch) + 1 :] in PFLAG_TRUE
+    return on
 
 
 def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
@@ -10629,6 +10685,8 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
                              and len(first[0]) >= least), first[0])  # fmt: skip
         if first[:1] == ["publish"]:
             return f"{tool} publish", False
+        if tool == "yarn" and first[:1] == ["workspace"] and len(first) > 1:
+            return publishing("yarn", args[args.index(first[1]) + 1 :])  # (One workspace's.)
         if tool == "yarn" and first[:2] == ["workspaces", "foreach"]:
             at = next((i for i, w in enumerate(args) if w == "npm"), -1)
             if at >= 0 and args[at + 1 : at + 2] == ["publish"]:
@@ -10652,7 +10710,7 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
     if tool == "ko" and args[:1] and args[0] in KO_PUSHES and not KO_LOCAL & set(args):
         return f"ko {args[0]}", False
     if tool == "np":
-        return None if "--preview" in args else ("np", False)
+        return "np", False  # (`--preview`: a dry run, DRY_RUNS.)
     if tool in CONTAINER_TOOLS:
         return container_pushes(tool, args)
     if tool in {"mvn", "gradle"}:
@@ -10667,23 +10725,37 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
             for task in tasks
         ):
             return "gradle publish", False
+        if tool == "gradle" and any(task.rsplit(":", 1)[-1] == "jib" for task in tasks):
+            return "gradle jib", False  # (Jib's task pushes the image, as `mvn jib:build`.)
         return None
     first = leading_words(args, TOOL_OPTIONS_VALUED, 2)
     verb = first[0] if first else ""
-    if tool == "goreleaser":  # (`--skip=publish`, `--skip publish`, `--skip-publish`: none.)
+    if tool == "goreleaser":  # (`--skip=publish`, `--skip publish`, `--skip-publish`: none;
+        # `--skip-publish=false` is one, QA's P-1R on 201f7d9f.)
         skips = [after for word, after in itertools.pairwise(args) if word == "--skip"]
-        skips += [word for word in args if word.startswith("--skip")]
-        if verb in {"", "release"} and "--snapshot" not in args and "publish" not in str(skips):
+        skips += [word for word in args if word.startswith("--skip=")]
+        if (
+            verb in {"", "release", "r"}
+            and "--snapshot" not in args
+            and "publish" not in str(skips)
+            and not pflag_on(args, "--skip-publish")
+        ):
             return "goreleaser release", False
         return None
+    if tool == "nx":  # (Its subcommand past its switches and their values: QA's P-1R.)
+        dropped = switch_values_dropped(args, DRY_RUNS["nx"] | NX_SKIPS)
+        first = leading_words(dropped, TOOL_OPTIONS_VALUED, 2)
     if tool == "nx" and first[:1] == ["release"] and first[1:2] in ([], ["publish"]):
-        return None if "--skip-publish" in args else ("nx release", False)
+        skipped = switched_on(args, NX_SKIPS, "--no-skip-publish")
+        return None if skipped else ("nx release", False)
     if (tool, *first[:2]) in PUBLISH_PAIRS:
         return " ".join((tool, *first[:2])), False
     if (switched := PUBLISH_SWITCHED.get((tool, verb))) is not None:
         return (f"{tool} {verb}", False) if switched & set(args) else None
-    if tool == "skopeo" and verb == "copy" and args and args[-1].startswith("docker://"):
-        return "skopeo copy", False
+    if tool == "skopeo" and verb == "copy":  # (Its destination: the second word past options.)
+        places = leading_words(args[args.index("copy") + 1 :], SKOPEO_VALUED, 2)
+        if places[1:2] and places[1].startswith("docker://"):
+            return "skopeo copy", False
     if verb in PUBLISH_VERBS.get(tool, ()):
         return f"{tool} {verb}", False
     if verb in CHANGE_VERBS.get(tool, ()) or (
@@ -10694,6 +10766,12 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
 
 
 KO_PUSHES = frozenset({"build", "publish", "resolve", "apply", "create"})
+SKOPEO_VALUED = frozenset({"--retry-times", "--retry-delay", "--dest-creds", "--src-creds",
+                           "--authfile", "--src-authfile", "--dest-authfile", "--format", "-f",
+                           "--sign-by", "--dest-cert-dir", "--src-cert-dir", "--multi-arch",
+                           "--additional-tag", "--image-parallel-copies",
+                           "--dest-compress-format", "--encryption-key",
+                           "--decryption-key"})  # fmt: skip
 
 
 def sbt_publishes(word: str) -> bool:
@@ -10717,10 +10795,19 @@ def container_pushes(tool: str, args: list[str]) -> tuple[str, bool] | None:
         return f"{tool} {first[0]} push", False
     if first[:3] == ["buildx", "imagetools", "create"]:
         return f"{tool} buildx imagetools create", False
-    if first[:1] in (["build"], ["buildx"], ["compose"]) and (
-        "--push" in args or REGISTRY_OUTPUT.search(" ".join(args))
-    ):
-        named = " ".join(first[:2]) if first[0] in {"buildx", "compose"} else first[0]
+    builds = first[:1] in (["build"], ["buildx"], ["compose"]) or first[:2] in (
+        ["image", "build"], ["builder", "build"],
+    )  # fmt: skip
+    pushed = any(
+        word == "--push" or (word.startswith("--push=") and word[7:].lower() in TRUE_SWITCH)
+        for word in args
+    )
+    if builds and (pushed or REGISTRY_OUTPUT.search(" ".join(args))):
+        named = (
+            " ".join(first[:2])
+            if first[0] in {"buildx", "compose", "image", "builder"}
+            else first[0]
+        )
         return f"{tool} {named} --push", False
     return None
 
@@ -10817,8 +10904,8 @@ def deleted_paths(name: str, given: list[str]) -> tuple[list[str], str]:
     if name == "rm":
         at = given.index("--") if "--" in given else len(given)
         return [w for w in given[:at] if w[:1] != "-"] + given[at + 1 :], "rm"
-    if name != "find" or "-delete" not in given or "-empty" in given:
-        return [], ""  # (`-empty`: only empty files and folders, QA's L-6.)
+    if name != "find" or "-delete" not in given or empty_only(given):
+        return [], ""  # (Only empty files and folders, QA's L-6.)
     at = 0
     while at < len(given) and (given[at] in FIND_LEADING or re.fullmatch(r"-O\d", given[at])):
         at += 1
@@ -10827,6 +10914,18 @@ def deleted_paths(name: str, given: list[str]) -> tuple[list[str], str]:
         paths.append(given[at])
         at += 1
     return paths or ["."], "find … -delete"
+
+
+FIND_BRANCHES = frozenset({"!", "-not", "-o", "-or", ",", "(", ")"})
+
+
+def empty_only(given: Sequence[str]) -> bool:
+    """Whether a find's expression deletes only empty files and folders: one plain conjunction
+    (no `!`, `-not`, `-o`, `-or`, `,` or parentheses) with `-empty` before its `-delete` (QA's
+    N-1 on 201f7d9f: `find ~ ! -empty -delete`, `find ~ -empty -o -delete` delete the rest)."""
+    if "-empty" not in given or FIND_BRANCHES & set(given):
+        return False
+    return given.index("-empty") < given.index("-delete")
 
 
 def python_deletes_home(given: list[str], here: tuple[str, ...] | None, home: Path) -> bool:

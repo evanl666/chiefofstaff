@@ -1574,6 +1574,134 @@ def test_deleting_the_owners_credentials_says_so(checkout):
     assert "print or hand on" not in reason, reason
 
 
+# QA's re-check of 201f7d9f (B/rel-0177/qa/friction-201f7d9f), its repros as must-hold.
+# N-1: `-empty` frees a deletion only where it applies to the `-delete` itself.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "find ~ ! -empty -delete",
+        "find ~ -not -empty -delete",
+        "find ~ -empty -o -delete",
+        "find ~ -name '*' -delete -o -empty",
+        "find ~ -mindepth 1 -empty -prune -o -delete",
+        "find ~ \\( -empty -o -type f \\) -delete",
+        "find ~ -empty -delete , -type f -delete",
+        "find ~ -delete -empty",
+    ],
+)
+def test_a_find_whose_empty_doesnt_hold_its_delete_waits(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and "home folder" in reason, (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    ["find ~ -type d -empty -delete", "find ~ -type f -empty -delete", "find ~ -empty -delete"],
+)
+def test_a_find_of_empty_files_only_runs(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+# P-2: options before a tool's command; a switch's value written out.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker compose --file docker-compose.prod.yml push",
+        "docker compose --profile prod push",
+        "docker compose --env-file .env.prod push",
+        "docker compose --project-name app push",
+        "docker compose --project-directory deploy push",
+        "docker-compose --file x.yml push",
+        "docker buildx build --push=true -t ghcr.io/acme/api .",
+        "docker buildx build --push=1 -t ghcr.io/acme/api .",
+        "docker buildx build -o type=image,name=ghcr.io/acme/api,push=True .",
+        "docker image build --push -t ghcr.io/acme/api .",
+        "docker builder build --push -t ghcr.io/acme/api .",
+        "yarn workspace @acme/core npm publish",
+        "yarn workspace @acme/core publish",
+        "poetry --directory pkg publish",
+        "poetry -P pkg publish",
+        "uv --directory pkg publish",
+        "uv --project pkg publish",
+        "hatch -e release publish",
+        "./gradlew jib",
+        "gradle :app:jib",
+        "goreleaser r --clean",
+        "skopeo copy docker-daemon:api:1 docker://ghcr.io/acme/api:1 --retry-times 3",
+    ],
+)
+def test_a_publish_after_the_tools_own_options_waits(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and "publishing" in reason, (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker buildx build --push=false -t x .",
+        "docker compose --file x.yml pull",
+        "yarn workspace @acme/core build",
+        "uv --directory pkg build",
+        "./gradlew jibDockerBuild",
+    ],
+)
+def test_the_same_tools_other_commands_run(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+# N-2: help, only where `-h` or `--help` can't be another option's value.
+@pytest.mark.parametrize(
+    "command",
+    [
+        "docker buildx build --push --label -h -t ghcr.io/acme/api .",
+        "goreleaser release --config -h --clean",
+        "twine upload -- -h",
+    ],
+)
+def test_a_help_switch_that_may_be_a_value_is_no_help(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and "publishing" in reason, (command, reason)
+
+
+# P-1R: nx's and np's switches read as P-1 reads a dry run's, and the skips of a publish too
+# (goreleaser v1's `--skip-publish`, a pflag switch: its value only after `=`).
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx nx release --dry-run false",
+        "npx nx release -d false",
+        "npx np --preview false",
+        "goreleaser release --skip-publish=false",
+        "goreleaser release --skip-publish=0 --clean",
+        "goreleaser release --skip-publish --skip-publish=false",
+        "npx nx release --skip-publish false",
+        "npx nx release --skip-publish=false",
+    ],
+)
+def test_nx_and_np_turned_off_dry_runs_are_publishes(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and "publishing" in reason, (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "npx nx release --dry-run",
+        "npx nx release -d",
+        "npx np --preview",
+        "goreleaser release --skip-publish",
+        "goreleaser release --skip-publish=true",
+        "goreleaser release --skip-publish false",
+        "goreleaser release --skip=publish",
+        "goreleaser release --skip validate,publish",
+        "npx nx release --skip-publish",
+        "npx nx release --skip-publish true",
+    ],
+)
+def test_nx_and_np_dry_runs_run(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
     for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
         assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command
