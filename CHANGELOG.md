@@ -40,6 +40,15 @@
   prefers it to the login it keeps. gh and git in a worker sign in through gh's own login, as
   before. If a `GH_TOKEN` is your only sign-in to gh, run `gh auth login` once so that workers' gh
   keeps working.
+- **Each command is read in the folder it runs in.** Since 0.1.61 the floor read every line as if it
+  ran in the worker's session folder, but Codex runs a command in its `workdir`, Claude's shell
+  stays where a `cd` took it, and Copilot's request may name its shell's folder: with the session
+  folder the task's own repository, `git push origin main` run in a clone of yours in it moved your
+  `main` (found live on Codex 0.173 to 0.179), and the task's own push run in its repository from a
+  workspace got a card. Each line is read where its agent says it runs (a relative folder from the
+  session's), with *Ask first* too: your default branch, force pushes and deletions, gh's
+  repository, a release's visibility and the home folder are each read in that folder. One that
+  isn't there or can't be read is trusted no more than a folder with no repository.
 - **A push after a test or a build runs at once again.** Since 0.1.75 a push to a default branch, or
   a force push, waited for your OK in a line where any command before it could write files:
   `uv run pytest -q && git push origin main` in a repository the task created, or
@@ -48,14 +57,15 @@
   `PATH`, `HOME` or `GIT_…` set, an upstream set (`git branch -u`, `checkout -t`), or git beyond its
   ordinary work (`clone`, `symbolic-ref`, `update-ref`, an `init` that puts its `.git` elsewhere). A
   line that names a `.git` replaced (by a pattern, braces or a variable that may be one too:
-  `.[g]it`, `.gi{t,}`, `$g`), moves the checkout away, however the line writes it
-  (`mv "$(pwd)" ../old`, `mv api{,.old}`, `gmv -t old api`, `find … -exec mv`), links or copies
-  another folder over it or writes git's configuration waits as before; an inline program or an
-  archive tool but tar, unzip and the like isn't read, as with a script.
-  `git push --repo=<repository>` is read as a push to that repository, as git does when no word
-  names one (it was read as the folder's own, on 0.1.76 too). What a test, a build or another
-  program writes isn't read, as with a script: the floor reads command lines, and the OS sandbox
-  contains the rest.
+  `.[g]it`, `.gi{t,}`, `$g`), moves or removes the checkout with `mv`, `rm` or `find` (GNU's `gmv`
+  and `grm` too: `mv "$(pwd)" ../old`, `mv api{,.old}`, `mv -t old api`, `find … -exec mv`,
+  `find api -delete`), links or copies another folder over it or writes git's configuration waits as
+  before. As with a script, an inline program isn't read, nor `xargs mv`, `rename` or an archive
+  tool: one that removes what it takes (`zip -m`, `7z -sdel`, `tar --remove-files`), or extracts but
+  tar, unzip and the like. `git push --repo=<repository>` is read as a push to that repository, as
+  git does when no word names one (it was read as the folder's own, on 0.1.76 too). What a test, a
+  build or another program writes isn't read, as with a script: the floor reads command lines, and
+  the OS sandbox contains the rest.
 - **Deleting a branch or a tag in a repository the task created runs at once.** There,
   `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or
   `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a
@@ -149,13 +159,13 @@
   `rsync --delete … ~/`) stays refused, as deleting your credentials.
 - **Editing another's PR waits on a card; your own runs.** `gh pr edit` ran at once on any PR. It
   runs at once on a PR its tasks opened (named by its URL, its number with `--repo` or alone in its
-  folder, GH_REPO's when a line gives it, or the PR of its own branch) or of a repository they
-  created, and waits for your OK on any other, as does a change of another's title, body or base
-  through GitHub's API (a `PATCH` of the PR; its state alone, a close or a reopen, runs) or MCP
-  server (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by its node,
-  waits. Labels and reviewers keep running at once through the API and the MCP server. A private
-  `gh repo create` runs at once and becomes the task's own, and CI (`gh run`, `gh workflow`) runs at
-  once, in either mode, as before.
+  folder, the one a plain `cd … &&` takes the line to too, GH_REPO's when a line gives it, or the PR
+  of its own branch) or of a repository they created, and waits for your OK on any other, as does a
+  change of another's title, body or base through GitHub's API (a `PATCH` of the PR; its state
+  alone, a close or a reopen, runs) or MCP server (`update_pull_request`); GraphQL's
+  `updatePullRequest`, which names a PR by its node, waits. Labels and reviewers keep running at
+  once through the API and the MCP server. A private `gh repo create` runs at once and becomes the
+  task's own, and CI (`gh run`, `gh workflow`) runs at once, in either mode, as before.
 - **A push after a `.git` copied into the checkout waits on a card.**
   `cp -r ../prod/.git . && git push` (or a folder copied over the checkout,
   `rsync -a ../template/ .`, an archive extracted there, then a push that names no branch or `HEAD`)

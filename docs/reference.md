@@ -2853,9 +2853,12 @@ the model.
   won't confirm doesn't open. Copilot still runs its own read-only commands unasked; one of those
   that the floor or the private-files check refuses stops the worker's turn, saying so.
 - **The floor** is a check on each command and MCP call of every worker, before its mode is looked
-  at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are read
-  through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off and
-  GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What runs without
+  at, on Copilot, Codex and Claude Code. It reads each line in the folder it runs in, as its agent
+  says (Codex's `workdir`, Claude's shell after a `cd`, Copilot's shell's folder where its request
+  names it; else the session's folder; since 0.1.77), and gh's repository in the folder a plain
+  `cd … &&` takes the line to. Quotes and backslashes in a command's name are read through, and
+  names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off and GitHub's MCP
+  servers are made to ask. Its tiers (at once, one OK, never) are in [What runs without
   asking](#what-runs-without-asking). It reads commands as text: a line it can't read is refused as
   it is written where it names gh, a push, git's configuration or a credential (others run, as a
   script does), but it is a best effort, not a sandbox, and an agent determined to evade it can.
@@ -2899,17 +2902,18 @@ the model.
   git beyond its ordinary work (`clone`, `symbolic-ref`, `update-ref`, a rebase that runs commands,
   an `init` that puts its `.git` elsewhere, copies templates or makes it bare), a command whose name
   the line makes up, a `.git` moved, linked or removed (by a pattern, braces or a variable that may
-  be one too: `.[g]it`, `.gi{t,}`, `$g`), the checkout itself moved away or removed, however the
-  line writes it (`mv "$(pwd)" ../old`, `mv api{,.old}`, `gmv -t old api`, `find … -exec mv`), or a
-  folder copied or linked over it; an inline program or an archive tool but tar, unzip and the like
-  isn't read, as with a script. What a test, a build or another program before the push writes isn't
-  read (since 0.1.77; 0.1.75 and 0.1.76 held the push for it): as with a script, the OS sandbox
-  contains it. Its card says it waits for what runs before it, and the worker is told to run the
-  push in a line of its own, where it's judged as any push is. A push of the worker's own branch
-  runs as ever. A push that names no branch (or `HEAD`) after the line copies a `.git` into its
-  folder, or a folder or an archive a `.git` may come with (`cp -r ../prod/.git .`,
-  `rsync -a ../template/ .`), waits for your OK, its branch not known (since 0.1.77; a copy
-  elsewhere, `cp -r src/ build/`, runs).
+  be one too: `.[g]it`, `.gi{t,}`, `$g`), the checkout itself moved away or removed with `mv`, `rm`
+  or `find` (GNU's `gmv` and `grm` too: `mv "$(pwd)" ../old`, `mv api{,.old}`, `mv -t old api`,
+  `find … -exec mv`, `find api -delete`), or a folder copied or linked over it. As with a script, an
+  inline program isn't read, nor `xargs mv`, `rename` or an archive tool: one that removes what it
+  takes (`zip -m`, `7z -sdel`, `tar --remove-files`), or extracts but tar, unzip and the like. What
+  a test, a build or another program before the push writes isn't read (since 0.1.77; 0.1.75 and
+  0.1.76 held the push for it): as with a script, the OS sandbox contains it. Its card says it waits
+  for what runs before it, and the worker is told to run the push in a line of its own, where it's
+  judged as any push is. A push of the worker's own branch runs as ever. A push that names no branch
+  (or `HEAD`) after the line copies a `.git` into its folder, or a folder or an archive a `.git` may
+  come with (`cp -r ../prod/.git .`, `rsync -a ../template/ .`), waits for your OK, its branch not
+  known (since 0.1.77; a copy elsewhere, `cp -r src/ build/`, runs).
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for workers
   that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
   the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
