@@ -2179,7 +2179,9 @@ half an hour. This tier is:
   worker drafts with `draft_github_review` is posted by Chief of Staff as *Pull requests* says
   instead (Automatic at once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
-  release in a public repository (a draft runs at once);
+  release in a public repository (a draft runs at once; GitHub is asked whether the repository is
+  private as the floor reads the release, and one it can't say of waits too: GitHub not answering,
+  a `cd` before gh, another host);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
   `:branch`, `--prune`, `--mirror`, push options; a branch or a tag deleted in a repository its

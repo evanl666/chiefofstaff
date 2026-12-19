@@ -6831,7 +6831,11 @@ DEFAULT_BRANCH = "changing the default branch of a repository your tasks didn't 
 REPO_SETTINGS = "changing a repository's settings ({flags})"
 SYNCED = "updating a repository's branch on GitHub from another (`gh repo sync`)"
 PUBLIC_RELEASE = "a release in a public repository"
-MAYBE_PUBLIC_RELEASE = "a release in a repository that may be public"
+# (0.1.77, R10: GitHub is asked as the floor reads a release, Events.wanted_facts; this is when it
+# can't say, or the repository can't be told: a `cd` before gh, another host.)
+MAYBE_PUBLIC_RELEASE = (
+    "a release in a repository whose visibility GitHub didn't say (it may be public)"
+)
 # `gh repo edit`'s options that run at once (their values are text), and those that take a value.
 REPO_EDIT_FREE = frozenset({
     "-d", "--description", "-h", "--homepage", "--add-topic", "--remove-topic",

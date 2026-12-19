@@ -1395,6 +1395,31 @@ async def test_the_owners_exact_case_a_private_repo_its_main_and_its_default(tmp
     assert not any(kind == "notice" and "Denied" in text for kind, text in harness.kinds(worker))
 
 
+@pytest.mark.parametrize(
+    ("private", "says"),
+    [(True, None), (False, "a release in a public repository"), (None, "may be public")],
+)
+async def test_a_release_is_read_by_its_repositorys_visibility(tmp_path, private, says):
+    """0.1.77 (the friction review, R10): a release runs at once in a private repository, GitHub
+    asked as the floor reads it; in a public one it waits for the owner's OK (going public: the
+    owner keeps those cards), and so it does when GitHub can't say."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    cwd = Path(harness.store.session(worker)["cwd"])
+    git(cwd, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    if private is not None:
+        harness.gh_replies["api graphql -f query=query RepoFacts"] = json.dumps(
+            {"data": {"repository": {"isPrivate": private,
+                                     "refs": {"totalCount": 1, "nodes": [{"name": "main"}]}}}}
+        )  # fmt: skip
+    for command in ("gh release create v1.0 --notes x", "gh release create v1.0 -R acme/app"):
+        reason = await asked(runtime, worker, command)
+        if says is None:
+            assert reason is None, (command, reason)
+        else:
+            assert reason and says in reason and WAITING in reason, (command, reason)
+
+
 async def test_any_merge_runs_at_once_and_a_comment_waits_on_one_card_then_runs_once(tmp_path):
     """The owner's call (Dec 15: "I don't want Chief of Staff to block PR operations"): a worker
     merges any PR at once, its own or another's, `--admin` and `--auto` too, by gh, REST or

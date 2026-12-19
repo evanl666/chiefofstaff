@@ -86,6 +86,10 @@
   of text, named plainly in the line's folder. *Allow once* holds for those words: if the file
   changes, the line asks again, showing the new ones. Standard input, an editor, a path the line
   makes or reads past a `cd`, and loops stay refused.
+- **A release's card says when GitHub couldn't tell its repository's visibility.** A release in a
+  private repository runs at once, GitHub asked as the floor reads the line; in a public one it
+  waits for your OK. When GitHub can't say (it doesn't answer, a `cd` before gh, another host), the
+  card read "a repository that may be public"; it says now that GitHub didn't say.
 
 ## 0.1.76 (2026-12-17)
 
