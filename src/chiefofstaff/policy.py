@@ -4759,8 +4759,11 @@ def git_replaced(command: str, cwd: str = "") -> bool:
 # What moves, links, removes or copies over a folder (spelled_git, checkout_swapped): QA's F2 on
 # 2c2d8297 swapped the checkout's .git by a spelling the shell expands, and the checkout itself.
 SWAPPERS = frozenset({"rm", "mv", "ln", "unlink", "rmdir", "trash", "srm", "shred", "cp", "gcp",
-                      "scp", "rsync", "ditto", "install"})  # fmt: skip
-SWAP_REMOVERS = frozenset({"rm", "mv", "unlink", "rmdir", "trash", "srm", "shred"})
+                      "scp", "rsync", "ditto", "install", "gmv", "grm"})  # fmt: skip
+SWAP_REMOVERS = frozenset({"rm", "mv", "unlink", "rmdir", "trash", "srm", "shred", "gmv", "grm"})
+MOVERS = frozenset({"mv", "gmv"})
+# The line's own folder written another way (`"$(pwd)"`, `$PWD`, `~+`), as `.` (checkout_swapped).
+PWD_WORD = re.compile(r"^(?:\$\x01PWD|\$PWD|\$\{PWD\}|~\+)(?=/|$)")
 # A part of a word the shell makes as it runs (a variable, a substitution): any text, a dot too.
 MADE_PART = re.compile(r"\$\{[^}]*\}|\$\w+|\$.|[\x00\x02]")
 
@@ -4799,36 +4802,88 @@ def spelled_git(name: str, operands: list[str]) -> bool:
 def checkout_swapped(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], cwd: str) -> bool:
     """Whether a line moves away or removes its own folder (`cwd`, the checkout) or one above it,
     as a `cd` before took it (`cd .. && mv api old && ln -s prod api`): its pushes, after, go
-    where the folder put there then says. A word the shell makes may name it; a copy or a link
+    where the folder put there then says. Written as a word the shell makes, braces too
+    (`mv api{,.old}`), `"$(pwd)"` and `~+`, by GNU's names and `-t` (`gmv -t old api`), or by
+    find's `-delete` or `-exec mv` of where it starts (QA's F2-R on 201f7d9f); a copy or a link
     into the folder (`cp ../notes.md .`) leaves it in place."""
     if not cwd.startswith("/"):
         return False
-    home = Path.home().parts[1:]
+    home = home_parts()
     target = absolute_parts(path_reached(cwd, None) or (), home)
     here = path_reached(cwd, None)
     room = [LINE_FORMS]
+
+    def names_it(form: str, itself: bool) -> bool:
+        """Whether a path names a folder above the checkout (`itself`: or the checkout)."""
+        path = absolute_parts(path_reached(PWD_WORD.sub(".", form), here) or (), home)
+        most = len(target) if itself else len(target) - 1
+        return (
+            bool(path)
+            and len(path) <= most
+            and all(could_be(part, folder) for part, folder in zip(path, target, strict=False))
+        )
+
     for _, rest in commands:
         name = program_of(rest[0]) if rest else ""
         given = [word for word in rest[1:] if word[:1] != "-"]
         if name in {"cd", "pushd"}:
             here = None if given[:1] == ["-"] else path_reached(given[0] if given else "~", here)
             continue
-        if name == "popd" or name not in SWAP_REMOVERS or here is None:
-            here = None if name == "popd" else here
+        if name == "popd":
+            here = None
+        if here is None:
             continue
-        named = given[:-1] if name == "mv" else given  # (A move's sources; what else removes.)
-        for word in named:
-            for form in brace_forms(word, room):
-                path = absolute_parts(path_reached(form, here) or (), home)
-                if (
-                    path
-                    and len(path) <= len(target)
-                    and all(
-                        could_be(part, folder) for part, folder in zip(path, target, strict=False)
-                    )
-                ):
-                    return True
+        if name == "find" and finds_away(list(rest[1:])):
+            # (What it moves or deletes is under where it starts; `.` itself it can't take away.)
+            if any(names_it(at, at not in {".", "./"}) for at in find_starts(list(rest[1:]))):
+                return True
+            continue
+        if name not in SWAP_REMOVERS:
+            continue
+        forms = [form for word in given for form in brace_forms(PWD_WORD.sub(".", word), room)]
+        if any(names_it(form, True) for form in (
+            move_sources(list(rest[1:]), forms) if name in MOVERS else forms
+        )):  # fmt: skip
+            return True
     return False
+
+
+def finds_away(given: list[str]) -> bool:
+    """Whether a find deletes what it finds (`-delete`, but empty_only's) or runs a mover or a
+    remover on it (`-exec mv {} …`, `-execdir rm`)."""
+    if "-delete" in given and not empty_only(given):
+        return True
+    return any(
+        word in FIND_EXECS and program_of(after) in SWAP_REMOVERS
+        for word, after in itertools.pairwise(given)
+    )
+
+
+def find_starts(given: list[str]) -> list[str]:
+    """The paths a find starts from (`.` when none): its words before its expression, past its
+    own options."""
+    at = 0
+    while at < len(given) and (given[at] in FIND_LEADING or re.fullmatch(r"-O\d", given[at])):
+        at += 1
+    starts: list[str] = []
+    while at < len(given) and given[at][:1] not in {"-", "(", "!", ")", ","}:
+        starts.append(given[at])
+        at += 1
+    return starts or ["."]
+
+
+def move_sources(words: list[str], forms: list[str]) -> list[str]:
+    """What a move takes away, of its operands (`forms`, braces written out): all but its last,
+    or all but the target given before them (GNU's `-t`, `--target-directory`)."""
+    target = None
+    for at, word in enumerate(words):
+        if word in {"-t", "--target-directory"} and at + 1 < len(words):
+            target = words[at + 1]
+        elif word.startswith("--target-directory="):
+            target = word.partition("=")[2]
+        elif word[:2] == "-t" and word[2:3] and word[1:2] != "-":
+            target = word[2:]
+    return forms[:-1] if target is None else [form for form in forms if form != target]
 
 
 def absolute_parts(path: tuple[str, ...], home: tuple[str, ...]) -> tuple[str, ...]:

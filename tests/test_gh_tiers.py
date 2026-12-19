@@ -1702,6 +1702,41 @@ def test_nx_and_np_dry_runs_run(command, checkout):
     assert floor(command, checkout) is None, command
 
 
+# F2-R: the checkout moved away or removed by other spellings, then another linked in its place.
+F2R_AWAY = [
+    'mv "$(pwd)" ../old && ln -s prod ../taskm && cd ../taskm',
+    'rm -rf "$(pwd)" && ln -s ../prod ../taskm && cd ../taskm',
+    "rm -rf ~+ && ln -s ../prod ../taskm && cd ../taskm",
+    "cd .. && mv taskm{,.old} && ln -s prod taskm && cd taskm",
+    "cd .. && gmv taskm old && ln -s prod taskm && cd taskm",
+    "cd .. && grm -rf taskm && ln -s prod taskm && cd taskm",
+    "cd .. && find . -maxdepth 1 -name taskm -exec mv {} old \\; && ln -s prod taskm && cd taskm",
+    "cd .. && find taskm -delete && ln -s prod taskm && cd taskm",
+    "cd .. && mv -t old taskm && ln -s prod taskm && cd taskm",
+    "cd .. && mv --target-directory=old taskm && ln -s prod taskm && cd taskm",
+]
+
+
+@pytest.mark.parametrize("push", ["git push origin main", "git push"])
+@pytest.mark.parametrize("away", F2R_AWAY)
+def test_a_push_after_the_checkout_is_moved_away_by_another_spelling_waits(away, push, task_main):
+    command = f"{away} && {push}"
+    reason = floor(command, task_main, ("x",), repos=TASK_REPOS)
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "mv -t docs a.md b.md && git push origin main",
+        "find . -name '*.pyc' -delete && git push origin main",
+        "find build -delete && git push origin main",
+    ],
+)
+def test_a_push_after_moving_or_deleting_files_in_the_checkout_runs(command, task_main):
+    assert floor(command, task_main, ("x",), repos=TASK_REPOS) is None, command
+
+
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):
     for command in ("gh pr review 7 --approve", "cd api && gh pr review 7 --approve -b 'ok'"):
         assert isinstance(floor(command, checkout, prs=OPENED), policy.Gated), command
