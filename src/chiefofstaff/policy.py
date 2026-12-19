@@ -868,6 +868,10 @@ ASSIGNING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s'\"\\]*\])?\+?=")
 
 
 PLAIN_RUN = re.compile(r"[^\s'\"\\" + re.escape(SEPARATORS) + "]+")
+# A run of blanks, or of separators, read at once (0.1.77 RC1's CI: a line of `;` read whole by
+# words_read went over them a character at a time, 39 times slower at 200,000 characters).
+BLANK_RUN = re.compile(r"[ \t\r]+")
+SEPARATOR_RUN = re.compile("[" + re.escape(SEPARATORS) + "]+")
 REDIRECTS = re.compile(r"[<>]")
 
 
@@ -1043,12 +1047,12 @@ def words_read(text: str) -> list[str]:
             raise TooComplexError
         char = text[index]
         if char in " \t\r":
-            index += 1
+            blank = BLANK_RUN.match(text, index)
+            index = blank.end() if blank else index + 1
             continue
         if char in SEPARATORS:
-            end = index + 1
-            while end < size and text[end] in SEPARATORS:
-                end += 1
+            run = SEPARATOR_RUN.match(text, index)
+            end = run.end() if run else index + 1
             words.append(Separator(text[index:end]))
             index = end
             continue

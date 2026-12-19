@@ -31,6 +31,7 @@ import math
 import os
 import random
 import re
+import sys
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
@@ -1184,6 +1185,30 @@ def test_a_word_given_again_is_read_once(monkeypatch):
     monkeypatch.setattr(policy, "path_reached", reaching)
     LINE_SCANS["the floor"](line)
     assert counted["tool_of"] <= 8 and counted["path_reached"] <= 32, counted
+
+
+def test_a_run_of_separators_or_blanks_is_read_at_once():
+    """0.1.77 RC1's CI, full size: "a read-only checkout's writes" of `echo x` and a run of
+    `;` grew 39 times between 20,000 and 200,000 characters. Past MOST_TOKENS separators a
+    line is read whole by words_read, which went over a run of them, or of blanks, a
+    character at a time; below, a stretch at a time, at once. Counted in lines of words_read
+    run, whatever the machine."""
+    counted = 0
+
+    def tracing(frame, event, _):
+        nonlocal counted
+        if frame.f_code is not policy.words_read.__code__:
+            return None
+        counted += event == "line"
+        return tracing
+
+    before = sys.gettrace()
+    sys.settrace(tracing)
+    try:
+        policy.words_read("echo x" + ";" * 5_000 + "\n" * 5_000 + " " * 5_000 + "y")
+    finally:
+        sys.settrace(before)
+    assert counted < 200, counted
 
 
 @pytest.mark.parametrize("unit", ["{a,b,c} ", ".g{i,}t ", "a{b,c} ", "build ", "~/a "])
