@@ -10401,6 +10401,8 @@ PYTHONS = re.compile(r"python(?:\d+(?:\.\d+)*)?|py|pypy\d*")
 # npm's kind (npm, pnpm, yarn, bun): its options that take a value, and its commands that change
 # what is published (with the words after them that do; none: any).
 NPM_LIKE = frozenset({"npm", "pnpm", "yarn", "bun"})
+# npm's commands that publish or change what is published, by the shortest start npm takes as one.
+NPM_ABBREVIATED = (("publish", 2), ("unpublish", 3))
 NPM_VALUED = frozenset({"--registry", "-w", "--workspace", "--prefix", "-C", "--dir", "--filter",
                         "-F", "--userconfig", "--cache", "--loglevel", "--tag", "--access",
                         "--otp", "--cwd", "--scope"})  # fmt: skip
@@ -10488,6 +10490,9 @@ def runs_tool(words: Sequence[str]) -> list[str]:
                 break
             module = words[at][2:] or (words[at + 1] if at + 1 < len(words) else "")
             words = [module, *words[at + (1 if words[at][2:] else 2) :]]
+            continue
+        if name == "node" and len(words) > 1 and program_of(words[1]) in {"npm-cli.js", "npm"}:
+            words = ["npm", *words[2:]]  # (npm's own script, run by node: QA's L-1.)
             continue
         forms = PACKAGE_RUNNERS.get(name)
         if forms is None:
@@ -10579,6 +10584,9 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
     changes what is out (an unpublish, a yank…); None for any other."""
     if tool in NPM_LIKE:
         first = leading_words(args, NPM_VALUED, 3)
+        if tool == "npm" and first:  # (npm takes a command's unique start: `npm pub`.)
+            first[0] = next((c for c, least in NPM_ABBREVIATED if c.startswith(first[0])
+                             and len(first[0]) >= least), first[0])  # fmt: skip
         if first[:1] == ["publish"]:
             return f"{tool} publish", False
         if tool == "yarn" and first[:2] == ["workspaces", "foreach"]:
@@ -10595,6 +10603,8 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
         return None
     if tool in RELEASE_TOOLS:
         return tool, False
+    if PYTHONS.fullmatch(tool) and args[:1] == ["setup.py"] and {"upload", "register"} & set(args):
+        return "setup.py upload", False
     if tool == "rake" and any(t == "release" or t.startswith("release:") for t in args):
         return "rake release", False
     if tool == "sbt" and any(sbt_publishes(word) for word in args):
@@ -10704,8 +10714,6 @@ PYTHON_STRING = re.compile(r"(['\"])([^'\"\\]*)\1")
 def owner_cards(command: str, cwd: str) -> str | None:
     """What of a line waits for the owner's OK in every mode, as its card says (published,
     home_deleted), or None (`gated`: once they gave it, None)."""
-    if not (PUBLISH_WORDS.search(command) or HOME_DELETES.search(command)):
-        return None
     try:
         commands = line_commands(command)
     except TooComplexError:
@@ -10716,13 +10724,6 @@ def owner_cards(command: str, cwd: str) -> str | None:
     if reason := home_deleted(command, cwd):
         return gated(reason)
     return None
-
-
-# A line that may publish (owner_cards reads only those): a tool's word that does.
-PUBLISH_WORDS = re.compile(
-    r"publish|push|upload|deploy|release|yank|deprecate|dist-tag|\btag\b|owner|author|access"
-    r"|(?<![\w.-])np(?![\w./-])|imagetools|register|skopeo|type=registry"
-)
 
 
 def home_deleted(command: str, cwd: str) -> str | None:

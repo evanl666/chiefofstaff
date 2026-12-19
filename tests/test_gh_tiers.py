@@ -1527,6 +1527,14 @@ def test_a_dry_run_switched_on_runs(command, checkout):
         "luarocks upload x.rockspec",
         "rush publish --publish",
         "yarn workspaces foreach -A npm publish",
+        "crane copy a ghcr.io/acme/api",
+        "ko build ./cmd/api",
+        "mvn jib:build",
+        "npm pub",
+        "npm publ''ish",
+        "npm p\\ublish",
+        "node /usr/local/lib/node_modules/npm/bin/npm-cli.js publish",
+        "python setup.py sdist upload",
     ],
 )
 def test_more_publishing_tools_wait_on_a_card(command, checkout):
@@ -1545,6 +1553,10 @@ def test_more_publishing_tools_wait_on_a_card(command, checkout):
         "rush publish",
         "sbt publishLocal",
         "dart pub get",
+        "ko build --local ./cmd/api",
+        "npm pack",
+        "npm run build",
+        "python setup.py sdist",
     ],
 )
 def test_help_an_empty_folders_cleanup_and_dry_tools_run(command, checkout):

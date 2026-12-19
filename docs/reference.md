@@ -2201,13 +2201,14 @@ half an hour. This tier is:
   `uv publish`, `poetry publish`, `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`,
   `mvn deploy`, `gradle publish`, `rake release`, `dart` or `flutter pub publish`,
   `maturin publish`, `sbt publish`, `cargo release --execute`, `lein deploy`, `crane` or
-  `oras push`, `snapcraft upload`; release tools: `semantic-release`, `release-it`,
-  `goreleaser release`, `np`, `changeset publish`, `lerna publish`, `nx release`), read past `npx`,
-  `pnpm dlx`, `uvx`, `uv run` or `python -m`, or what is published changed (`npm unpublish`,
-  `deprecate`, `dist-tag add`, `owner add`, `cargo yank`, `gem yank`). A dry run runs (`--dry-run`
-  where the tool has one, on: `--dry-run false` is a publish; `goreleaser --snapshot`,
-  `np --preview`), as does a tool's `--help`, and a package's own script (`npm run release`,
-  `make publish`) isn't read, as any script;
+  `oras push`, `ko build`, `mvn jib:build`, `snapcraft upload`, `setup.py upload`; release tools:
+  `semantic-release`, `release-it`, `goreleaser release`, `np`, `changeset publish`,
+  `lerna publish`, `nx release`), read past `npx`, `pnpm dlx`, `uvx`, `uv run`, `python -m` or
+  `node …/npm-cli.js`, npm's commands by the start npm takes (`npm pub`), or what is published
+  changed (`npm unpublish`, `deprecate`, `dist-tag add`, `owner add`, `cargo yank`, `gem yank`). A
+  dry run runs (`--dry-run` where the tool has one, on: `--dry-run false` is a publish;
+  `goreleaser --snapshot`, `np --preview`), as does a tool's `--help`, and a package's own script
+  (`npm run release`, `make publish`) isn't read, as any script;
 - deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
   top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
   `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. A folder in it runs as
