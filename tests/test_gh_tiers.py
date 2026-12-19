@@ -2146,6 +2146,37 @@ def test_a_new_repositorys_first_push_runs_at_once_where_it_adds_the_remote(tmp_
     assert floor(INIT_FREE[0], empty, repos=("evanl666/america-life",)) is None
 
 
+# 0.1.77 (the friction review, R6): a line too long or too deeply nested for the floor to read
+# runs, as a script does, when its text names nothing the floor holds for the owner (gh, a push,
+# git's configuration, a credential, a package published, a home folder deleted:
+# policy.owner_words); one that does stays refused, to be written plainly.
+GENERATED = "cat <<'EOF' > big.txt\n" + "a line of generated text\n" * 25_000 + "EOF"
+NESTED = "echo " + "$(echo " * 8 + "x" + ")" * 8
+UNREAD_RUNS = {"a heredoc of 600 KB": GENERATED, "eight substitutions deep": NESTED}
+UNREAD_REFUSED = {
+    "a comment after it": GENERATED + "\ngh pr comment 7 -b x",
+    "a push after it": NESTED + "; git push origin main",
+    "a credential read deep": "echo " + "$(cat ~/.netrc " * 8 + ")" * 8,
+    "git's configuration": NESTED + "; git config core.pager cat",
+    "a package published": NESTED + "; npm publish",
+    "the home folder deleted": NESTED + "; rm -rf ~/",
+}
+
+
+@pytest.mark.parametrize("command", UNREAD_RUNS.values(), ids=UNREAD_RUNS.keys())
+def test_a_line_too_long_or_complex_to_read_runs_when_it_names_nothing_of_the_owners(
+    command, created
+):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None
+
+
+@pytest.mark.parametrize("command", UNREAD_REFUSED.values(), ids=UNREAD_REFUSED.keys())
+def test_a_line_too_long_or_complex_to_read_that_names_the_owners_is_refused(command, created):
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert reason and not isinstance(reason, policy.Gated), reason
+    assert "too long to check" in reason or "too complex to check" in reason, reason
+
+
 # 0.1.77 (the friction review, R7): in a repository the task created, deleting a branch or a tag
 # runs at once, by a push or through gh api, as a push to its main does. Pruning, mirroring and
 # push options there, and a deletion of a branch not the worker's own in any other repository,

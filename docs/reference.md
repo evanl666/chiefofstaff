@@ -2235,7 +2235,10 @@ doesn't say plainly, a command name the shell makes as it runs, code piped into 
 that names gh, a push, git's configuration or a credential, or that decodes it first, git
 configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
 file): the worker writes it plainly, and then it is read as any other. Other code a shell is fed
-(an installer, `curl … | sh`; `source <(npm completion)`) runs, as a script does (since 0.1.77).
+(an installer, `curl … | sh`; `source <(npm completion)`) runs, as a script does (since 0.1.77);
+so does a line too long (over 500,000 characters: a big heredoc writing a file) or nested too deep
+to read in time, unless its text names gh, a push, git's configuration, a credential, a package
+published or a home folder deleted (then it is refused, to be split into shorter commands).
 The floor reads command lines, not scripts or the files they write (into `.git`, a hooks folder
 or git's global configuration too): the OS sandbox is what contains those. A function's body and
 an alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,

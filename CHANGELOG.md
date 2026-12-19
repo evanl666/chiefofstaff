@@ -54,6 +54,12 @@
   configuration or a credential, or decodes what the shell runs (`base64 -d | sh` only hides
   it). With *Ask first* a download a shell runs waits for your OK on a card: `bash <(curl …)`
   and `sh -c "$(curl …)"` too now, not only `curl … | sh`.
+- **A long generated line runs.** A command line too long for the floor to read (over 500,000
+  characters: a big heredoc writing a file) or nested too deep was refused in every mode, with
+  "split it into shorter commands". It runs now, as a script does, unless its text names gh, a
+  push, git's configuration, a credential, a package published or a home folder deleted; such a
+  line is still refused, to be written plainly. (With *Ask first*, a line over 500,000
+  characters is still refused.)
 
 ## 0.1.76 (2026-12-17)
 

@@ -3702,6 +3702,11 @@ OWNER_HOME = (
 )
 
 
+# A line the floor can't read whole (0.1.77, R6): too long, or too deeply nested, to read in time.
+# It runs, as a script does, unless its text names what the floor holds for the owner.
+UNREAD_LINES = frozenset({TOO_LONG, TOO_COMPLEX})
+
+
 def owner_words(command: str) -> bool:
     """Whether a line's text, as written or unquoted (in lower case), names what the floor holds
     for the owner (OWNER_WORDS, OWNER_GIT, OWNER_HOME)."""
@@ -9804,6 +9809,8 @@ def floor_denial(
         if kind == "mcp":
             return mcp_floor(request, servers)
         reason = floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders)
+        if reason in UNREAD_LINES and not owner_words(command):
+            reason = None  # (0.1.77, R6: as a script runs; one that names the owner's: plainly.)
         if isinstance(reason, Gated) and not lifted:
             # What else the line holds: one that never runs, an OK would not let run (no card).
             LIFTED.set(True)
