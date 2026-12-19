@@ -6576,6 +6576,20 @@ def gh_named(group: str, held: frozenset[str]) -> re.Pattern[str]:
     return re.compile(rf"\bgh\s+{group}\s+(?:{'|'.join(sorted(held))})\b")
 
 
+# What a card adds where it waits as gh's repository may not be the worker's own, and the line
+# points gh at one the floor can't tell (unconfirmed; HC20-I2 on 0.1.77).
+GH_UNCONFIRMED = "the line points gh at a repository Chief of Staff can't confirm is the worker's"
+
+
+def unconfirmed(repo: str, reason: str) -> str:
+    """A card's reason where it waits as `repo` may not be the worker's own: with GH_UNCONFIRMED
+    where gh's repository isn't known ("") as the line re-points it (gh_line_repointed) or
+    another command runs gh in a folder of its own (GH_MOVED)."""
+    if not repo and (GH_MOVED.get() or gh_line_repointed()):
+        return f"{reason}: {GH_UNCONFIRMED}"
+    return reason
+
+
 def folder_repo(cwd: str) -> str:
     """The GitHub repository gh works on in a folder (here_repo), "" when not known."""
     token = GH_HERE.set(cwd)
@@ -7252,9 +7266,16 @@ REPO_SETTINGS = "changing a repository's settings ({flags})"
 SYNCED = "updating a repository's branch on GitHub from another (`gh repo sync`)"
 PUBLIC_RELEASE = "a release in a public repository"
 # (0.1.77, R10: GitHub is asked as the floor reads a release, Events.wanted_facts; this is when it
-# can't say, or the repository can't be told: a `cd` before gh, another host.)
+# can't say: it doesn't answer, another host.)
 MAYBE_PUBLIC_RELEASE = (
     "a release in a repository whose visibility GitHub didn't say (it may be public)"
+)
+# (0.1.78, QA's G-4 on 0.1.77 RC3: and when the repository can't be told, GitHub not asked of it: a
+# `cd` before gh the floor doesn't follow, a line that re-points gh, a folder another command
+# gives gh.)
+UNTOLD_RELEASE = (
+    "a release where Chief of Staff can't tell which repository the line releases in (it may be "
+    "public)"
 )
 # `gh repo edit`'s options that run at once (their values are text), and those that take a value.
 REPO_EDIT_FREE = frozenset({
@@ -7717,8 +7738,9 @@ def repo_edit(words: list[str]) -> str | None:
         return gated(VISIBILITY)
     if other:
         return gated(REPO_SETTINGS.format(flags=", ".join(dict.fromkeys(other))))
-    if default and not gh_repo_own(github_name(named[0]) if named else here_repo()):
-        return gated(DEFAULT_BRANCH)
+    repo = github_name(named[0]) if named else here_repo()
+    if default and not gh_repo_own(repo):
+        return gated(unconfirmed(repo, DEFAULT_BRANCH))
     return None
 
 
@@ -7739,7 +7761,15 @@ def release_refusal(command: str, words: list[str]) -> str | None:
     private = gh_repo_private(repo)
     if private:
         return None
-    return gated(PUBLIC_RELEASE if private is False else MAYBE_PUBLIC_RELEASE)
+    return gated(release_unsaid(repo, private))
+
+
+def release_unsaid(repo: str, private: bool | None) -> str:
+    """Why a release not known private waits: in a public repository, one GitHub didn't say of,
+    or one the line doesn't tell (UNTOLD_RELEASE: `repo` "", GitHub never asked)."""
+    if private is False:
+        return PUBLIC_RELEASE
+    return MAYBE_PUBLIC_RELEASE if repo else UNTOLD_RELEASE
 
 
 def shows_token(words: Iterable[str]) -> bool:
@@ -7888,7 +7918,9 @@ def pr_edited(label: str) -> str | None:
         and (label in mine or label.partition("#")[0] in OWN_REPOS.get())
     ):
         return None
-    return gated(PR_EDITED.format(label=label or "a PR it doesn't name plainly"))
+    return gated(
+        unconfirmed(label, PR_EDITED.format(label=label or "a PR it doesn't name plainly"))
+    )
 
 
 def own_pr_or(label: str, reason: str) -> str | None:
@@ -8321,16 +8353,12 @@ def api_write_refusal(
     for methods, pattern, kind in API_KINDS:
         if method in methods and pattern.fullmatch(path):
             return api_kind_refusal(kind, path, api_fields(fields), body, unsaid)
-    if (
-        method == "DELETE"
-        and API_REF_DELETED.fullmatch(path)
-        and not HOST_ELSEWHERE.get()
-        and repo_is_own(api_repo(path))
-    ):
+    deleted = method == "DELETE" and API_REF_DELETED.fullmatch(path) is not None
+    if deleted and not HOST_ELSEWHERE.get() and repo_is_own(api_repo(path)):
         return None  # (0.1.77, R7: in a repository the task created, on GitHub: QA's I7-1.)
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
-            return gated(said)
+            return gated(unconfirmed(api_repo(path), said) if deleted else said)
     return gated(GH_API_WRITE.format(what=f"{method} {path or '/'}"))
 
 
@@ -8379,7 +8407,7 @@ def api_kind_refusal(
             if key == "name":
                 return gated("renaming a repository")
             if key == "default_branch" and not gh_repo_own(repo):
-                return gated(DEFAULT_BRANCH)
+                return gated(unconfirmed(repo, DEFAULT_BRANCH))
             if key not in REPO_API_FREE | {"default_branch"}:
                 return gated(REPO_SETTINGS.format(flags=key))
         return None
@@ -8387,17 +8415,15 @@ def api_kind_refusal(
         branch = fields.get("branch")
         if not body and branch and branch not in DEFAULT_BRANCHES:
             return None
-        return None if gh_repo_own(repo) else gated(API_DEFAULT_COMMIT)
+        return None if gh_repo_own(repo) else gated(unconfirmed(repo, API_DEFAULT_COMMIT))
     if kind == "release":
         draft = fields.get("draft")
         if not body and draft and draft.lower() in TRUE_WORDS:
             return None
         private = gh_repo_private(repo)
-        return (
-            None if private else gated(PUBLIC_RELEASE if private is False else MAYBE_PUBLIC_RELEASE)
-        )
+        return None if private else gated(release_unsaid(repo, private))
     if kind == "sync":
-        return None if gh_repo_own(repo) else gated(SYNCED)
+        return None if gh_repo_own(repo) else gated(unconfirmed(repo, SYNCED))
     return None
 
 
@@ -11444,6 +11470,8 @@ def gated_parts(
             blind = len(kept) > MOST_PARTS_READ
     if not named:
         return whole
+    if not alone and gh_later(command):
+        named = sorted({*named, *later_gh_parts(parts, named, cwd, own, request, folders)})
     free = [at for at in range(len(parts)) if at not in named]
     if free:  # (Up to the last part not named: one read already when it is the first.)
         rest = "".join(
@@ -11456,6 +11484,29 @@ def gated_parts(
         if held[rest]:
             return whole  # (What else of it the floor holds, its parts can't tell.)
     return tuple(parts[at][0] for at in named)
+
+
+def later_gh_parts(
+    parts: Sequence[tuple[str, str]],
+    named: Sequence[int],
+    cwd: str,
+    own: frozenset[str],
+    request: Any,
+    folders: Iterable[str],
+) -> list[int]:
+    """In a line that may run a gh after what follows it (gh_later), the parts that name gh the
+    OK is for too: each not named without which (made `true`) the line runs (HC20-I1 on 0.1.77:
+    `(sleep 1; gh api -X DELETE …) & git remote set-url origin …` named the set-url alone)."""
+    found: list[int] = []
+    for at, (text, _) in enumerate(parts):
+        if at in named or not (GH_WORD.search(text) or GH_WORD.search(squashed(text))):
+            continue
+        line = "".join(
+            ("true" if index == at else part) + joiner for index, (part, joiner) in enumerate(parts)
+        )
+        if floor_line(line, cwd, own, request, 0, folders) is None:
+            found.append(at)
+    return found
 
 
 # What a part of a line may change for those after it (part_moves): a variable set in an
@@ -13586,8 +13637,10 @@ FOLDER_RUNNERS = frozenset(set(COMMAND_RUNNERS) - {"find"}) | RUN_FIRST | {"fd",
 RUNNER_FOLDERS = CHECKOUT_FOLDER_OPTIONS | {"--base-directory"}
 
 
-# Where nothing changes (gh_runs_in_own: a command that runs its gh where the line is).
+# Where nothing changes (gh_runs_in_own: a command that runs its gh where the line is); and
+# whether the floor reads a gh another command runs in a folder of its own (folder_unknown).
 UNMOVED = contextlib.nullcontext()
+GH_MOVED: contextvars.ContextVar[bool] = contextvars.ContextVar("GH_MOVED", default=False)
 
 
 def gh_runs_in_own(
@@ -13609,11 +13662,13 @@ def gh_runs_in_own(
 
 @contextlib.contextmanager
 def folder_unknown():
-    """gh's folder (GH_HERE) not known, while the floor reads what runs in one of its own."""
-    token = GH_HERE.set("")
+    """gh's folder (GH_HERE) not known, while the floor reads what runs in one of its own (and
+    that it is so: GH_MOVED, as its card says)."""
+    token, moved = GH_HERE.set(""), GH_MOVED.set(True)
     try:
         yield
     finally:
+        GH_MOVED.reset(moved)
         GH_HERE.reset(token)
 
 

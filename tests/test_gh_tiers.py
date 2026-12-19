@@ -4616,3 +4616,66 @@ def test_a_set_default_that_may_fail_answers_for_both_repositories(act, repointe
             assert answered(folder_another, owner, ask_first) == "card", (folder_another, ask_first)
             named_another = f"gh repo set-default acme/pub{joiner}{act}"
             assert answered(named_another, repointed.task, ask_first) == "card", named_another
+
+
+def carded(line, cwd):
+    """The floor's card for a line in `cwd` (as answered reads it)."""
+    row = {"id": "w1", "role": "worker", "slack": 0, "cwd": str(cwd)}
+    request = SimpleNamespace(kind="shell", full_command_text=line, shell="", possible_urls=[])
+    found = policy.floor_denial(row, request, ("wb/x",), prs=REPOINT_PRS, repos=REPOINT_REPOS,
+                                facts=REPOINT_FACTS)  # fmt: skip
+    assert isinstance(found, policy.Gated), (line, found)
+    return found
+
+
+DELETED_FEATURE = "gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'"
+
+
+def test_a_release_in_a_repository_the_line_doesnt_tell_says_so(repointed):
+    """G-4: GitHub wasn't asked of a repository the floor can't tell; one it can name, unknown to
+    GitHub, keeps "GitHub didn't say"."""
+    hidden = carded(f"git remote set-url origin {REPOINT_URL} && {RELEASED}", repointed.task)
+    assert hidden.reason == policy.UNTOLD_RELEASE, hidden.reason
+    moved = carded(f"env -C ../owner {RELEASED}", repointed.task)
+    assert moved.reason == policy.UNTOLD_RELEASE, moved.reason
+    unanswered = carded(f"{RELEASED} -R acme/unasked", repointed.task)
+    assert unanswered.reason == policy.MAYBE_PUBLIC_RELEASE, unanswered.reason
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"git remote add upstream {REPOINT_URL} && {DELETED_FEATURE}",
+        f"env HOME=/tmp/elsewhere {DELETED_FEATURE}",
+        f"env -C ../owner {DELETED_FEATURE}",
+        f"git remote set-url origin {REPOINT_URL} && {EDITED}",
+        f"env -C ../owner {EDITED}",
+    ],
+)
+def test_a_card_says_the_line_points_gh_at_a_repository_not_known_its_own(line, repointed):
+    """HC20-I2: where gh's repository decides the card and the line points gh elsewhere."""
+    reason = carded(line, repointed.task).reason
+    assert reason.endswith(f": {policy.GH_UNCONFIRMED}"), reason
+
+
+def test_a_card_on_a_repository_named_says_no_more_than_before(repointed):
+    reason = carded("gh api -X DELETE repos/acme/pub/git/refs/heads/feature", repointed.task).reason
+    assert reason == "moving or deleting a branch or tag", reason
+
+
+@pytest.mark.parametrize(
+    ("line", "gh_part"),
+    [
+        (f"(sleep 1; {DELETED_FEATURE}) & git remote set-url origin {REPOINT_URL}",
+         f"(sleep 1; {DELETED_FEATURE})"),
+        (f'trap "{DELETED_FEATURE}" EXIT; git remote set-url origin {REPOINT_URL}',
+         f'trap "{DELETED_FEATURE}" EXIT'),
+    ],
+)  # fmt: skip
+def test_a_card_names_the_gh_a_later_step_re_points(line, gh_part, repointed):
+    """HC20-I1: the gh write that needs the OK, run after the step that re-points it, is named
+    among the parts that need it (the re-pointing step too)."""
+    parts = carded(line, repointed.task).parts
+    assert gh_part in parts and f"git remote set-url origin {REPOINT_URL}" in parts, parts
+    plain = carded(f"git remote add upstream {REPOINT_URL} && {DELETED_FEATURE}", repointed.task)
+    assert plain.parts == (DELETED_FEATURE,), plain.parts
