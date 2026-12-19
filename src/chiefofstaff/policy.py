@@ -13222,11 +13222,16 @@ def gh_repoint(command: str, cwd: str = "") -> str | None:
     later = gh_later(command)
     end = len(parts) if later else ghs[-1] + 1
     text = command if end == len(parts) else joined_parts(parts[:end])  # (Read once: kept.)
-    if git_replaced(text, cwd) or config_written(text, cwd) or gh_env_repointed(text, later):
+    kept = [part for at, part in enumerate(parts[:end]) if sets[at] in (None, "")]
+    try:
+        commands = line_commands(text)
+        shown = commands if len(kept) == end else line_commands(joined_parts(kept))
+    except TooComplexError:
+        return ""
+    if git_replaced(text, cwd) or config_written(text, cwd) or gh_env_repointed(commands):
         return ""
     named = gh_set_default(parts[:end], sets[:end], later)
-    kept = [part for at, part in enumerate(parts[:end]) if sets[at] in (None, "")]
-    view = gh_view(text if len(kept) == end else joined_parts(kept))
+    view = gh_view(shown)
     if named == "" or view is None or GH_RESOLVES.search(view):
         return ""
     if any(how != "pushurl" for how, _ in line_remotes(view, cwd).values()):
@@ -13313,22 +13318,18 @@ def gh_set_default(
     return named.pop()
 
 
-def gh_view(command: str) -> str | None:
+def gh_view(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
     """What of a line may change gh's remotes, for line_remotes to read (gh_repoint), one command
-    a line, of each simple command it runs (line_commands: in its substitutions and scripts too):
-    git's that change a remote or git's configuration (GIT_REPOINTS; not what only reads them:
-    gh_reads_only), without the variables set and wrappers before it and its options that point
-    it at another repository (`HOME=… git remote …`, `git --git-dir=… config …`: read as the
-    folder's own; theirs alone otherwise); gh's that make a remote or choose one (GH_REPOINTS);
-    git run by xargs, find or parallel (GIT_FEEDERS: words not all read here). What else a line
-    runs changes no remote, but as git_replaced (a .git replaced, the checkout swapped),
-    config_written and gh_env_repointed read it: a build copied, a message that names a key.
-    None where it can't be read, or a `git init` that isn't plain may put the folder's .git
-    elsewhere (`--separate-git-dir`: init_plain)."""
-    try:
-        commands = line_commands(command)
-    except TooComplexError:
-        return None
+    a line, of each simple command it runs (`commands`: line_commands, its substitutions' and
+    scripts' too): git's that change a remote or git's configuration (GIT_REPOINTS; not what
+    only reads them: gh_reads_only), without the variables set and wrappers before it and its
+    options that point it at another repository (`HOME=… git remote …`, `git --git-dir=… config
+    …`: read as the folder's own; theirs alone otherwise); gh's that make a remote or choose one
+    (GH_REPOINTS); git run by xargs, find or parallel (GIT_FEEDERS: words not all read here).
+    What else a line runs changes no remote, but as git_replaced (a .git replaced, the checkout
+    swapped), config_written and gh_env_repointed read it: a build copied, a message that names
+    a key. None where a `git init` that isn't plain may put the folder's .git elsewhere
+    (`--separate-git-dir`: init_plain)."""
     kept: list[str] = []
     for words, rest in commands:
         program = program_of(rest[0]) if rest else ""
@@ -13377,22 +13378,15 @@ def gh_reads_only(program: str, rest: Sequence[str]) -> bool:
     return False
 
 
-def gh_env_repointed(command: str, whole: bool = False) -> bool:
-    """Whether a line's commands up to its last gh (`whole`: all of them) may point gh's git at
-    another repository or its configuration, as a push's do (repoints_before_push) but by
-    GH_ELSEWHERE_NAMES alone: set for gh (`HOME=… gh`, `env GIT_DIR=… gh`, `nice env …`; for a
-    command that runs gh, `sh -c 'gh …'`), set alone, for what runs after, or by a command that
-    sets or reads variables (`export`, `read`: repoints). Set for another command (`HOME=… npm
-    test`, `GIT_DIR=… git status`), they are its alone; git's own commands are read by
-    line_remotes and git_replaced."""
-    parsed = shell_commands(command, True)
-    if parsed is None:
-        return True
-    commands = [words for _, words in parsed[0]]
-    runs = [unwrapped(list(words))[0] if words else [] for words in commands]
-    ghs = [at for at, rest in enumerate(runs) if rest and program_of(rest[0]) == "gh"]
-    end = ghs[-1] + 1 if ghs and not whole else None
-    for words, rest in zip(commands[:end], runs, strict=False):
+def gh_env_repointed(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
+    """Whether what a line runs (`commands`: line_commands, its scripts' too, `eval`'s) may point
+    gh's git at another repository or its configuration, as a push's do (repoints_before_push)
+    but by GH_ELSEWHERE_NAMES alone: set for gh (`HOME=… gh`, `env GIT_DIR=… gh`, `nice env …`;
+    for a command that runs gh, `sh -c 'gh …'`), set alone, for what runs after, or by a
+    command that sets or reads variables (`export`, `eval 'export …'`, `read`: repoints). Set
+    for another command (`HOME=… npm test`, `GIT_DIR=… git status`), they are its alone; git's
+    own commands are read by gh_view and git_replaced."""
+    for words, rest in commands:
         program = program_of(rest[0]) if rest else ""
         runs_gh = program in {"", "gh"} or (program != "git" and GH_WORD.search(" ".join(rest)))
         if runs_gh and any(GH_ELSEWHERE_NAMES.match(w) for w in words[: len(words) - len(rest)]):

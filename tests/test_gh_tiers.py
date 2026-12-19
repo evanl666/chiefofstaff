@@ -4209,6 +4209,7 @@ REPOINTS = [
     "nice env GIT_DIR=../owner/.git ",
     "GIT_DIR=../owner/.git command ",
     "git init --separate-git-dir ../owner/.git && ",
+    "eval 'export GIT_DIR=../owner/.git' && ",
 ]
 REPO_READS = [
     "gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
