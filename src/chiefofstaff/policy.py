@@ -6516,7 +6516,7 @@ class OwnWork:
         found = plain_gh(command, group, held)
         if found is None or other_host(command):
             return False  # (Another host's repository of that name: not the task's, QA's I7-1.)
-        moves = FLOOR_MOVES.search(squashed(command)) is not None
+        here = line_folder(command, cwd)  # (Where its `cd`s take it, as the floor reads gh.)
         for verb, words in found:
             if verb != "close":
                 return False
@@ -6530,7 +6530,7 @@ class OwnWork:
                 if found_repo := REPO_NAMED.fullmatch(repo):
                     repo = f"{found_repo[1]}/{found_repo[2]}".lower()
                 else:
-                    repo = "" if repo or moves else folder_repo(cwd)
+                    repo = "" if repo or not here else folder_repo(here)
                 number = int(number_named[1])
             else:
                 return False
@@ -13217,11 +13217,58 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
 
 
 def line_folder(command: str, cwd: str, unquoted: str | None = None) -> str:
-    """The folder gh works in on a line (GH_HERE): its own, unless the line may move (a `cd`,
-    `pushd`, GH_REPO…: FLOOR_MOVES), when it is not known ("")."""
+    """The folder gh works in on a line (GH_HERE): its own, or, where the line may move (a `cd`,
+    `pushd`, GH_REPO…: FLOOR_MOVES), the one its plain `cd`s take it to (gh_folder), "" when
+    that is not known."""
     unquoted = squashed(command) if unquoted is None else unquoted
     moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
-    return "" if moves and FLOOR_MOVES.search(unquoted) else cwd
+    return gh_folder(command, cwd) if moves and FLOOR_MOVES.search(unquoted) else cwd
+
+
+# What a `cd` takes but its folder (gh_folder), and what a folder it is given may not hold: a word
+# the shell makes, a pattern, `-` (the last folder), `~user`; a step that may move the shell
+# otherwise (`builtin cd`, `eval "cd x"`, zsh's `chdir`, a script it reads).
+CD_OPTIONS = frozenset({"-P", "-L", "--"})
+CD_UNREAD = re.compile(r"[\x00\x01\x02$`*?\[{]|^-|^~[^/]")
+CD_NAMED = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])")
+SHELL_READS = frozenset({"source", ".", "eval", "exec"})
+
+
+def gh_folder(command: str, cwd: str) -> str:
+    """The folder a line's gh runs in after its `cd`s (Copilot's lane on 0.1.77 RC1: `cd newrepo
+    && gh pr edit 1`, the task's own PR, got a card, its repository not read): from `cwd`,
+    through each step that is a plain `cd` (its first word), in a line whose steps up to its
+    last gh are joined by `&&` alone (a `cd` that fails stops the rest), the same folder for
+    each gh. "" where it is not known: a `pushd`, `popd`, GH_REPO, CDPATH or HOME the line
+    names, a step joined otherwise (`;`, `||`, a pipe) or grouped (a subshell), a `cd` to a
+    word the shell makes or to `-`, or another step that names one or reads a script."""
+    if not cwd or re.search(r"\b(?:pushd|popd|GH_REPO|CDPATH|HOME|OLDPWD)\b", command):
+        return ""
+    parsed = shell_commands(command)
+    if parsed is None:
+        return ""
+    steps = [(joiner, [str(word) for word in words]) for joiner, words in parsed[0]]
+    runs = [unwrapped(words)[0] if words else [] for _, words in steps]
+    ghs = [at for at, rest in enumerate(runs) if rest and program_of(rest[0]) == "gh"]
+    if not ghs or any(joiner != ("&&" if at else "") for at, (joiner, _) in enumerate(steps)
+                      if at <= ghs[-1]):  # fmt: skip
+        return ""
+    folder, found = cwd, set()
+    for (_, words), rest in zip(steps[: ghs[-1] + 1], runs, strict=False):
+        name = program_of(rest[0]) if rest else ""
+        if words[:1] == ["cd"]:
+            given = [word for word in words[1:] if word not in CD_OPTIONS]
+            if len(given) > 1 or (given and (not given[0] or CD_UNREAD.search(given[0]))):
+                return ""
+            target = given[0] if given else "~"
+            if target == "~" or target.startswith("~/"):
+                target = os.path.expanduser("~") + target[1:]  # noqa: PTH111
+            folder = os.path.join(folder, target)  # noqa: PTH118
+        elif CD_NAMED.search(" ".join(words)) or name in SHELL_READS:
+            return ""
+        elif name == "gh":
+            found.add(folder)
+    return found.pop() if len(found) == 1 else ""
 
 
 def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> str | None:

@@ -4043,3 +4043,39 @@ def test_ask_first_reads_the_folder_a_line_runs_in(ran_in):
     assert asked("git push origin main", ran_in.task) is None
     assert asked("gh pr close 3", ran_in.task) is None
     assert isinstance(asked("gh pr close 3", ran_in.clone), policy.Gated)
+
+
+# Copilot's RC1 lane: `cd newrepo && gh pr edit 1`, the task's own PR in the repository its task
+# created, got a card ("a PR its tasks didn't open"): gh's repository is read in the folder the
+# line's plain `cd`s take it to, each step joined to the next by `&&` alone up to its gh.
+@pytest.mark.parametrize(
+    "line",
+    [
+        "cd t177-own; gh pr edit 1 --title x",
+        "(cd t177-own) && gh pr edit 1 --title x",
+        "cd t177-own || true && gh pr edit 1 --title x",
+        "cd $D && gh pr edit 1 --title x",
+        "cd t177-own && cd ../../session/owner-clone && gh pr edit 1 --title x",
+        "cd t177-own && GH_REPO=acme/api gh pr edit 1 --title x",
+        "pushd t177-own && gh pr edit 1 --title x",
+    ],
+)
+def test_a_pr_edited_after_a_move_not_followed_waits(line, ran_in):
+    found = judged_in(codex_line(line, None), ran_in.workspace, frozenset({f"{TASK_OWN}#1"}))
+    assert isinstance(found, policy.Gated) and "editing a PR" in found, (line, found)
+
+
+def test_a_pr_edited_after_a_cd_is_read_in_the_folder_it_moves_to(ran_in):
+    prs = frozenset({f"{TASK_OWN}#1"})
+    for line in (
+        "cd t177-own && gh pr edit 1 --title x",
+        f"cd {shlex.quote(str(ran_in.task))} && npm test && gh pr edit 1 --add-label bug",
+    ):
+        assert judged_in(codex_line(line, None), ran_in.workspace, prs) is None, line
+    own = policy.OwnWork(prs=prs, repos=frozenset({TASK_OWN}))
+    row = {"id": "w1", "role": "worker", "cwd": str(ran_in.workspace), "slack": 0}
+    folders = [str(ran_in.workspace)]
+    closed = codex_line("cd t177-own && gh pr close 1", None)
+    assert policy.permission_denial(row, closed, folders, False, own) is None
+    another = codex_line("cd ../session/owner-clone && gh pr close 1", None)
+    assert isinstance(policy.permission_denial(row, another, folders, False, own), policy.Gated)
