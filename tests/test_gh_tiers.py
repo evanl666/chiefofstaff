@@ -866,6 +866,8 @@ FILE_SAID = [
     ("gh pr review 12 -r --body-file note.md", NOTE + "\n"),
     ("gh api repos/acme/api/issues/7/comments -F body=@note.md", NOTE + "\n"),
     ('gh api repos/acme/api/issues/7/comments -f body="$(cat note.md)"', NOTE),
+    # (Past a plain `cd … &&`, read where it takes the line: gh posts sub's note, gh_folder.)
+    ("cd sub && gh pr comment 7 --body-file note.md", "Another note.\n"),
 ]
 FILE_UNSAID = [
     "gh pr comment 7 --body-file missing.md",
@@ -873,7 +875,8 @@ FILE_UNSAID = [
     "gh pr comment 7 --body-file big.md",
     "gh pr comment 7 --body-file -",
     "gh pr comment 7 --body-file note.md --body 'also'",
-    "cd sub && gh pr comment 7 --body-file note.md",
+    "cd sub; gh pr comment 7 --body-file note.md",
+    "(cd sub) && gh pr comment 7 --body-file note.md",
     'gh pr comment 7 --body "$(cat missing.md)"',
     'gh pr comment 7 --body "$(cat $F)"',
     'gh pr comment 7 --body "$(cat note.md | head -1)"',

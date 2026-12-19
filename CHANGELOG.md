@@ -119,12 +119,14 @@
   `-F body=@note.md` were refused, the worker told to write the words out in the command. They wait
   on a card now that shows the file's words as read: a regular file, not a link, of at most 64 KiB
   of text, named plainly in the line's folder. *Allow once* holds for those words: if the file
-  changes, the line asks again, showing the new ones. Standard input, an editor, a path the line
-  makes or reads past a `cd`, and loops stay refused.
+  changes, the line asks again, showing the new ones (past a plain `cd … &&`, read where it takes
+  the line). Standard input, an editor, a path the line makes or reads past a `cd` it doesn't
+  follow, and loops stay refused.
 - **A release's card says when GitHub couldn't tell its repository's visibility.** A release in a
   private repository runs at once, GitHub asked as the floor reads the line; in a public one it
-  waits for your OK. When GitHub can't say (it doesn't answer, a `cd` before gh, another host), the
-  card read "a repository that may be public"; it says now that GitHub didn't say.
+  waits for your OK. When GitHub can't say (it doesn't answer, a `cd` before gh it doesn't follow,
+  another host), the card read "a repository that may be public"; it says now that GitHub didn't
+  say.
 - **A push or a GraphQL request the floor can't read waits on a card.** A push whose branch the line
   doesn't say (`git push origin "$BRANCH"`, `git push origin $(cat branch.txt)`) and a GraphQL
   request whose query comes from a file, a variable or `--input` were refused in every mode, the
