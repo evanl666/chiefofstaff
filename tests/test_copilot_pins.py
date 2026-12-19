@@ -753,8 +753,9 @@ async def test_a_worker_used_in_a_terminal_catches_up_and_is_refused_while_open_
 # handled table (Handled for you). E131-E134: what started each call, compactions, cache tokens.
 # 0.1.60: messages_by_task and usage_by_run (the page's state finds each task's messages and
 # credits by index); the subjects and asks tables (ledger.py, the decision ledger), added beside
-# the others.
-STORE_SCHEMA = (12200, "9ead7241da0ad2e5070afa376db23f4a49924c9255a83c86a670c18f61018838")
+# the others. 0.1.77: tasks_by_end and keptover_by_time (the list of tasks every view reads,
+# TaskBook.listed, finds what it shows by index).
+STORE_SCHEMA = (12515, "f3d044f8cd7650fe8d2a174efa0f9e589a513381b91afa0f0606d24725564de8")
 
 
 def stored(path) -> dict[str, list]:
