@@ -1629,6 +1629,8 @@ def test_a_find_of_empty_files_only_runs(command, checkout):
         "gradle :app:jib",
         "goreleaser r --clean",
         "skopeo copy docker-daemon:api:1 docker://ghcr.io/acme/api:1 --retry-times 3",
+        "helm -n prod push chart.tgz oci://ghcr.io/acme/charts",
+        "nerdctl -n k8s.io push ghcr.io/acme/api",
     ],
 )
 def test_a_publish_after_the_tools_own_options_waits(command, checkout):
@@ -1644,16 +1646,28 @@ def test_a_publish_after_the_tools_own_options_waits(command, checkout):
         "yarn workspace @acme/core build",
         "uv --directory pkg build",
         "./gradlew jibDockerBuild",
+        "helm -n prod list",
+        "poetry -n build",
     ],
 )
 def test_the_same_tools_other_commands_run(command, checkout):
     assert floor(command, checkout) is None, command
 
 
-# P-2's valued options of one tool alone (hatch's `-e`, poetry's `-P`): another tool's verb after
-# such a switch is still its verb, as before.
+# P-2's valued options of one tool alone (hatch's `-e`, poetry's `-P`, helm's and nerdctl's `-n`):
+# another tool's verb after such a switch is still its verb (poetry's `-n`, `--no-interaction`,
+# and uv's, `--no-cache`, take no value).
 @pytest.mark.parametrize(
-    "command", ["uv -e publish", "maturin -e publish", "mix -e hex.publish", "uv -P publish"]
+    "command",
+    [
+        "uv -e publish",
+        "maturin -e publish",
+        "mix -e hex.publish",
+        "uv -P publish",
+        "poetry -n publish",
+        "uv -n publish",
+        "uv -n --directory pkg publish",
+    ],
 )
 def test_one_tools_valued_option_doesnt_hide_anothers_verb(command, checkout):
     reason = floor(command, checkout)

@@ -10559,11 +10559,13 @@ TOOL_OPTIONS_VALUED = frozenset({"--file", "--profile", "--env-file", "--project
                                  "--registry", "--index", "--token", "-H", "--host",
                                  "--context", "-c", "-l", "--log-level", "--url",
                                  "--connection", "-f", "--parallelism", "-p", "--timeout",
-                                 "--kube-context", "--namespace", "-n"})  # fmt: skip
+                                 "--kube-context", "--namespace"})  # fmt: skip
 # Valued options of one tool alone, before its verb (QA's P-2: `hatch -e release publish`,
-# `poetry -P pkg publish`); another's `-e` may take none.
+# `poetry -P pkg publish`; helm's and nerdctl's namespace, `-n prod`); another's `-e` or `-n`
+# may take none (poetry's `-n`, `--no-interaction`, and uv's, `--no-cache`: `poetry -n publish`).
 TOOL_OWN_VALUED: dict[str, frozenset[str]] = {
     "hatch": frozenset({"-e", "--env"}), "poetry": frozenset({"-P"}),
+    "helm": frozenset({"-n"}), "nerdctl": frozenset({"-n"}),
 }  # fmt: skip
 PUBLISH_PAIRS = frozenset({("dotnet", "nuget", "push"), ("pod", "trunk", "push"),
                            ("pod", "repo", "push"), ("swift", "package-registry", "publish"),
@@ -10869,7 +10871,7 @@ def container_pushes(tool: str, args: list[str]) -> tuple[str, bool] | None:
     """What a container tool's command puts on a registry (`docker push`, `image push`,
     `manifest push`, `compose push`, `buildx imagetools create`, a build given `--push` or a
     registry's output), as its card names it; None for any other."""
-    first = leading_words(args, TOOL_OPTIONS_VALUED, 3)
+    first = leading_words(args, TOOL_OPTIONS_VALUED | TOOL_OWN_VALUED.get(tool, frozenset()), 3)
     if first[:1] == ["push"]:
         return f"{tool} push", False
     if first[:2] in (["image", "push"], ["manifest", "push"], ["compose", "push"]):
