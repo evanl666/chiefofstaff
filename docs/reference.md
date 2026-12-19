@@ -2097,11 +2097,12 @@ once the same instructions reach 45 minutes.
 
 **Ordinary GitHub work runs at once**, as you:
 
-- PRs: open (from any branch), edit, mark ready or draft, close, reopen, labels and reviewers,
-  bring up to date with its base (also by rebase, `gh pr update-branch --rebase`), check out,
-  read (its comments too), react, start a review left pending; **merge any PR** its task needs
-  merged, whoever opened it (any method, `--auto`, `--admin`, merge queues; `gh pr merge`, GitHub's
-  API, GraphQL or MCP server); close one its tasks opened deleting its branch (below);
+- PRs: open (from any branch), edit one its tasks opened (`gh pr edit` of another waits, below),
+  mark ready or draft, close, reopen, labels and reviewers, bring up to date with its base (also by
+  rebase, `gh pr update-branch --rebase`), check out, read (its comments too), react, start a review
+  left pending; **merge any PR** its task needs merged, whoever opened it (any method, `--auto`,
+  `--admin`, merge queues; `gh pr merge`, GitHub's API, GraphQL or MCP server); close one its tasks
+  opened deleting its branch (below);
 - issues and labels: open, edit, label, close, reopen;
 - repositories: create a private one, push to it, fork, edit a description or topics;
 - CI, all of it: `gh run` (rerun, cancel, watch, view, download, delete), `gh workflow` (run,
@@ -2189,6 +2190,11 @@ half an hour. This tier is:
   (`gh pr close --delete-branch`; a merge's `--delete-branch` runs at once, its commits being
   merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a
   transfer or an archive;
+- editing a PR its tasks didn't open (since 0.1.77): `gh pr edit` of any other (one its tasks
+  opened, or of a repository they created, named by its URL, its number with `--repo` or alone in
+  the line's folder, or the PR of its own branch, runs at once), and its title, body or base through
+  GitHub's API (a `PATCH` of it but its state alone) or MCP server (`update_pull_request`);
+  GraphQL's `updatePullRequest`, which names a PR by its node, whichever it is;
 - publishing as you (since 0.1.77): a package or an image put on a registry (`npm publish`, and
   pnpm's, yarn's and bun's, `docker` or `podman push` and a build given `--push`, `twine upload`,
   `uv publish`, `poetry publish`, `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`,

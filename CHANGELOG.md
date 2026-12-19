@@ -116,6 +116,14 @@
   `${HOME:?}`, `~/..`) and after a `cd`. A folder in it runs as before; naming its dotfiles
   (`rm -rf ~/.*`) or handing it whole to another program (`find ~ -exec rm`, `rsync --delete … ~/`)
   stays refused, as reaching your credentials.
+- **Editing another's PR waits on a card; your own runs.** `gh pr edit` ran at once on any PR. It
+  runs at once on a PR its tasks opened (named by its URL, its number with `--repo` or alone in its
+  folder, or the PR of its own branch) or of a repository they created, and waits for your OK on any
+  other, as does a change of another's title, body or base through GitHub's API (a `PATCH` of the
+  PR; its state alone, a close or a reopen, runs) or MCP server (`update_pull_request`); GraphQL's
+  `updatePullRequest`, which names a PR by its node, waits. Labels and reviewers keep running at
+  once through the API and the MCP server. A private `gh repo create` runs at once and becomes the
+  task's own, and CI (`gh run`, `gh workflow`) runs at once, in either mode, as before.
 
 ## 0.1.76 (2026-12-17)
 

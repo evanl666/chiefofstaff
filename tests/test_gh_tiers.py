@@ -94,8 +94,9 @@ QA_BLOCK = (
 FREE = [
     "gh pr create --head teammate/feature --fill",
     "gh pr create --title Fix --body 'Fixes the login test, see #12.'",
-    "gh pr edit 12 --title 'Fix login' --add-label bug",
-    "gh pr edit 12 --body 'The new description' --add-reviewer bob --remove-label wip",
+    "gh pr edit 32 -R evanl666/valley-life --title 'Fix login' --add-label bug",
+    "gh pr edit https://github.com/evanl666/valley-life/pull/32 --body 'The new description' "
+    "--add-reviewer bob --remove-label wip",
     "gh pr ready 12",
     "gh pr ready 12 --undo",
     "gh pr close 12",
@@ -189,7 +190,7 @@ FREE = [
     "gh api -X POST repos/acme/api/pulls -f title=Fix -f head=fix -f base=main",
     "gh api user/repos -f name=america-life -F private=true",
     "gh api -X PUT repos/acme/api/topics -f 'names[]=go'",
-    "GH_TOKEN=$(gh auth token --user work) gh pr edit 3 --add-label bug",
+    "GH_TOKEN=$(gh auth token --user work) gh pr edit 32 -R evanl666/valley-life --add-label bug",
     # (RC2-3: its own PR, by record and its head, closes with its branch at once.)
     "gh pr close 32 -R evanl666/valley-life --delete-branch",
     # (RC5-1's look-alikes: the browser opened to write a comment, or the last one deleted, as
@@ -299,6 +300,10 @@ COMMENTS = [
     f"gh api graphql -f query='mutation {{ a: {QA_BLOCK} b: {QA_ADD} }}'",
 ]
 NEEDS_ONE_OK = [
+    ("gh pr edit 12 --title 'Fix login'", "editing a PR its tasks didn't open (acme/api#12)"),
+    ("gh api -X PATCH repos/acme/api/pulls/12 -f title=x", "editing a PR its tasks didn't open"),
+    ('gh api graphql -f query=\'mutation { updatePullRequest(input: {pullRequestId: "PR_1", '
+     'title: "x"}) { clientMutationId } }\'', "editing a PR by its node"),
     ("gh pr review 12 --approve", "approving a PR"),
     ("gh pr review 12 -a -b 'LGTM'", "approving a PR"),
     ("gh api -X POST repos/acme/api/pulls/12/reviews -f event=APPROVE", "approving a PR"),
@@ -306,6 +311,7 @@ NEEDS_ONE_OK = [
      'event: APPROVE}) { clientMutationId } }\'', "approving a PR"),
     *((command, "comment") for command in COMMENTS),
     ("gh repo create evanl666/america-life --public", "public"),
+    ("gh repo create acme/new --internal", "internal"),
     ("gh repo edit acme/api --visibility public --accept-visibility-change-consequences",
      "visibility"),
     ("gh release create v1.0 --notes x -R acme/api", "release"),
@@ -1150,6 +1156,109 @@ def test_the_home_folder_by_its_path_or_its_owners_name_waits_on_a_card(checkout
 @pytest.mark.parametrize("command", HOME_KEPT)
 def test_deleting_a_folder_in_the_home_folder_runs_as_before(command, checkout):
     assert floor(command, checkout) is None, command
+
+
+# The owner's real counts (0.1.77): `gh pr edit` of a PR its tasks opened runs at once, of any
+# other waits for the owner's OK on a card, by gh's command, GitHub's API (a PATCH of a PR but its
+# state alone: a close or a reopen) and GitHub's MCP server. Named plainly, by its number alone
+# in the line's folder, or not named: the PR of the folder's branch, its own when that is.
+PR_EDITED_OWN = [
+    "gh pr edit 7 --title 'Fix login'",
+    "gh pr edit '#7' --add-label bug",
+    "gh pr edit 7 -R acme/api --body x",
+    "gh pr edit https://github.com/acme/api/pull/7 --add-reviewer bob",
+    "gh pr edit --title 'Fix login'",
+    "gh pr edit wb/x --title 'Fix login'",
+    "gh api -X PATCH repos/acme/api/pulls/7 -f title='Fix login'",
+    "gh api -X PATCH repos/acme/api/pulls/8 -f state=closed",
+]
+PR_EDITED_OTHER = [
+    "gh pr edit 8 --title 'Fix login'",
+    "gh pr edit 7 -R acme/other --title x",
+    "gh pr edit https://github.com/acme/other/pull/7 --title x",
+    "gh pr edit feature/x --title x",
+    "cd ../elsewhere && gh pr edit 7 --title x",
+    "GH_HOST=ghe.acme.com gh pr edit 7 -R acme/api --title x",
+    "gh api -X PATCH repos/acme/api/pulls/8 -f title=x",
+    "gh api -X PATCH repos/acme/api/pulls/8 -f state=open -f base=dev",
+]
+
+
+@pytest.mark.parametrize("command", PR_EDITED_OWN)
+def test_a_pr_its_tasks_opened_is_edited_at_once(command, checkout):
+    assert floor(command, checkout, prs=frozenset({"acme/api#7"})) is None, command
+
+
+@pytest.mark.parametrize("command", PR_EDITED_OTHER)
+def test_another_pr_is_edited_with_the_owners_ok(command, checkout):
+    reason = floor(command, checkout, prs=frozenset({"acme/api#7"}))
+    assert isinstance(reason, policy.Gated) and "editing a PR its tasks didn't open" in reason, (
+        command, reason,
+    )  # fmt: skip
+    assert floor(command, checkout, prs=frozenset({"acme/api#7"}), lifted=True) is None
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh run rerun 123 --failed",
+        "gh run cancel 123",
+        "gh run watch 123",
+        "gh workflow run ci.yml --ref wb/x",
+        "gh repo create acme/new --private",
+    ],
+)
+def test_ci_and_a_private_repository_run_with_ask_first_too(command, checkout):
+    """The owner's real counts (0.1.77): CI on the owner's repositories is harmless and undoable,
+    and a private repository becomes the task's own; they run at once in either mode."""
+    row = {"role": "worker", "slack": 0, "cwd": str(checkout)}
+    request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+    assert floor(command, checkout) is None, command
+    assert policy.permission_denial(row, request) is None, command
+
+
+def test_the_pr_of_a_branch_not_its_own_is_edited_with_the_owners_ok(checkout):
+    reason = floor("gh pr edit --title x", checkout, own=("feature/x",))
+    assert isinstance(reason, policy.Gated) and "editing a PR" in reason, reason
+
+
+def test_an_mcp_edit_of_a_pr_its_tasks_opened_runs_another_waits(checkout):
+    row = {"role": "worker", "slack": 0, "cwd": str(checkout)}
+
+    def edited(prs=frozenset({"acme/api#7"}), **args):
+        request = SimpleNamespace(kind="mcp", server_name="github-mcp-server", read_only=False,
+                                  tool_name="update_pull_request",
+                                  args={"owner": "acme", "repo": "api", **args})  # fmt: skip
+        return policy.floor_denial(row, request, ("wb/x",), prs=prs)
+
+    assert edited(pullNumber=7, title="Fix login") is None
+    assert edited(pullNumber=8, state="closed") is None
+    reason = edited(pullNumber=8, title="Fix login")
+    assert reason and "editing a PR its tasks didn't open (acme/api#8)" in reason, reason
+    assert "Waiting for the owner's OK" in (edited(prs=frozenset(), pullNumber=7, body="x") or "")
+
+
+async def test_events_reads_the_prs_its_tasks_opened_for_an_edit(tmp_path):
+    """Events gives the floor the PRs a worker's tasks opened for a line that edits one, and for
+    GitHub's MCP server's edit: its own runs at once, another's waits on a card."""
+    _, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    runtime.task_actions.record_opened(task, ["https://github.com/acme/api/pull/7"])
+    assert await asked(runtime, worker, "gh pr edit 7 -R acme/api --title x") is None
+    refused = await asked(runtime, worker, "gh pr edit 8 -R acme/api --title x")
+    assert refused and WAITING in refused, refused
+
+    async def edited(number: int):
+        request = SimpleNamespace(kind="mcp", server_name="github-mcp-server", read_only=False,
+                                  tool_name="update_pull_request",
+                                  args={"owner": "acme", "repo": "api", "pullNumber": number,
+                                        "title": "x"})  # fmt: skip
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    assert await edited(7) is None
+    refused = await edited(8)
+    assert refused and WAITING in refused, refused
 
 
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):

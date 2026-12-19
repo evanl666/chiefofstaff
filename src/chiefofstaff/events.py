@@ -230,9 +230,10 @@ OPENS_REPO = re.compile(r"\bgh\s+repo\s+(?:create|new)\b")
 FACTS_SECONDS = 60.0
 FACTS_WAIT = 15.0
 # The heads of so many PRs a line closes deleting their branch, at most, asked of GitHub
-# (Events.unverified_heads); a line that may (policy.vouched_labels).
+# (Events.unverified_heads); a line that may (policy.vouched_labels), or that may edit one
+# (0.1.77: the floor reads the PRs its tasks opened for those too).
 MOST_HEADS = 3
-VOUCHING = re.compile(r"\bclose\b")
+VOUCHING = re.compile(r"\b(?:close|edit)\b|/pulls/")
 # A repository a worker's task claims it created is confirmed by GitHub's word that it was
 # created while that create ran (from its start to when its line was seen to end), give or take
 # so many seconds of the clocks' skew (Events.confirm_claims).
@@ -1869,11 +1870,15 @@ class Events:
         mcp = getattr(request, "kind", "") == "mcp"
         if mcp:
             servers = self.store.settings().mcp_servers
+            # (GitHub's MCP server's edit of a PR: the PRs its tasks opened run at once.)
+            edited = getattr(request, "tool_name", "") == "update_pull_request"
+            opened = self.runtime.task_actions.worker_prs(row["id"]) if edited else set()
 
             async def check(known: dict, repos: dict) -> str | None:
                 return floor_denial(
-                    row, request, own, servers, repos=repos, lifted=lifted, facts=known
-                )
+                    row, request, own, servers, repos=repos, lifted=lifted, facts=known,
+                    prs=opened,
+                )  # fmt: skip
 
         else:
             folders = [str(self.workspaces.workspace(row))]

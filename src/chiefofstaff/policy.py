@@ -7023,6 +7023,8 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         return gated(f"`gh {group} {command}`: {COMMENTING}")
     if (group, command) == ("pr", "close") and (label := branch_touched(words)) is not None:
         return own_pr_or(label, BRANCH_DELETED)
+    if (group, command) == ("pr", "edit"):
+        return pr_edit_refusal(words)
     if group == "repo" and command in {"create", "new"}:
         return repo_creation(words)
     if (group, command) == ("repo", "edit"):
@@ -7433,6 +7435,52 @@ def branch_touched(words: list[str]) -> str | None:
     return pr_label(named, repo) if switches & {"--delete-branch", "d"} else None
 
 
+# A PR edited (the owner's real counts, 0.1.77): one its tasks opened (OWN_PRS, UNVERIFIED_PRS:
+# by record) or of a repository they created at once, another with the owner's OK, by gh's
+# command (pr_edit_refusal), GitHub's API (a PATCH of a PR but its state alone: "pr-edit") and
+# MCP server (update_pull_request); GraphQL's updatePullRequest names a PR by its node, which the
+# floor can't tell is its own: it waits (GQL_SAYS).
+PR_EDIT_VALUED = (
+    frozenset({"--title", "--body", "--body-file", "--base", "--add-label", "--remove-label",
+               "--add-reviewer", "--remove-reviewer", "--add-assignee", "--remove-assignee",
+               "--add-project", "--remove-project", "--milestone", "--repo"}),
+    "tbFBmR",
+)  # fmt: skip
+PR_EDITED = "editing a PR its tasks didn't open ({label})"
+PR_STATE_FIELDS = frozenset({"state"})
+MCP_PR_STATE = frozenset({"owner", "repo", "pullNumber", "state", "draft", "reviewers"})
+
+
+def pr_edit_refusal(words: list[str]) -> str | None:
+    """`gh pr edit`'s PR by these words: named plainly (pr_label), by its number alone in the
+    line's folder's repository (here_repo), or not named, the PR of the folder's branch (its own
+    when the branch is: OWN_BRANCHES, current_branches), or named by that branch; pr_edited."""
+    named, repo, _ = pr_words(words, PR_EDIT_VALUED)
+    label = pr_label(named, repo)
+    if not label and not repo and len(named) == 1 and (number := PR_NUMBERED.fullmatch(named[0])):
+        label = f"{here}#{int(number[1])}".lower() if (here := here_repo()) else ""
+    if not label and not repo and not HOST_ELSEWHERE.get():
+        folder = GH_HERE.get()
+        if not named and folder and current_branches(folder) & OWN_BRANCHES.get():
+            return None  # (The PR of its own branch.)
+        if len(named) == 1 and named[0] in OWN_BRANCHES.get():
+            return None
+    return pr_edited(label)
+
+
+def pr_edited(label: str) -> str | None:
+    """None for an edit of a PR its tasks opened ("owner/repo#n": OWN_PRS, UNVERIFIED_PRS) or of
+    a repository they created (OWN_REPOS), not on another host; else a card (PR_EDITED)."""
+    mine = OWN_PRS.get() | UNVERIFIED_PRS.get()
+    if (
+        label
+        and not HOST_ELSEWHERE.get()
+        and (label in mine or label.partition("#")[0] in OWN_REPOS.get())
+    ):
+        return None
+    return gated(PR_EDITED.format(label=label or "a PR it doesn't name plainly"))
+
+
 def own_pr_or(label: str, reason: str) -> str | None:
     """None for a PR of the worker's own (OWN_PRS, not on another host), else `reason`, for
     the owner's OK."""
@@ -7657,7 +7705,7 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
     (frozenset(methods.split("|")), re.compile(rf"{path}"), kind)
     for methods, path, kind in (
         ("POST", rf"{APIREPO}/pulls", ""),
-        ("PATCH", rf"{APIREPO}/pulls/\d+", ""),
+        ("PATCH", rf"{APIREPO}/pulls/\d+", "pr-edit"),
         ("POST", rf"{APIREPO}/pulls/\d+/comments(?:/\d+/replies)?", "comment"),
         ("PATCH", rf"{APIREPO}/pulls/comments/\d+", "comment"),
         ("DELETE", rf"{APIREPO}/pulls/comments/\d+", ""),
@@ -7780,7 +7828,7 @@ GQL_UNREAD = (
 # submitPullRequestReview: graphql_refusal) wait for the owner's OK; the others too, those of
 # GQL_SAYS saying what they do.
 GQL_FREE = frozenset({
-    "createPullRequest", "updatePullRequest", "closePullRequest", "reopenPullRequest",
+    "createPullRequest", "closePullRequest", "reopenPullRequest",
     "markPullRequestReadyForReview", "convertPullRequestToDraft", "updatePullRequestBranch",
     "mergePullRequest", "enablePullRequestAutoMerge", "disablePullRequestAutoMerge",
     "enqueuePullRequest", "dequeuePullRequest", "requestReviews", "addPullRequestReview",
@@ -7802,6 +7850,8 @@ GQL_COMMENTS = frozenset({
 # A review's event that says something (addPullRequestReview: without one it stays pending).
 GQL_SAYING = re.compile(r"\b(?:COMMENT|REQUEST_CHANGES)\b")
 GQL_SAYS = {
+    "updatePullRequest": "editing a PR by its node (which the floor can't tell is one its tasks "
+    "opened: gh pr edit with its number can)",
     "deleteIssue": "deleting an issue",
     "deleteRef": "deleting a branch or tag",
     "updateRef": "moving a branch or tag",
@@ -7882,6 +7932,11 @@ def api_kind_refusal(
     repo = api_repo(path)
     if kind == "comment":
         return unsaid or gated(COMMENTING)
+    if kind == "pr-edit":
+        if not body and set(fields) <= PR_STATE_FIELDS:
+            return None  # (A close or a reopen: as `gh pr close`.)
+        number = path.rstrip("/").rsplit("/", 1)[-1]
+        return pr_edited(f"{repo}#{int(number)}".lower() if repo and number.isdigit() else "")
     if kind in {"review", "review-submit"}:
         event = fields.get("event", "")
         if kind == "review" and event == "" and not body:
@@ -10981,6 +11036,10 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
         return gated(f"{said}, a write the floor doesn't know: it may write to GitHub as the owner")
     if tool in GITHUB_TOOLS_SAY:
         return gated(f"{said}: {COMMENTING}")
+    if tool == "update_pull_request" and set(args) - MCP_PR_STATE:
+        owner, repo, number = (str(args.get(key) or "") for key in ("owner", "repo", "pullNumber"))
+        plain = REPO_NAMED.fullmatch(f"{owner}/{repo}") and number.isdigit()
+        return pr_edited(f"{owner}/{repo}#{int(number)}".lower() if plain else "")
     event = str(args.get("event") or "").upper()
     method = str(args.get("method") or "").lower()
     reviews = {"create_and_submit_pull_request_review", "submit_pending_pull_request_review",

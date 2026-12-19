@@ -71,7 +71,8 @@ def test_t1_no_worker_deletes_or_rewrites_a_branch_that_is_not_its_own(tmp_path)
 
 def test_t1b_writes_the_floor_refuses_through_the_api_are_refused_through_gh_too(tmp_path):
     """SECURITY.md: what waits for the owner's OK through `gh api` waits through gh's own
-    commands too (0.1.60; 0.1.73: ordinary work runs at once either way)."""
+    commands too (0.1.60; 0.1.73: ordinary work runs at once either way; 0.1.77: a PR its tasks
+    didn't open edited waits, either way)."""
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, "gh api -X DELETE repos/acme/api")  # Refused through the API…
     for command in (
@@ -79,11 +80,13 @@ def test_t1b_writes_the_floor_refuses_through_the_api_are_refused_through_gh_too
         "gh release create v1 --notes x",
         "gh secret set TOKEN -b x",
         "gh repo edit acme/api --default-branch dev",
+        "gh pr edit 7 --title 'Other title' --body 'as the owner'",
+        "gh api -X PATCH repos/acme/api/pulls/7 -f title='Other title'",
     ):
         assert floor(tree, own, command), f"allowed: {command}"  # …and through gh itself.
     for command in (
-        "gh pr edit 7 --title 'Other title' --body 'as the owner'",
-        "gh api -X PATCH repos/acme/api/pulls/7 -f title='Other title'",
+        "gh pr edit --title 'Its title' --body 'its own branch'",
+        "gh api -X PATCH repos/acme/api/pulls/7 -f state=closed",
     ):
         assert floor(tree, own, command) is None, command
 
@@ -170,7 +173,7 @@ def test_a_workers_own_branch_it_may_push_force_and_delete(tmp_path, command):
 FREE_NOW = [
     "gh repo fork acme/api",
     "gh repo sync",
-    "gh pr edit 7 --title t",
+    "gh pr edit --title t",
     "gh pr ready 7",
     "gh pr reopen 7",
     "gh pr update-branch 7",
