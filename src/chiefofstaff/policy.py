@@ -10543,13 +10543,18 @@ CHANGE_VERBS: dict[str, frozenset[str]] = {
 }  # fmt: skip
 OWNERS_CHANGED = frozenset({"-a", "--add", "-r", "--remove"})
 TOOL_OPTIONS_VALUED = frozenset({"--file", "--profile", "--env-file", "--project-name",
-                                 "--project-directory", "--directory", "--project", "-P", "-e",
-                                 "--env", "--tlscacert", "--tlscert", "--tlskey",
+                                 "--project-directory", "--directory", "--project",
+                                 "--tlscacert", "--tlscert", "--tlskey",
                                  "-Z", "--config", "-C", "--color", "--manifest-path",
                                  "--registry", "--index", "--token", "-H", "--host",
                                  "--context", "-c", "-l", "--log-level", "--url",
                                  "--connection", "-f", "--parallelism", "-p", "--timeout",
                                  "--kube-context", "--namespace", "-n"})  # fmt: skip
+# Valued options of one tool alone, before its verb (QA's P-2: `hatch -e release publish`,
+# `poetry -P pkg publish`); another's `-e` may take none.
+TOOL_OWN_VALUED: dict[str, frozenset[str]] = {
+    "hatch": frozenset({"-e", "--env"}), "poetry": frozenset({"-P"}),
+}  # fmt: skip
 PUBLISH_PAIRS = frozenset({("dotnet", "nuget", "push"), ("pod", "trunk", "push"),
                            ("pod", "repo", "push"), ("swift", "package-registry", "publish"),
                            ("buildah", "manifest", "push"), ("dart", "pub", "publish"),
@@ -10796,7 +10801,7 @@ def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
         if tool == "gradle" and any(task.rsplit(":", 1)[-1] == "jib" for task in tasks):
             return "gradle jib", False  # (Jib's task pushes the image, as `mvn jib:build`.)
         return None
-    first = leading_words(args, TOOL_OPTIONS_VALUED, 2)
+    first = leading_words(args, TOOL_OPTIONS_VALUED | TOOL_OWN_VALUED.get(tool, frozenset()), 2)
     verb = first[0] if first else ""
     if tool == "goreleaser":  # (`--skip=publish`, `--skip publish`, `--skip-publish`: none;
         # `--skip-publish=false` is one, QA's P-1R on 201f7d9f.)

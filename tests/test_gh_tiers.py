@@ -1649,6 +1649,16 @@ def test_the_same_tools_other_commands_run(command, checkout):
     assert floor(command, checkout) is None, command
 
 
+# P-2's valued options of one tool alone (hatch's `-e`, poetry's `-P`): another tool's verb after
+# such a switch is still its verb, as before.
+@pytest.mark.parametrize(
+    "command", ["uv -e publish", "maturin -e publish", "mix -e hex.publish", "uv -P publish"]
+)
+def test_one_tools_valued_option_doesnt_hide_anothers_verb(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated) and "publishing" in reason, (command, reason)
+
+
 # N-2: help, only where `-h` or `--help` can't be another option's value.
 @pytest.mark.parametrize(
     "command",
