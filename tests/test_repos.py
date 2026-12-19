@@ -7751,7 +7751,7 @@ def git_says(folder, *arguments) -> str:
     return done.stdout.decode().strip()
 
 
-def copilot_write(destination, source=None, edits=True, intention="Create or edit file"):
+def copilot_write(destination, source=None, edits=True, intention="Create or edit file", call=None):
     from copilot.generated.session_events import (
         PermissionRequestWrite,
         PermissionWriteFileContent,
@@ -7770,6 +7770,7 @@ def copilot_write(destination, source=None, edits=True, intention="Create or edi
         intention="Move and update file" if moved else intention,
         file_edits=[edit] if edits else None,
         resolved_path=None,
+        tool_call_id=call,
     )
 
 
@@ -7958,7 +7959,9 @@ async def test_a_write_card_names_its_file_first_where_it_goes_and_what_it_leave
         )  # fmt: skip
         worker = info["session_id"]
         tree = Path(harness.store.session(worker)["cwd"])
-        outside = Path("/wb-outside/Documents/notes.md")
+        # (A path in full on each system: on Windows `/wb-outside` names none, on no drive, and
+        # the card says the folder only of a path in full.)
+        outside = Path(Path.cwd().anchor) / "wb-outside" / "Documents" / "notes.md"
 
         async def card_of(request) -> dict:
             await runtime.events.on_permission(request, {"session_id": worker})
@@ -7968,7 +7971,7 @@ async def test_a_write_card_names_its_file_first_where_it_goes_and_what_it_leave
             return card
 
         card = await card_of(copilot_write(outside))
-        assert card["target"]["where"] == "/wb-outside/Documents", card["target"]
+        assert card["target"]["where"] == str(outside.parent), card["target"]
         assert alerts[-1][0].startswith(f"Create or edit file: {outside} · "), alerts[-1]
         assert "cut" not in card["target"]
 
@@ -7987,6 +7990,42 @@ async def test_a_write_card_names_its_file_first_where_it_goes_and_what_it_leave
         card = await card_of(big)
         total = len(f"Create or edit file: {outside}\n\n" + big.diff)
         assert card["target"]["cut"] == {"shown": MOST_WRITE_SHOWN, "total": total}, card["target"]
+    finally:
+        await runtime.stop()
+
+
+async def test_an_allowed_write_outside_holds_for_each_ask_of_its_call(tmp_path, monkeypatch):
+    """F-5 (0.1.77 RC1 live): Copilot asks for a write outside the worker's folders twice in one
+    call (its path, then the write), the same request each time; Allow once was used up by the
+    first ask, so the write was refused again under a new card. It holds for each ask of that
+    call; another call, or other contents in it, ask again."""
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/nonexistent-temp")
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=False))
+    runtime = await harness.connect()
+    try:
+        info = await spawn(
+            runtime, harness.router_id, title="Notes", instructions="x", project=str(api),
+            isolate=True,
+        )  # fmt: skip
+        worker = info["session_id"]
+        outside = Path("/wb-outside/Documents/notes.md")
+
+        async def asked(request) -> str | None:
+            decision = await runtime.events.on_permission(request, {"session_id": worker})
+            return decision.feedback if decision.kind == "reject" else None
+
+        assert await asked(copilot_write(outside, call="call-1"))
+        [card] = [d for d in harness.store.drafts("pending") if d["kind"] == "command"]
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await settle(runtime)
+        rerun = copilot_write(outside, call="call-2")
+        assert await asked(rerun) is None, "its path prompt"
+        assert await asked(rerun) is None, "its write prompt: the same call, the same OK"
+        other = copilot_write(outside, call="call-2")
+        other.file_edits[0].after.content = "other contents"
+        assert await asked(other), "other contents in that call"
+        assert await asked(copilot_write(outside, call="call-3")), "another call: spent"
     finally:
         await runtime.stop()
 
@@ -8043,7 +8082,8 @@ def test_a_write_s_key_is_its_paths_and_what_it_writes():
     tool input)."""
     key = policy_module.write_key
     one = copilot_write(Path("/x/notes.md"))
-    assert key(one) == key(copilot_write(Path("/x/notes.md"))) and "/x/notes.md" in key(one)
+    assert key(one) == key(copilot_write(Path("/x/notes.md")))
+    assert str(Path("/x/notes.md")) in key(one), "its path, as its agent gives it"
     other = copilot_write(Path("/x/notes.md"))
     other.file_edits[0].after.content = "y"
     assert key(other) != key(one)

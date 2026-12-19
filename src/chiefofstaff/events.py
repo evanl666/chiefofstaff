@@ -2237,7 +2237,7 @@ class Events:
             self.runtime.add_message(row["id"], "notice", reason, refused)
             return PermissionDecisionReject(feedback=reason)
         if grant:
-            self.runtime.approvals.use(row["id"], grant)
+            self.runtime.approvals.use(row["id"], grant, call)  # (Its call's other asks: F-5.)
         if row["role"] == WORKER and getattr(request, "kind", "") == "write":
             self.store.record(row["id"], "files", [written_file(row["cwd"], request)])
         return PermissionDecisionApproveOnce()

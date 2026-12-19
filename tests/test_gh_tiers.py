@@ -2552,6 +2552,67 @@ async def test_a_grant_is_that_command_in_that_session_once_within_half_an_hour(
     assert await asked(runtime, one, delete), "used"
 
 
+def copilots(command: str, call: str, outside: str = "/elsewhere/*"):
+    """A shell request as Copilot CLI 1.0.126 to 1.0.129 sends it (0.1.77 RC1 live, F-5): for one
+    call that reaches a path outside the worker's folders it asks twice, a "path" prompt then a
+    "commands" one, each with this same request: its call's id, the line, that path."""
+    from copilot.generated.session_events import (
+        PermissionRequestShell,
+        PermissionRequestShellCommand,
+    )
+
+    word = command.split()[0]
+    return PermissionRequestShell(
+        can_offer_session_approval=True,
+        commands=[PermissionRequestShellCommand(identifier=word, read_only=False)],
+        full_command_text=command, has_write_file_redirection=False, intention="Run",
+        possible_paths=[outside], possible_urls=[], tool_call_id=call,
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "gh repo delete acme/api --yes",
+        pytest.param(
+            "rm -rf ~/*",
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="a POSIX home deletion"),
+        ),
+    ],
+)
+async def test_an_ok_holds_for_each_ask_of_its_call_and_never_another(
+    tmp_path, monkeypatch, command
+):
+    """F-5 (0.1.77 RC1 live, Copilot 1.0.126, 1.0.128, 1.0.129; since 93959f50): Copilot asks
+    twice for one call that reaches outside the worker's folders, the same request each time.
+    The owner's Allow once was used up by the first ask, so the second was refused under a new
+    card and nothing ran: a loop. The OK holds for each ask of the call it lets run (its id, that
+    very command), then it is spent: another call, or another command, asks again."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+
+    async def asks(request) -> str | None:
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    home = str(tmp_path / "home" / "*")
+    first = await asks(copilots(command, "toolu_01", home))
+    assert first and WAITING in first, first
+    [card] = cards(harness, worker)
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    rerun = copilots(command, "toolu_02", home)
+    assert await asks(rerun) is None, "its path prompt"
+    assert await asks(rerun) is None, "its command prompt: the same call, the same OK"
+    assert cards(harness, worker) == [], "no new card"
+    changed = copilots(command + " --verbose", "toolu_02", home)
+    assert await asks(changed), "another command in that call"
+    again = await asks(copilots(command, "toolu_03", home))
+    assert again and WAITING in again, "another call: the OK was spent"
+
+
 DELETE = "gh repo delete acme/api --yes"
 ALLOWED_LINE = f"You allowed once: `{DELETE}`"
 

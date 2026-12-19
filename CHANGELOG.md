@@ -98,6 +98,12 @@
   source); *Allow once* lets that very write run, once, and another write asks again. The card
   names the folder the write goes to, a move "from … to …" and that its source is removed, and,
   past 20,000 characters, how much of the write it shows; its notification names the file first.
+- ***Allow once* lets a carded command or write run on Copilot when it reaches outside the
+  worker's folders.** Copilot asks twice for such a call (for the path, then for the command or
+  the write), and your OK was used up on the first ask: the second was refused under a new card,
+  nothing ran, and Allow once on that card looped the same way. Your OK now holds for each ask of
+  the call it lets run, that very command or write, and is spent with it; another call, or a
+  changed command or write, asks again.
 - **A comment from a file waits on a card showing its words.**
   `gh pr comment 7 --body-file note.md`, `-F note.md`, `--body "$(cat note.md)"` and gh api's
   `-F body=@note.md` were refused, the worker told to write the words out in the command. They wait

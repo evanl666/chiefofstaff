@@ -50,6 +50,10 @@ KIND = "command"
 LABEL = "Allow once?"
 # How long a grant waits to be used, and a Don't allow holds the same command.
 GRANT_SECONDS = 30 * 60
+# How long an OK used for a call holds for that call's other asks (seconds: Copilot asks them
+# within milliseconds, F-5), and how many such calls are kept.
+CALL_SECONDS = 120
+CALLS_KEPT = 8
 # The most of a command its card's line in the worker's chat, and its notification, show (the
 # card itself holds it whole, never cut: HC7-1).
 MOST_SHOWN = 4000
@@ -245,10 +249,12 @@ class Approvals:
     def granted(self, row: dict, request: Any, allowed: bool = True) -> dict | None:
         """The owner's OK of this very request (`allowed`), or their no to it, while it holds: of
         the words its card showed, when it marked any (a comment's from a file that changed
-        since asks again: R8)."""
+        since asks again: R8); an OK, for each ask of the call it was used for (called_grant)."""
         key = self.key(row, request)
         if key is None:
             return None
+        if allowed and (used := self.called_grant(row, request)):
+            return used
         found = [
             grant
             for grant in self.grants(row["id"])
@@ -266,10 +272,39 @@ class Approvals:
         command = str(getattr(request, "full_command_text", "") or "")
         return words_digest(posted_words(command, str(row["cwd"] or "")))
 
-    def use(self, session_id: str, grant: dict):
-        """An OK used: it lets its command run once."""
+    def use(self, session_id: str, grant: dict, call: str = ""):
+        """An OK used: it lets its command run once, in the call it was used for (`call`, its
+        tool call's id: called_grant)."""
         kept = [one for one in self.grants(session_id) if one != grant]
         self.store.set(f"grants:{session_id}", json.dumps(kept))
+        if not call:
+            return
+        used = {key: grant[key] for key in ("command", "cwd", "words") if key in grant}
+        calls = [one for one in self.calls(session_id) if one.get("call") != call]
+        calls.append({**used, "call": call, "until": clock() + CALL_SECONDS})
+        self.store.set(f"grantcalls:{session_id}", json.dumps(calls[-CALLS_KEPT:]))
+
+    def calls(self, session_id: str) -> list[dict]:
+        """The calls an OK was used for lately (use)."""
+        found = json.loads(self.store.get(f"grantcalls:{session_id}") or "[]")
+        return [one for one in found if one.get("until", 0) > clock()]
+
+    def called_grant(self, row: dict, request: Any) -> dict | None:
+        """The OK used for this very call, asked again (F-5, 0.1.77 RC1 live: Copilot asks twice
+        for one call that reaches outside the worker's folders, a path prompt then the command's
+        or the write's, the same request each time; the first ask used the OK up, so the second
+        was refused under a new card and nothing ran). The same call's id, the same command or
+        write, the same words: never another call, nor another command in it."""
+        call = str(getattr(request, "tool_call_id", "") or "")
+        key = self.key(row, request) if call else None
+        if key is None:
+            return None
+        for used in self.calls(row["id"]):
+            if used["call"] == call and (used["command"], used["cwd"]) == key:
+                if used.get("words") and used["words"] != self.words_now(row, request):
+                    return None
+                return used
+        return None
 
     def spoke(self, session_id: str):
         """The owner wrote to the worker: their no to a command holds no longer (it asks on a
