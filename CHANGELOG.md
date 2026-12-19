@@ -42,12 +42,14 @@
   `PATH`, `HOME` or `GIT_…` set, an upstream set (`git branch -u`, `checkout -t`), or git beyond its
   ordinary work (`clone`, `symbolic-ref`, `update-ref`, an `init` that puts its `.git` elsewhere). A
   line that names a `.git` replaced (by a pattern, braces or a variable that may be one too:
-  `.[g]it`, `.gi{t,}`, `$g`), moves or links another folder over the checkout itself, copies a
-  folder over it or writes git's configuration waits as before; an inline program or an archive tool
-  but tar, unzip and the like isn't read, as with a script. `git push --repo=<repository>` is read
-  as a push to that repository, as git does when no word names one (it was read as the folder's own,
-  on 0.1.76 too). What a test, a build or another program writes isn't read, as with a script: the
-  floor reads command lines, and the OS sandbox contains the rest.
+  `.[g]it`, `.gi{t,}`, `$g`), moves the checkout away, however the line writes it
+  (`mv "$(pwd)" ../old`, `mv api{,.old}`, `gmv -t old api`, `find … -exec mv`), links or copies
+  another folder over it or writes git's configuration waits as before; an inline program or an
+  archive tool but tar, unzip and the like isn't read, as with a script.
+  `git push --repo=<repository>` is read as a push to that repository, as git does when no word
+  names one (it was read as the folder's own, on 0.1.76 too). What a test, a build or another
+  program writes isn't read, as with a script: the floor reads command lines, and the OS sandbox
+  contains the rest.
 - **Deleting a branch or a tag in a repository the task created runs at once.** There,
   `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or
   `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a
@@ -118,18 +120,21 @@
   release tools (`semantic-release`, `release-it`, `goreleaser`, `np`, `changeset publish`,
   `lerna publish`, `nx release`) ran at once with yolo, though the registry's account is yours. They
   wait for your OK on a card now, with *Ask first* too, read past `npx`, `pnpm dlx`, `uvx`, `uv run`
-  and `python -m`; so do unpublishing, deprecating or yanking a package and changing its tags or
-  owners. A dry run (`npm publish --dry-run`, `goreleaser --snapshot`; its switch on:
-  `--dry-run false` is a publish) and a tool's `--help` run, and a package's own script
-  (`npm run release`) isn't read, as any script.
+  and `python -m`, and past the tool's own options (`docker compose -f x.yml push`,
+  `poetry --directory app publish`, `yarn workspace app npm publish`,
+  `docker buildx build --push=true`); so do unpublishing, deprecating or yanking a package and
+  changing its tags or owners. A dry run (`npm publish --dry-run`, `goreleaser --snapshot`,
+  `np --preview`; its switch on: `--dry-run false`, `--preview false` or `--skip-publish=false` is a
+  publish) and a tool's `--help` run (`-h` too, but not as an option's value: `--label -h`), and a
+  package's own script (`npm run release`) isn't read, as any script.
 - **Deleting your home folder waits on a card, in every mode.** `rm -rf ~`, `rm -rf "$HOME"`,
   `rm -rf ~/*`, `rm -rf /`, `cd ~ && rm -rf *`, `find ~ -mindepth 1 -delete` and Python's `rmtree`
   of it in `-c` code ran at once with yolo (with *Ask first*, only `rm -r` of exactly `/`, `~` or
   `$HOME` asked). They wait for your OK now, however the line writes the home folder (its path,
   `${HOME:?}`, `~/..`) and after a `cd`. A folder in it runs as before, as does removing empty
-  folders (`find ~ -type d -empty -delete`); naming its dotfiles (`rm -rf ~/.*`) or handing it whole
-  to another program (`find ~ -exec rm`, `rsync --delete … ~/`) stays refused, as deleting your
-  credentials.
+  folders (`find ~ -type d -empty -delete`; not `! -empty` or `-empty -o …`, which delete the rest);
+  naming its dotfiles (`rm -rf ~/.*`) or handing it whole to another program (`find ~ -exec rm`,
+  `rsync --delete … ~/`) stays refused, as deleting your credentials.
 - **Editing another's PR waits on a card; your own runs.** `gh pr edit` ran at once on any PR. It
   runs at once on a PR its tasks opened (named by its URL, its number with `--repo` or alone in its
   folder, GH_REPO's when a line gives it, or the PR of its own branch) or of a repository they

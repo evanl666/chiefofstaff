@@ -2204,17 +2204,21 @@ half an hour. This tier is:
   `oras push`, `ko build`, `mvn jib:build`, `snapcraft upload`, `setup.py upload`; release tools:
   `semantic-release`, `release-it`, `goreleaser release`, `np`, `changeset publish`,
   `lerna publish`, `nx release`), read past `npx`, `pnpm dlx`, `uvx`, `uv run`, `python -m` or
-  `node …/npm-cli.js`, npm's commands by the start npm takes (`npm pub`), or what is published
-  changed (`npm unpublish`, `deprecate`, `dist-tag add`, `owner add`, `cargo yank`, `gem yank`). A
-  dry run runs (`--dry-run` where the tool has one, on: `--dry-run false` is a publish;
-  `goreleaser --snapshot`, `np --preview`), as does a tool's `--help`, and a package's own script
+  `node …/npm-cli.js` and past the tool's own options (`docker compose -f x.yml push`,
+  `poetry --directory app publish`, `yarn workspace app npm publish`, `--push=true`), npm's commands
+  by the start npm takes (`npm pub`), or what is published changed (`npm unpublish`, `deprecate`,
+  `dist-tag add`, `owner add`, `cargo yank`, `gem yank`). A dry run runs (`--dry-run` where the tool
+  has one, `goreleaser --snapshot`, `np --preview`; on: `--dry-run false`, `--preview false` or
+  `--skip-publish=false` is a publish), as does a tool's `--help` (`-h` too, but not as an option's
+  value: `docker buildx build --push --label -h` pushes), and a package's own script
   (`npm run release`, `make publish`) isn't read, as any script;
 - deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
   top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
   `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. A folder in it runs as
-  before, as does removing empty folders (`find ~ -type d -empty -delete`); a line that names its
-  dotfiles (`rm -rf ~/.*`) or hands it whole to another program (`find ~ -exec rm`, `| xargs rm`,
-  `rsync --delete … ~/`) is refused, as deleting your credentials (below);
+  before, as does removing empty folders (`find ~ -type d -empty -delete`; not `! -empty` or
+  `-empty -o …`, which delete the rest); a line that names its dotfiles (`rm -rf ~/.*`) or hands it
+  whole to another program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as
+  deleting your credentials (below);
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
@@ -2885,14 +2889,18 @@ the model.
   path set by `hash -p`, an upstream set (`git branch -u`, `checkout -t`, `fetch --set-upstream`),
   git beyond its ordinary work (`clone`, `symbolic-ref`, `update-ref`, a rebase that runs commands,
   an `init` that puts its `.git` elsewhere, copies templates or makes it bare), a command whose name
-  the line makes up. What a test, a build or another program before the push writes isn't read
-  (since 0.1.77; 0.1.75 and 0.1.76 held the push for it): as with a script, the OS sandbox contains
-  it. Its card says it waits for what runs before it, and the worker is told to run the push in a
-  line of its own, where it's judged as any push is. A push of the worker's own branch runs as ever.
-  A push that names no branch (or `HEAD`) after the line copies a `.git` into its folder, or a
-  folder or an archive a `.git` may come with (`cp -r ../prod/.git .`, `rsync -a ../template/ .`),
-  waits for your OK, its branch not known (since 0.1.77; a copy elsewhere, `cp -r src/ build/`,
-  runs).
+  the line makes up, a `.git` moved, linked or removed (by a pattern, braces or a variable that may
+  be one too: `.[g]it`, `.gi{t,}`, `$g`), the checkout itself moved away or removed, however the
+  line writes it (`mv "$(pwd)" ../old`, `mv api{,.old}`, `gmv -t old api`, `find … -exec mv`), or a
+  folder copied or linked over it; an inline program or an archive tool but tar, unzip and the like
+  isn't read, as with a script. What a test, a build or another program before the push writes isn't
+  read (since 0.1.77; 0.1.75 and 0.1.76 held the push for it): as with a script, the OS sandbox
+  contains it. Its card says it waits for what runs before it, and the worker is told to run the
+  push in a line of its own, where it's judged as any push is. A push of the worker's own branch
+  runs as ever. A push that names no branch (or `HEAD`) after the line copies a `.git` into its
+  folder, or a folder or an archive a `.git` may come with (`cp -r ../prod/.git .`,
+  `rsync -a ../template/ .`), waits for your OK, its branch not known (since 0.1.77; a copy
+  elsewhere, `cp -r src/ build/`, runs).
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for workers
   that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
   the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
