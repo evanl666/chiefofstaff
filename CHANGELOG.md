@@ -60,14 +60,13 @@
   git's configuration, a credential, a package published or a home folder deleted; such a line is
   still refused, to be written plainly. (With *Ask first*, a line over 500,000 characters is still
   refused.)
-- **`env | grep PATH` runs.** The environment filtered to a plain name (`env | grep PATH`,
-  `printenv | grep -i proxy`) and a token's variable only tested for being set
-  (`test -n "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the environment.
-  They run now, when the name is part of no secret variable's name these tools keep (`grep GITHUB`
-  would print `GITHUB_TOKEN`, `grep HOME` `HOMEBREW_GITHUB_API_TOKEN`; `-w` or `NAME=` matches whole
-  names only). `env` alone, `env | sort`, `grep -v`, context lines, a pattern, and a token printed
-  or traced (`set -x`) stay refused, with no card; the refusal now says how to print one variable
-  instead.
+- **`env | grep '^PATH='` runs.** The environment filtered to variables named whole
+  (`env | grep '^PATH='`, `printenv | grep -E '^(PATH|HOME)='`) and a token's variable only tested
+  for being set (`test -n "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the
+  environment. They run now, when no name is a token's. Any other pattern stays refused, since grep
+  matches values too (`env | grep ghp_` would print a token), as do `env` alone, `env | sort`,
+  `grep -v`, context lines, and a token printed or traced (`set -x`), with no card; the refusal now
+  says how to print one variable instead.
 - **With *Ask first*, a worker's own work runs as with yolo.** A force push of its own branch, a
   push to the `main` of a repository its task created, and closing a PR its task opened (or a PR or
   an issue of a repository it created) waited on a card, though the floor lets them run. They run

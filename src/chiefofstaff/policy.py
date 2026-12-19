@@ -9368,7 +9368,8 @@ FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 WHOLE_NAMES = SEARCHES | WHOLE_READERS | ARCHIVERS | {"find", "cp", "scp", "pax", "git"}
 ENV_PRINTED = (
     "printing the environment, where the owner's tokens may be (`env`, `printenv`, `export -p`, "
-    "`$GH_TOKEN`); a variable by its name runs (`printenv PATH`, `env | grep PATH`)"
+    "`$GH_TOKEN`; grep matches values too); a variable by its name runs (`printenv PATH`, "
+    "`env | grep '^PATH='`)"
 )
 GIT_TRACE_SHOWN = (
     "git's trace with what it hides shown (GIT_TRACE_REDACT off: its headers, a token)"
@@ -9388,17 +9389,19 @@ PROC_PATH = re.compile(r"/pro(?:c|[*?]|\[[^\]/\s]*\])/+(?:[^\s/'\";&|<>()]+/+)*(
 INDIRECT = re.compile(r"\$\{(?:!\w+[}:#%/^,]|\([^()P]*P[^()]*\))")
 SECRET_WORD = re.compile(r"TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
-# 0.1.77 (the friction review, R5): the environment filtered to the variables a literal name
-# matches (`env | grep PATH`, `printenv | grep -i proxy`), the whole line, runs (env_filtered):
-# one that names no secret (SECRET_NAME) and is part of the name of none these tools keep there
-# (SECRET_VARIABLES: `grep GITHUB` prints GITHUB_TOKEN, `grep HOME` HOMEBREW_GITHUB_API_TOKEN),
-# unless it matches whole names only (`-w`, `NAME=`); no `-v`, context lines or patterns.
+# 0.1.77 (the friction review, R5): the environment filtered to variables named whole runs, the
+# whole line (env_filtered): grep given a pattern anchored to the name, `^NAME=` or
+# `^(NAME|NAME…)=`, no `-v` or context lines, and none of the names a token's (SECRET_NAME, a
+# PAT, SECRET_VARIABLES). QA's early pass on 1898f890 (I5-1): grep matches a value too, so any
+# other pattern may print a token (`env | grep ghp_`, `grep x`, `grep AKIA`).
 ENV_FILTERED = re.compile(
     r"\s*(?:env|printenv)\s*\|\s*(?:sort\s*\|\s*)?grep((?:\s+(?:-[A-Za-z]+|--color(?:=\w+)?))*)"
-    r"\s+(['\"]?)(\^?)([A-Za-z_][A-Za-z0-9_]*)(=?)\2"
-    r"(?:\s*\|\s*(?:sort|head(?:\s+-n?\s*\d+)?|wc\s+-l))?\s*"
+    r"\s+(['\"]?)\^(?:([A-Za-z_]\w*)|\(([A-Za-z_]\w*(?:\|[A-Za-z_]\w*)+)\))=\2"
+    r"(?:\s*\|\s*(?:sort|head(?:\s+-n?\s*\d+)?|wc\s+-l))?\s*",
+    re.ASCII,
 )
-FILTER_LETTERS = frozenset("iwFEcnoqse")
+FILTER_LETTERS = frozenset("iEcnoqse")
+PAT_NAME = re.compile(r"(?:^|_)PAT(?:_|$)", re.IGNORECASE)
 SECRET_VARIABLES = tuple(
     "GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN COPILOT_GITHUB_TOKEN "
     "HOMEBREW_GITHUB_API_TOKEN GITHUB_PAT NPM_TOKEN NODE_AUTH_TOKEN YARN_NPM_AUTH_TOKEN "
@@ -9423,18 +9426,17 @@ XARGS = re.compile(r"\b(?:xargs|cpio|pax)\b")
 
 
 def env_filtered(line: str) -> bool:
-    """Whether a line only prints the variables a plain name matches (ENV_FILTERED), none a
-    secret's."""
+    """Whether a line only prints variables it names whole (ENV_FILTERED), none a token's."""
     found = ENV_FILTERED.fullmatch(line)
     if not found:
         return False
-    options, _, _, name, equals = found.groups()
-    if any(
-        word[:2] != "--" and not set(word[1:]) <= FILTER_LETTERS for word in options.split()
-    ) or SECRET_NAME.search(name):
+    options, _, name, names = found.groups()
+    if any(word[:2] != "--" and not set(word[1:]) <= FILTER_LETTERS for word in options.split()):
         return False
-    whole = equals == "=" or any(word[:2] != "--" and "w" in word for word in options.split())
-    return whole or not any(name.lower() in secret for secret in SECRET_VARIABLES)
+    return not any(
+        SECRET_NAME.search(each) or PAT_NAME.search(each) or each.lower() in SECRET_VARIABLES
+        for each in ([name] if name else names.split("|"))
+    )
 
 
 def path_words(words: str) -> bool:

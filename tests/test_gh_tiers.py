@@ -501,20 +501,19 @@ NOT_CREDENTIALS_RC4 = [
     "security find-generic-password -l 'acme notes' -a api -w",
     "command -v env",
 ]
-# 0.1.77 (the friction review, R5): the environment filtered to a literal name that names no
-# secret and is part of no secret variable's name (`env | grep PATH`), and a token's variable only
-# tested for being set (`test -n "$GITHUB_TOKEN"`), run. `env` alone, a filter that leaves secrets
-# in (`-v`, context lines, a pattern; `grep GITHUB`: GITHUB_TOKEN; `grep HOME`:
-# HOMEBREW_GITHUB_API_TOKEN), a token printed, or tested where bash traces it, stay refused.
+# 0.1.77 (the friction review, R5): the environment filtered to variables named whole, by a
+# pattern anchored to the name (`grep '^PATH='`, `grep -E '^(PATH|HOME)='`), none of them a
+# token's, and a token's variable only tested for being set (`test -n "$GITHUB_TOKEN"`), run.
+# QA's early pass on 1898f890 (I5-1): grep matches a line's value too, so any other pattern may
+# print a token (`env | grep ghp_`, `grep x`, `grep AKIA`): refused, as `env` alone, `-v`,
+# context lines, a token's name, a token printed, or tested where bash traces it.
 ENV_FILTERED_RUNS = [
-    "env | grep PATH",
-    "printenv | grep -i proxy",
-    "env | grep -i python",
-    "env | sort | grep LANG",
-    "env | grep '^NODE_ENV='",
-    "env | grep -w NODE",
-    "env | grep JAVA_HOME | head -1",
-    "env | grep -c VIRTUAL_ENV",
+    "env | grep '^PATH='",
+    "env | grep -E '^(PATH|HOME)='",
+    "printenv | grep '^JAVA_HOME='",
+    'env | grep "^NODE_ENV="',
+    "env | sort | grep -E '^(LANG|LC_ALL)=' | head -2",
+    "env | grep -c '^VIRTUAL_ENV='",
     'test -n "$GITHUB_TOKEN" && echo set',
     '[ -n "$GH_TOKEN" ] || echo "no token"',
     "[[ -z ${GITHUB_TOKEN:-} ]] && gh auth status",
@@ -538,6 +537,28 @@ ENV_STILL_REFUSED = [
     "bash -x -c '[ -n \"$GH_TOKEN\" ]'",
     'test -n "$GH_TOKEN$(cat ~/.netrc)"',
     "nice -n 5 env | grep -i token",
+    # (QA's I5-1: a pattern that may match a value.)
+    "env | grep ghp_",
+    "env | grep gho_",
+    "env | grep xox",
+    "env | grep AKIA",
+    "env | grep x",
+    "env | grep https",
+    "env | grep PATH",
+    "printenv | grep -i proxy",
+    "env | grep -w NODE",
+    "env | grep JAVA_HOME | head -1",
+    "env | grep PATH | wc -l",
+    # (Anchored, but to a token's name, or to more than a name.)
+    "env | grep '^GH_TOKEN='",
+    "env | grep -E '^(PATH|GITHUB_TOKEN)='",
+    "env | grep '^GITHUB_PAT='",
+    "env | grep -i '^aws_secret_access_key='",
+    "env | grep '^PATH'",
+    "env | grep -E '^(PATH|.*)='",
+    "env | grep -v '^PATH='",
+    "env | grep -B1 '^PATH='",
+    "env | grep '^PATH=' -A1",
 ]
 
 
