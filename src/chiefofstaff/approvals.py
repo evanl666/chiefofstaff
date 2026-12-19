@@ -34,6 +34,7 @@ from .policy import (
     SAYS_FILLED,
     Gated,
     posted_words,
+    run_folder,
     write_key,
     write_shown,
     write_where,
@@ -266,11 +267,12 @@ class Approvals:
         return next(iter(found), None)
 
     def words_now(self, row: dict, request: Any) -> str:
-        """What the words a command posts are now (words_digest of policy.posted_words)."""
+        """What the words a command posts are now (words_digest of policy.posted_words), read
+        where the line runs, as its card read them (run_folder)."""
         if getattr(request, "kind", "") != "shell":
             return ""
         command = str(getattr(request, "full_command_text", "") or "")
-        return words_digest(posted_words(command, str(row["cwd"] or "")))
+        return words_digest(posted_words(command, run_folder(row, request)))
 
     def use(self, session_id: str, grant: dict, call: str = ""):
         """An OK used: it lets its command run once, in the call it was used for (`call`, its

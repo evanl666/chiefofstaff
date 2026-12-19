@@ -933,6 +933,100 @@ async def test_the_owners_ok_of_a_comment_from_a_file_holds_for_the_words_it_sho
     assert await asked(runtime, worker, command) is None, "the words the owner allowed"
 
 
+def in_folder(shape: str, command: str, folder: Path | None, call: str):
+    """A worker's shell request as its agent asks it, run in `folder` (None: its session's):
+    Codex's exec_command `workdir` and Claude's shell after a `cd` (`cwd`), Copilot's
+    resolved_working_directory."""
+    request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[],
+                              tool_call_id=call)  # fmt: skip
+    if folder is not None:
+        setattr(request, "resolved_working_directory" if shape == "copilot" else "cwd", str(folder))
+    return request
+
+
+async def where_the_line_runs(tmp_path):
+    """A worker whose comment line runs in `sub`, a folder of its session's (R2-1)."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    session = Path(harness.store.session(worker)["cwd"])
+    (session / "sub").mkdir()
+
+    async def asks(request) -> str | None:
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    async def allowed() -> dict:
+        [card] = cards(harness, worker)
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+        await settle(runtime)
+        return card
+
+    return harness, worker, session, asks, allowed
+
+
+R2_1 = "gh pr comment 7 --body-file note.md"
+
+
+# 0.1.77 RC2 server QA, R2-1: the card reads a comment's words where the line runs (the request's
+# folder: Codex's exec_command `workdir` and Claude's shell after a `cd`, Copilot's
+# resolved_working_directory), but the owner's OK compared them with the file in the session's
+# folder. With the file only where the line runs, Allow once was never honoured: a new card on
+# each ask (a loop, on every agent). With the file in both, changed where the line runs after the
+# OK, it ran, gh posting words the owner never saw (R8). Both read it where the line runs now.
+@pytest.mark.parametrize("shape", ["codex", "claude", "copilot"])
+async def test_the_ok_of_a_comments_words_holds_where_the_line_runs(tmp_path, shape):
+    harness, worker, session, asks, allowed = await where_the_line_runs(tmp_path)
+    sub = session / "sub"
+    (sub / "note.md").write_text("Sub's words.\n")
+    assert WAITING in (await asks(in_folder(shape, R2_1, sub, "a1")) or "")
+    card = await allowed()
+    assert card["target"]["says"] == ["Sub's words.\n"], card["target"]
+    again = in_folder(shape, R2_1, sub, "a2")
+    assert await asks(again) is None, "the OK holds: no loop"
+    assert await asks(again) is None, "for each ask of its call (F-5)"
+    assert not cards(harness, worker), "no new card"
+
+
+@pytest.mark.parametrize("shape", ["codex", "claude", "copilot"])
+async def test_changed_words_where_the_line_runs_ask_again(tmp_path, shape):
+    harness, worker, session, asks, allowed = await where_the_line_runs(tmp_path)
+    sub = session / "sub"
+    (session / "note.md").write_text("First words.\n")
+    (sub / "note.md").write_text("First words.\n")
+    assert WAITING in (await asks(in_folder(shape, R2_1, sub, "b1")) or "")
+    card = await allowed()
+    assert card["target"]["says"] == ["First words.\n"], card["target"]
+    (sub / "note.md").write_text("Words the owner never saw.\n")
+    changed = await asks(in_folder(shape, R2_1, sub, "b2"))
+    assert changed and WAITING in changed, "changed words ask again (R8)"
+    [again] = cards(harness, worker)
+    assert again["target"]["says"] == ["Words the owner never saw.\n"], again["target"]
+
+
+async def test_the_ok_of_a_comments_words_in_the_sessions_folder_holds_as_before(tmp_path):
+    """R2-1's control: a line that runs in the session's folder (its request names none). The OK
+    holds for the words its card showed, the same call asked twice too (F-5); changed words ask
+    again (R8)."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    note = Path(harness.store.session(worker)["cwd"]) / "note.md"
+    note.write_text("First words.\n")
+    command = "gh pr comment 7 --body-file note.md"
+
+    async def asks(request) -> str | None:
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    assert WAITING in (await asks(in_folder("codex", command, None, "c1")) or "")
+    [card] = cards(harness, worker)
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    twice = in_folder("codex", command, None, "c2")
+    assert await asks(twice) is None and await asks(twice) is None, "each ask of its call"
+    note.write_text("Words the owner never saw.\n")
+    assert await asks(in_folder("codex", command, None, "c3")), "changed words ask again"
+
+
 # 0.1.77 (the friction review, R12 and R15): a package manager's command named by a variable runs
 # (`$PKG install` was refused, the variable maybe "gh extension"), and the two lines the floor
 # can't read that still refused, a push whose branch the line doesn't say and a GraphQL request
