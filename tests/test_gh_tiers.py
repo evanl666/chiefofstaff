@@ -599,6 +599,7 @@ def test_what_still_needs_the_owner_waits_for_one_ok_never_a_dead_end(command, w
 # input, which read note.md), zsh joining a pipe and a heredoc (MULTIOS), a function or alias.
 NOTE = "Looks good to me."
 WORDS_UNSAID = [
+    # (Files the worker's checkout doesn't have: since 0.1.77 one it has is carded, FILE_SAID.)
     "gh pr comment 7 --body-file note.md",
     "gh pr comment 7 -F note.md",
     "gh pr comment 7 --body-file=note.md",
@@ -837,6 +838,86 @@ def test_a_comment_in_a_line_with_other_commands_is_refused_saying_how(command, 
 def test_a_comment_in_a_line_of_its_own_keeps_its_card(command, checkout):
     reason = floor(command, checkout, prs=OPENED)
     assert isinstance(reason, policy.Gated) and reason.says == (NOTE,), (command, reason)
+
+
+# 0.1.77 (the friction review, R8): a comment's, review's or approval's words from a file named
+# plainly (`--body-file note.md`, `-F`, `"$(cat note.md)"`, gh api's `-F body=@note.md`), a regular
+# file of the worker's (no link) of at most 64 KiB of text, wait for the owner's OK on a card that
+# shows them as read (Gated.says); the owner's OK holds for those words (approvals: if the file
+# changes, the line asks again, the card showing what it holds then). Standard input, an editor,
+# a file that can't be read so, or a path the line makes or reaches past a `cd`, stay refused.
+FILE_SAID = [
+    ("gh pr comment 7 --body-file note.md", NOTE + "\n"),
+    ("gh pr comment 7 -F note.md", NOTE + "\n"),
+    ("gh pr comment 7 --body-file=note.md", NOTE + "\n"),
+    ('gh pr comment 7 --body "$(cat note.md)"', NOTE),
+    ("gh issue comment 3 -F note.md", NOTE + "\n"),
+    ('gh pr close 7 --comment "$(cat note.md)"', NOTE),
+    ("gh pr review 12 -r --body-file note.md", NOTE + "\n"),
+    ("gh api repos/acme/api/issues/7/comments -F body=@note.md", NOTE + "\n"),
+    ('gh api repos/acme/api/issues/7/comments -f body="$(cat note.md)"', NOTE),
+]
+FILE_UNSAID = [
+    "gh pr comment 7 --body-file missing.md",
+    "gh pr comment 7 --body-file link.md",
+    "gh pr comment 7 --body-file big.md",
+    "gh pr comment 7 --body-file -",
+    "gh pr comment 7 --body-file note.md --body 'also'",
+    "cd sub && gh pr comment 7 --body-file note.md",
+    'gh pr comment 7 --body "$(cat missing.md)"',
+    'gh pr comment 7 --body "$(cat $F)"',
+    'gh pr comment 7 --body "$(cat note.md | head -1)"',
+    'gh pr comment 7 --body "$(cat ../note.md)"',
+    "gh api repos/acme/api/issues/7/comments -F body=@-",
+]
+
+
+@pytest.fixture(scope="module")
+def noted(tmp_path_factory):
+    """A worker's checkout of acme/api with a note to post, a link to it, and one too long."""
+    path = repository(tmp_path_factory.mktemp("noted") / "api", "wb/x")
+    git(path, "remote", "add", "origin", "https://github.com/acme/api.git")
+    (path / "note.md").write_text(NOTE + "\n")
+    (path / "big.md").write_text("x" * 70_000)
+    (path / "link.md").symlink_to(path / "note.md")
+    (path / "sub").mkdir()
+    (path / "sub" / "note.md").write_text("Another note.\n")
+    return path
+
+
+@pytest.mark.parametrize(("command", "words"), FILE_SAID)
+def test_a_comment_from_a_file_waits_on_a_card_showing_its_words(command, words, noted):
+    reason = floor(command, noted, prs=OPENED)
+    assert isinstance(reason, policy.Gated), (command, reason)
+    assert reason.says == (words,), (command, reason.says)
+    assert floor(command, noted, prs=OPENED, lifted=True) is None, command
+
+
+@pytest.mark.parametrize("command", FILE_UNSAID)
+def test_a_comment_from_a_file_it_cant_show_is_refused(command, noted):
+    reason = floor(command, noted, prs=OPENED)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+
+
+async def test_the_owners_ok_of_a_comment_from_a_file_holds_for_the_words_it_showed(tmp_path):
+    """Allow once lets the comment run with the words its card showed; the file changed, it asks
+    again, its card showing the new words."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    note = Path(harness.store.session(worker)["cwd"]) / "note.md"
+    note.write_text("First words.\n")
+    command = "gh pr comment 7 --body-file note.md"
+    assert WAITING in (await asked(runtime, worker, command) or "")
+    [card] = cards(harness, worker)
+    assert card["target"]["says"] == ["First words.\n"], card["target"]
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    note.write_text("Other words.\n")
+    assert WAITING in (await asked(runtime, worker, command) or ""), "other words: asks again"
+    [again] = cards(harness, worker)
+    assert again["target"]["says"] == ["Other words.\n"], again["target"]
+    note.write_text("First words.\n")
+    assert await asked(runtime, worker, command) is None, "the words the owner allowed"
 
 
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):

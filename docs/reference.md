@@ -2145,9 +2145,9 @@ half an hour. This tier is:
 
 - approving a PR (`gh pr review --approve`, or GitHub's API, GraphQL or MCP server for one);
 - a comment, reply or review posted as you, by any route: `gh pr comment` and `gh issue comment`
-  (`--edit-last` too), `gh pr review --comment` or `--request-changes`, `gh pr close` or `gh issue
-  close` with `--comment`; GitHub's API writing or editing a comment on an issue, a PR, a commit or
-  a line of a PR's diff, a reply to one, or a review with a verdict (`event=COMMENT` or
+  (`--edit-last` too), `gh pr review --comment` or `--request-changes`, `gh pr close` or
+  `gh issue close` with `--comment`; GitHub's API writing or editing a comment on an issue, a PR, a
+  commit or a line of a PR's diff, a reply to one, or a review with a verdict (`event=COMMENT` or
   `REQUEST_CHANGES`, or submitting one left pending); GraphQL's `addComment`, `updateIssueComment`,
   `addPullRequestReview` with a verdict, `submitPullRequestReview`, `addPullRequestReviewComment`,
   `addPullRequestReviewThread`, `addPullRequestReviewThreadReply` and their edits; GitHub's MCP
@@ -2158,22 +2158,26 @@ half an hour. This tier is:
   field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
   its text on the card. The card shows that part and marks the words it posts where they start and
   end (what gh fills in as it runs in a `gh api` `-F` value, `{owner}`, `{repo}` and `{branch}`,
-  shown as written, with a note saying so), so they must be written out in a gh command of its own: `--body '…'`, `-b`, `-f body='…'`,
-  `-F body=…`, a close's `--comment`, with no `$`, backquote, substitution, pattern (`*`, `?`, `[`,
-  braces) or leading `~` (zsh's `=` too) in them; or, for words with those, exactly
-  `--body "$(cat <<'EOF'` … `EOF` `)"` with the marker quoted (its quotes, parentheses and
-  backquotes paired, no line ending in a backslash, as macOS's bash 3.2 reads them alike; nothing
-  else in `$( … )`). Anything else is refused at once, with no card, telling the worker how to write
-  it, and no OK lifts that: `--body-file` (`-` too), `--input`, `-F body=@file`, an editor, words
-  not given (gh would ask), a pipe or a redirection into gh or of a descriptor but its output's and
-  errors' (`3<<'EOF'`, `<<<`, `< note.md`), a group or loop given input, a function or an alias the
-  line defines, gh run by another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), a line
-  with any other command than a `cd … &&` before it (any may change which gh or `cat` runs: PATH,
-  `hash`, a function, a script) or a PATH set on its gh: a comment, review or approval runs only in
-  a line of its own; and words with what the shell expands (submitting a review left pending shows the
-  submit, not the text written into it before). What a worker drafts with
-  `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
-  once, Confirm first on its card), never twice;
+  shown as written, with a note saying so), so they must be written out in a gh command of its own:
+  `--body '…'`, `-b`, `-f body='…'`, `-F body=…`, a close's `--comment`, with no `$`, backquote,
+  substitution, pattern (`*`, `?`, `[`, braces) or leading `~` (zsh's `=` too) in them; or, for
+  words with those, exactly `--body "$(cat <<'EOF'` … `EOF` `)"` with the marker quoted (its quotes,
+  parentheses and backquotes paired, no line ending in a backslash, as macOS's bash 3.2 reads them
+  alike; nothing else in `$( … )`); or read from a file the line names plainly (since 0.1.77:
+  `--body-file note.md`, `-F note.md`, `"$(cat note.md)"`, gh api's `-F body=@note.md`), a regular
+  file, not a link, of at most 64 KiB of text, a relative name read from the line's own folder (none
+  past a `cd`): the card shows its words as read, and your OK holds for those words (the file
+  changed, the line asks again, showing the new ones). Anything else is refused at once, with no
+  card, telling the worker how to write it, and no OK lifts that: `--body-file -`, `--input`,
+  `-F body=@-`, an editor, words not given (gh would ask), a pipe or a redirection into gh or of a
+  descriptor but its output's and errors' (`3<<'EOF'`, `<<<`, `< note.md`), a group or loop given
+  input, a function or an alias the line defines, gh run by another program (`xargs`, `find -exec`,
+  `sh -c`, `eval`, `$(…)`), a line with any other command than a `cd … &&` before it (any may change
+  which gh or `cat` runs: PATH, `hash`, a function, a script) or a PATH set on its gh: a comment,
+  review or approval runs only in a line of its own; and words with what the shell expands
+  (submitting a review left pending shows the submit, not the text written into it before). What a
+  worker drafts with `draft_github_review` is posted by Chief of Staff as *Pull requests* says
+  instead (Automatic at once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,

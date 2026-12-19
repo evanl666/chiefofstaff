@@ -79,6 +79,13 @@
   telling the worker to ask you with a question, and your yes there couldn't allow it. Now it waits
   on a card showing what it writes where (a file tool's move from there too, which deletes its
   source); *Allow once* lets that very write run, once, and another write asks again.
+- **A comment from a file waits on a card showing its words.**
+  `gh pr comment 7 --body-file note.md`, `-F note.md`, `--body "$(cat note.md)"` and gh api's
+  `-F body=@note.md` were refused, the worker told to write the words out in the command. They wait
+  on a card now that shows the file's words as read: a regular file, not a link, of at most 64 KiB
+  of text, named plainly in the line's folder. *Allow once* holds for those words: if the file
+  changes, the line asks again, showing the new ones. Standard input, an editor, a path the line
+  makes or reads past a `cd`, and loops stay refused.
 
 ## 0.1.76 (2026-12-17)
 

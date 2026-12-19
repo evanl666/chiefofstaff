@@ -19,14 +19,16 @@ left that only something else could unlock.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 import unicodedata
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .envelope import wrap
-from .policy import FLOOR_WAIT, SAYS_FILLED, Gated, write_key, write_shown
+from .policy import FLOOR_WAIT, SAYS_FILLED, Gated, posted_words, write_key, write_shown
 from .roles import WORKER
 from .store import now
 
@@ -131,6 +133,15 @@ def visible(text: str) -> str:
     return "".join(shown)
 
 
+def words_digest(says: Iterable[str]) -> str:
+    """What a card's words were (0.1.77, R8: a comment's from a file), for the owner's OK of those
+    very words: "" for a card that marks none."""
+    said = list(says)
+    if not said:
+        return ""
+    return hashlib.sha256(json.dumps(said, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
 def named(target: dict) -> str:
     """What a card's command is called in the owner's chat: the parts that need their OK when
     they are part of a longer line (HC7-1: its card shows them first), each of them (RC4-1: the
@@ -201,7 +212,13 @@ class Approvals:
         return [grant for grant in found if grant.get("until", 0) > clock()]
 
     def grant(
-        self, session_id: str, command: str, cwd: str, draft_id: str, allowed: bool = True
+        self,
+        session_id: str,
+        command: str,
+        cwd: str,
+        draft_id: str,
+        allowed: bool = True,
+        words: str = "",
     ) -> dict:
         entry = {
             "command": normalised(command),
@@ -210,22 +227,34 @@ class Approvals:
             "until": clock() + GRANT_SECONDS,
             "allowed": allowed,
         }
+        if words:  # (The words its card showed: the OK holds for them, R8.)
+            entry["words"] = words
         self.store.set(f"grants:{session_id}", json.dumps([*self.grants(session_id), entry]))
         return entry
 
     def granted(self, row: dict, request: Any, allowed: bool = True) -> dict | None:
-        """The owner's OK of this very request (`allowed`), or their no to it, while it holds."""
+        """The owner's OK of this very request (`allowed`), or their no to it, while it holds: of
+        the words its card showed, when it marked any (a comment's from a file that changed
+        since asks again: R8)."""
         key = self.key(row, request)
         if key is None:
             return None
-        return next(
-            (
-                grant
-                for grant in self.grants(row["id"])
-                if (grant["command"], grant["cwd"]) == key and grant.get("allowed", True) is allowed
-            ),
-            None,
-        )
+        found = [
+            grant
+            for grant in self.grants(row["id"])
+            if (grant["command"], grant["cwd"]) == key and grant.get("allowed", True) is allowed
+        ]
+        if any(grant.get("words") for grant in found):
+            now_said = self.words_now(row, request)
+            found = [grant for grant in found if grant.get("words", now_said) == now_said]
+        return next(iter(found), None)
+
+    def words_now(self, row: dict, request: Any) -> str:
+        """What the words a command posts are now (words_digest of policy.posted_words)."""
+        if getattr(request, "kind", "") != "shell":
+            return ""
+        command = str(getattr(request, "full_command_text", "") or "")
+        return words_digest(posted_words(command, str(row["cwd"] or "")))
 
     def use(self, session_id: str, grant: dict):
         """An OK used: it lets its command run once."""
@@ -251,11 +280,13 @@ class Approvals:
             return str(refusal)
         if no := self.granted(row, request, allowed=False):
             return DECLINED.format(reason=refusal.reason, card=no["draft"])
+        words = words_digest(refusal.says)
         draft = next(
             (
                 draft
                 for draft in self.pending(row["id"])
                 if (draft["target"].get("command"), draft["target"].get("cwd", "")) == key
+                and draft["target"].get("words", "") == words
             ),
             None,
         ) or self.card(row, request, refusal, *key)
@@ -294,6 +325,7 @@ class Approvals:
         # an escape: the card marks where they start and end (Gated.says, RC6-1).
         if says := [visible(words) for words in refusal.says]:
             target["says"] = says
+            target["words"] = words_digest(refusal.says)
             if refusal.fills:  # (What gh fills in as it runs, shown as written: RC1-5.)
                 target["says_note"] = SAYS_FILLED
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
@@ -333,7 +365,14 @@ class Approvals:
             draft["id"], status="rejected", outcome="Not allowed.", resolved_at=now()
         )
         self.bus.publish("draft", draft)
-        self.grant(draft["session_id"], command, draft["target"].get("cwd", ""), draft["id"], False)
+        self.grant(
+            draft["session_id"],
+            command,
+            draft["target"].get("cwd", ""),
+            draft["id"],
+            False,
+            draft["target"].get("words", ""),
+        )
         await self.tell(
             draft, NOT_ALLOWED.format(command=command), YOU_DID_NOT.format(command=said), False
         )
@@ -342,7 +381,13 @@ class Approvals:
     def allow(self, draft: dict) -> dict:
         """The owner's OK: its command may run once, in that session and folder."""
         target = draft["target"]
-        self.grant(draft["session_id"], target["command"], target.get("cwd", ""), draft["id"])
+        self.grant(
+            draft["session_id"],
+            target["command"],
+            target.get("cwd", ""),
+            draft["id"],
+            words=target.get("words", ""),
+        )
         draft = self.store.update_draft(
             draft["id"], status="answered", outcome="Allowed once.", resolved_at=now()
         )

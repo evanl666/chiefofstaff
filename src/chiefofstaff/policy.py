@@ -6557,6 +6557,57 @@ class Unpaired(str):
     a parenthesis or a backquote without its pair, a line a backslash ends, more in it."""
 
 
+# 0.1.77 (the friction review, R8): a comment's, review's or approval's words from a file the line
+# names plainly (`--body-file note.md`, `-F note.md`, `"$(cat note.md)"`, gh api's `-F
+# body=@note.md`) are shown on its card as read (body_file): a regular file, not a link, of at
+# most MOST_BODY_FILE bytes of UTF-8 text, named with no expansion; a relative name from the
+# line's folder (none past a `cd`: line_folder). The owner's OK holds for those very words
+# (approvals: said_now); the file changed, the line asks again.
+MOST_BODY_FILE = 65_536
+PLAIN_FILE = re.compile(r"[\w.@%+,:/-]+")
+CAT_FILE = re.compile(r"cat[ \t]+([\w.@%+,:/-]+)[ \t]*")
+
+
+class FileSaid(str):
+    """A comment's words written as `"$(cat note.md)"` (said_word): to every reader of the floor
+    a word made as it runs (MADE_UP); to a comment's, the file's text (body_file), which its
+    card shows."""
+
+    path: str = ""
+
+
+def file_said(prefix: str, path: str) -> FileSaid:
+    found = FileSaid(prefix + MADE_UP)
+    found.path = path
+    return found
+
+
+def body_file(name: str) -> str | None:
+    """The text a comment's words come from, of a file the line names (`--body-file`, FileSaid,
+    `-F body=@`), as its card shows it; None when it can't be shown so (MOST_BODY_FILE)."""
+    from .settings_guard import read_regular  # (settings_guard imports this module.)
+
+    if name in {"", "-"} or not PLAIN_FILE.fullmatch(name):
+        return None
+    path = Path(name)
+    if not path.is_absolute():
+        if not (here := GH_HERE.get()):
+            return None
+        path = Path(here) / path
+    try:
+        return read_regular(path, MOST_BODY_FILE).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def said_value(value: str) -> str:
+    """A comment's words as posted (posted_words): a file's text for `"$(cat note.md)"` (the
+    shell drops its last line ends), else as written."""
+    if isinstance(value, FileSaid):
+        return (body_file(value.path) or "").rstrip("\n")
+    return value
+
+
 # `$(cat <<'EOF'` … `EOF` `)`'s text: `cat`, a heredoc whose marker is quoted (nothing in it
 # expanded), its words, the marker's own line, and nothing after it but blanks; a marker not
 # quoted (CAT_UNQUOTED) expands what the words hold.
@@ -6573,6 +6624,8 @@ def said_word(prefix: str, text: str | None) -> str:
     is `cat <<'EOF'`, its words and `EOF` as every shell reads it (cat_heredoc); Unpaired when
     it is another `cat <<…`; else the word as it was (words made as it runs, a marker unquoted
     too)."""
+    if text is not None and (found := CAT_FILE.fullmatch(text)):
+        return file_said(prefix, found[1])  # (R8: `"$(cat note.md)"`, its card showing them.)
     if text is None or not CAT_START.match(text) or CAT_UNQUOTED.match(text):
         return prefix + MADE_UP
     words = cat_heredoc(text)
@@ -7111,14 +7164,25 @@ def words_refusal(flags: GhFlags, names: Iterable[str], approving: bool = False)
     given (gh would ask; an approval needs none), or gh's words not read for certain
     (WORDS_UNSAID); the command not standing as its own (GH_STANDING). None when they're
     written out."""
-    if flags.on("--editor") or "--body-file" in flags.values:
+    if flags.on("--editor"):
         return WORDS_UNSAID
     given = [value for name in names for value in flags.values.get(name, [])]
+    if files := flags.values.get("--body-file"):
+        if given or not flags.certain or body_file(files[-1]) is None:
+            return WORDS_UNSAID  # (Both given, gh refuses; one the card can't show: R8.)
+        return GH_STANDING.get()() or None
     if reason := next(filter(None, map(word_refusal, given)), None):
         return reason
     if not flags.certain or not (given or approving):
         return WORDS_UNSAID
     return GH_STANDING.get()() or None
+
+
+def field_value(given: str) -> str:
+    """A gh api field's value, of its kind (Said, FileSaid…)."""
+    if isinstance(given, FileSaid):
+        return file_said("", given.path)
+    return type(given)(given.partition("=")[2])
 
 
 def word_refusal(value: str) -> str | None:
@@ -7127,6 +7191,8 @@ def word_refusal(value: str) -> str | None:
     substitution, a pattern or `~` (WORDS_EXPANDED). None for words written out, or Said."""
     if isinstance(value, Said):
         return None
+    if isinstance(value, FileSaid):
+        return None if body_file(value.path) is not None else WORDS_EXPANDED
     if isinstance(value, Unpaired):
         return WORDS_UNPAIRED
     if isinstance(value, Expanding) or RUNTIME_MADE.search(value) or "`" in value:
@@ -7544,12 +7610,16 @@ def api_words_refusal(fields: list[str], typed: list[str], inputs: list[str]) ->
     (0.1.73 RC6-1): a body `--input` reads, a field `-F` reads from a file or the input (`@`),
     a field's value made as it runs, or shells read apart (word_refusal; `-f body="$(cat
     <<'EOF'` … `)"` is Said); then the command not standing as its own (GH_STANDING)."""
-    if inputs or any(field.partition("=")[2][:1] == "@" for field in typed):
+    if inputs:
         return WORDS_UNSAID
+    for typed_field in typed:
+        key, _, value = typed_field.partition("=")
+        if value[:1] == "@" and (key != "body" or body_file(value[1:]) is None):
+            return WORDS_UNSAID  # (A body from a file it can show: its card does, R8.)
     for given in fields:
         if UNSETTLED.search(given.partition("=")[0]):
             return WORDS_UNSAID
-        if reason := word_refusal(type(given)(given.partition("=")[2])):
+        if reason := word_refusal(field_value(given)):
             return reason
     return GH_STANDING.get()() or None
 
@@ -10043,7 +10113,7 @@ def floor_denial(
                 reason.parts = gated_parts(
                     command, row["cwd"] or "", frozenset(own), request, folders
                 )
-                reason.says = posted_words(command)
+                reason.says = posted_words(command, row["cwd"] or "")
                 reason.fills = posted_fills(command)
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
@@ -10053,14 +10123,24 @@ def floor_denial(
     return floor_said(reason, wanted) if reason else None
 
 
-def posted_words(command: str) -> tuple[str, ...]:
+def posted_words(command: str, cwd: str = "") -> tuple[str, ...]:
     """The words each comment, review or approval of a line posts, in order, as its card marks
     them (0.1.73 RC6-1): gh's `--body` (`-b`; a close's or a reopen's `--comment`), the last one
     given, as gh posts it; a REST write's `body` fields, a GraphQL mutation's `body` arguments;
-    words written out as `"$(cat <<'EOF'` … `)"`, as those lines are."""
+    words written out as `"$(cat <<'EOF'` … `)"`, as those lines are; a file's text (0.1.77, R8:
+    body_file, from the line's folder in `cwd`)."""
+    token = GH_HERE.set(line_folder(command, cwd))
+    try:
+        return tuple(said_value(words) for words in words_posted(command))
+    finally:
+        GH_HERE.reset(token)
+
+
+def words_posted(command: str) -> list[str]:
+    """posted_words' words, as given (FileSaid for a file's)."""
     parsed = shell_commands(command)
     if parsed is None:
-        return ()
+        return []
     commands, inside = parsed
     said = said_commands(command) if inside else None
     found: list[str] = []
@@ -10074,27 +10154,40 @@ def posted_words(command: str) -> tuple[str, ...]:
         if group == "api":
             found += api_said(given)
         elif (group, name) == ("pr", "review"):
-            found += gh_flags(given, REVIEW_FLAGS).values.get("--body", [])[-1:]
+            found += flag_words(gh_flags(given, REVIEW_FLAGS), "--body")
         elif (group, name) in GH_POST_FLAGS:
             flag = "--body" if name == "comment" else "--comment"
-            found += gh_flags(given, GH_POST_FLAGS[(group, name)]).values.get(flag, [])[-1:]
-    return tuple(str(words) for words in found)
+            found += flag_words(gh_flags(given, GH_POST_FLAGS[(group, name)]), flag)
+    return found
+
+
+def flag_words(flags: "GhFlags", flag: str) -> list[str]:
+    """The words a gh command's flag posts, the last one given; else its `--body-file`'s (R8)."""
+    if words := flags.values.get(flag, [])[-1:]:
+        return list(words)
+    files = flags.values.get("--body-file", [])[-1:] if flag == "--body" else []
+    return [body_file(files[0]) or "" for _ in files]
 
 
 def api_said(words: list[str]) -> list[str]:
     """The words a `gh api` write posts (posted_words): its `body` fields', and the `body`
     arguments of a GraphQL document its `query` holds."""
-    _, endpoint, fields, _, _, _ = gh_api_options(words)
-    return fields_said(fields, endpoint)
+    _, endpoint, fields, typed, _, _ = gh_api_options(words)
+    return fields_said(fields, endpoint, typed)
 
 
-def fields_said(fields: list[str], endpoint: str) -> list[str]:
-    """The words `gh api`'s fields post (api_said): `body`'s, a GraphQL `query`'s `body`
-    arguments."""
+def fields_said(fields: list[str], endpoint: str, typed: Iterable[str] = ()) -> list[str]:
+    """The words `gh api`'s fields post (api_said): `body`'s (a file's text, `-F body=@note.md` or
+    `"$(cat note.md)"`: R8), a GraphQL `query`'s `body` arguments."""
     found: list[str] = []
+    typed = list(typed)
     for given in fields:
         key, _, value = given.partition("=")
-        if key == "body":
+        if isinstance(given, FileSaid) and key == "body":
+            found.append(field_value(given))
+        elif key == "body" and value[:1] == "@" and any(given is one for one in typed):
+            found.append(body_file(value[1:]) or value)
+        elif key == "body":
             found.append(value)
         elif key == "query" and api_path(endpoint) == "graphql":
             tokens = gql_tokens(value) or []
@@ -11975,6 +12068,14 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
     return gated(DEFAULT_PUSH)
 
 
+def line_folder(command: str, cwd: str, unquoted: str | None = None) -> str:
+    """The folder gh works in on a line (GH_HERE): its own, unless the line may move (a `cd`,
+    `pushd`, GH_REPO…: FLOOR_MOVES), when it is not known ("")."""
+    unquoted = squashed(command) if unquoted is None else unquoted
+    moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
+    return "" if moves and FLOOR_MOVES.search(unquoted) else cwd
+
+
 def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> str | None:
     """The floor's reading of a command line (floor_denial): what it refuses as it is, and what
     waits for the owner's OK (Gated)."""
@@ -11983,8 +12084,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     unquoted = squashed(command)
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     branches = OWN_BRANCHES.set(own)
-    moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
-    here = GH_HERE.set("" if moves and FLOOR_MOVES.search(unquoted) else cwd)
+    here = GH_HERE.set(line_folder(command, cwd, unquoted))
     remotes = REMOTES.set({})
     try:
         if "gh" in unquoted and (GH_WORD.search(command) or GH_WORD.search(unquoted)):
