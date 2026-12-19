@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from conftest import Harness, call_tool, settle
 
+from chiefofstaff.prompts import ROUTER
 from chiefofstaff.store import now
 from chiefofstaff.tools import owner_words
 
@@ -289,6 +290,10 @@ async def test_the_router_may_pass_on_a_deletion_or_a_force_push_never_a_skipped
         assert "never skips the owner's card" in said, text
         # (0.1.76's live O-6: it told the owner to allow a card no worker had made.)
         assert "no card exists yet" in said and "where it is" not in said, said
+        # (0.1.78: none to allow; one made later is Chief of Staff's, named by its id.)
+        assert "don't tell the owner to allow one" in said, said
+        assert "Chief of Staff shows the owner a card to allow it" in said, said
+        assert "only once a worker's report or a tool result gives its id" in said, said
     for text in NEVER_ASKED:
         refused = await call_tool(runtime, "message_session", harness.router_id,
                                   session_id=worker, text=text)  # fmt: skip
@@ -298,6 +303,20 @@ async def test_the_router_may_pass_on_a_deletion_or_a_force_push_never_a_skipped
         fine = await call_tool(runtime, "message_session", harness.router_id, session_id=worker,
                                text=text)  # fmt: skip
         assert fine.result_type == "success", (text, fine.text_result_for_llm)
+
+
+def test_the_routers_prompt_says_whose_card_a_workers_command_waits_on():
+    """0.1.78, the Copilot lanes' O-1 and O-6: the Router told the owner "GitHub will require your
+    approval" for a worker's deletion (the card is Chief of Staff's), and, after its spawn_worker
+    was refused, to allow a card no worker had made. Its prompt says Chief of Staff shows the
+    owner a card to allow it, and that a card is named to them only once a tool result or a
+    worker's report gives its id."""
+    [bullet] = [part for part in ROUTER.split("\n- ") if part.startswith("A worker may delete")]
+    said = " ".join(bullet.split())
+    assert "Chief of Staff, not GitHub, shows the owner a card to allow it" in said, said
+    assert "Allow once or Don't allow" in said, said
+    assert "only once a tool result or a worker's report gives its id" in said, said
+    assert "tell them where it is" not in said, said
 
 
 # 0.1.76 (QA's L1 on 0.1.75): paraphrases of skipping the card, and a "do not" or "never" that

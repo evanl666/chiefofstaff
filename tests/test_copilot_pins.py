@@ -339,16 +339,18 @@ SESSION_OPTIONS: dict[str, tuple[int, str]] = {
     # PR).
     # 0.1.75 (owner, Dec 14): a worker may delete or force-push when the owner asks, its card
     # still deciding; the Router never tells it to skip that card.
+    # 0.1.78 (the Copilot lanes' O-1 and O-6): that card is Chief of Staff's, not GitHub's, and is
+    # named to the owner only once a tool result or a worker's report gives its id.
     "router with Slack, created": (
-        35126,
-        "4dcac80b0ca2143c9f6a0887653afae3eb5173894101bf1517704055663fd5da",
+        35323,
+        "4fe351f040717b03f9f777fffdbf18bcbc6470e4cb1bac92f1a6d193452af6ee",
     ),
     "router with Slack, resumed": (
-        35090,
-        "d654afff450e16ef04d60403ee7b97e8578c8f989da3446addeb56626fdf03db",
+        35287,
+        "7ff750fa405eda3ad040941379cac6b9f046a0358e2cb9a54c000059f165693c",
     ),
-    "router, created": (35126, "29e41827095631ea933d5bcd1cb49e7aa5dd291368092547801d25d29663d1b6"),
-    "router, resumed": (35090, "c1373e516ba3e03db5502cbf6bcc47a96114da1758b4b570efa27a0608365f77"),
+    "router, created": (35323, "593c476383870208ca714b677fcb42dd1f3c39c2c6d90febec5dc642a23c9903"),
+    "router, resumed": (35287, "c63113ac072a0f718481ee8193470119bc2dbb671dafe5bb2e347c83c70db0e4"),
     "slack, created": (4122, "8be1b684a486dffa4ecb42efd50aa119527faa03d22153580d5ac66151520231"),
     "slack, resumed": (4087, "b20fe6afea216c22ead38bdc22ba21a0189db1349eeac0b55bb45f929da3eaef"),
     "the Copilot sandbox of a worker asking first": (

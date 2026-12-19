@@ -15,6 +15,13 @@
   another's PR or issue without asking: the check that lets a worker close its own found no plain
   close to check, and took them for its own. They wait for your OK again, as in 0.1.76, as does a
   line with such a close beside a plain one of its own. A plain close of its own still runs.
+- **The Router says whose card a risky command waits on, and never names one that doesn't
+  exist.** When you asked a worker to delete a repository, a branch or data, or to force-push,
+  the Router could say "GitHub will require your approval", or tell you to allow a card no worker
+  had made. It now says Chief of Staff shows you a card to allow it when the worker runs the
+  command, and names a card only once one is made. A worker that asks again for a command you
+  didn't allow is told so in its own words, with that card's id: not to try it again, and to ask
+  you in its report or find a way that doesn't need it.
 
 ## 0.1.77 (2026-12-19)
 

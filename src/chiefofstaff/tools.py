@@ -1434,10 +1434,11 @@ def refused_asking(asked: Asked) -> str:
         )
     return (
         f"a worker never skips the owner's card ({asked.said!r}), even when the owner says so in "
-        "chat. Nothing reached a worker, so no card exists yet: ask it to do what needs their OK "
-        "(deleting a repository, a force push…) without that, and its command will wait on a "
-        "card for their Allow once (or a bare yes in its chat) when it runs. Don't tell them to "
-        "allow a card before it appears."
+        "chat. Nothing reached a worker, so no card exists yet: don't tell the owner to allow "
+        "one. Ask a worker to do what needs their OK (deleting a repository, a force push…) "
+        "without that: when it runs the command, Chief of Staff shows the owner a card to allow "
+        "it (Allow once, or a bare yes in that worker's chat). Name that card to them only once "
+        "a worker's report or a tool result gives its id."
     )
 
 
