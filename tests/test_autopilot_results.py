@@ -16,6 +16,7 @@ from conftest import Harness, call_tool, settle
 from test_repos import receipts_of, spawn
 from test_round9_receipts import bash
 
+from chiefofstaff import caches
 from chiefofstaff.autopilot import verify
 from chiefofstaff.models import Settings
 
@@ -398,13 +399,19 @@ UV_CRASH = (
 @pytest.mark.parametrize(("known", "said"), [("0.9.21", "uv 0.9.21"), ("", "this computer's uv")])
 @pytest.mark.parametrize("install", [False, True])
 async def test_uv_crashing_in_the_sandbox_is_said_with_its_fix(
-    tmp_path, git_repo, offline, known, said, install
+    tmp_path, git_repo, offline, monkeypatch, known, said, install
 ):
     """Live (B1, uv 0.9.21): uv before 0.9.29 crashes in Copilot's macOS sandbox, and the result
     waited for the owner as merely not verifiable offline. Its card says what to do: the uv it
     found, and that 0.9.29 or newer fixes it (its install step's crash too)."""
+    # The uv this computer's probe finds, as the runtime's cache facts read it as it connects
+    # (Runtime.cache_facts_now): that job waited for, so that it writes nothing after (CI, 0.1.77:
+    # a value set here while it was still running was written over with the probe's "").
+    monkeypatch.setattr(caches, "old_uv", lambda: known)
     harness, runtime = await project(tmp_path, git_repo)
-    runtime.cache_facts["old_uv"] = known
+    assert runtime.cache_facts_job is not None
+    await runtime.cache_facts_job
+    assert runtime.cache_facts["old_uv"] == known
     if install:
         (git_repo / "uv.lock").write_text("version = 1\n")
         git(git_repo, "add", ".")
