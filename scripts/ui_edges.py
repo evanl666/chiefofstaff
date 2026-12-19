@@ -6977,7 +6977,7 @@ async def main():
                           round_needs_double_click, round_needs_new_card_under_pointer,
                           round_needs_hold_off_busy_page,
                           round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
-                          round_long_command_card,
+                          round_long_command_card, round_p77_notes_and_write_card,
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS, *READING_ROUNDS,
                           round_report_open_waits,
@@ -23859,6 +23859,142 @@ async def round_panel_new_item_under_pointer(runtime, browser, failures: list[st
     log(
         "Prepared for you, Teams, Running, Monitoring, Recently finished, Artifacts: what comes "
         "in under a resting mouse holds off its click a moment; a deliberate one acts at once"
+    )
+
+
+async def round_p77_notes_and_write_card(runtime, browser, failures: list[str]):
+    """0.1.77 page QA. P77-1: the one-time Home notes (desktop notifications that don't show,
+    Slack not answering) were one cut line that didn't open, the rest in a tooltip only; they open
+    to the whole note, wrapped, with Open Settings, at 1280 and at 390 px (by tap too). P77-2 and
+    P77-4 on a write's card: the folder it goes to (not its worker's), a move from its source to
+    its destination and that the source is removed, and how much of a long write it shows."""
+    from copilot.generated.session_events import (
+        PermissionRequestWrite,
+        PermissionWriteFileContent,
+        PermissionWriteFileEdit,
+    )
+
+    store = runtime.store
+    router = store.get("router_id")
+    outcomes = ["osascript didn't finish in 5 s"] * 3
+    notifier = runtime.notifier
+
+    async def failing(title, text):
+        return outcomes.pop(0) if outcomes else ""
+
+    runtime.notifier = failing
+    try:
+        for _ in range(3):
+            await runtime.notified("Chief of Staff", "A task finished")
+    finally:
+        runtime.notifier = notifier
+    failed = "Slack MCP call slack_search_public_and_private failed: no answer in 60 s"
+    slack = runtime.slack
+    slack.poll_failed(failed, 0.0, full=True)
+    slack.poll_failed(failed, 1800.0, full=True)
+    slack.poll_worked(1801.0)
+    notes = {
+        "Desktop notifications aren't showing on this Mac (the last 3 didn't get through). "
+        "Everything is still here on the page; you can turn them off in Settings → General.":
+        "general",
+        "Slack hasn't answered Chief of Staff for 30 min (its searches keep timing out). It "
+        "keeps trying, less often, and reads what came in once Slack answers.": "connections",
+    }  # fmt: skip
+
+    made = await call_tool(runtime, "spawn_worker", router, title="Notes outside",
+                           instructions="Notes outside", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    await runtime.set_session_yolo(worker, "off")
+    tree = Path(store.session(worker)["cwd"])
+    outside = Path("/wb-outside/Documents/notes.md")
+
+    def write(destination: Path, source: Path | None = None, body: str = "x"):
+        moved = source is not None
+        edit = PermissionWriteFileEdit(
+            before=PermissionWriteFileContent(content=body, path=str(source)) if moved else None,
+            after=PermissionWriteFileContent(content=body, path=str(destination)),
+        )
+        return PermissionRequestWrite(
+            can_offer_session_approval=False, diff=f"+{body}" if not moved else "",
+            file_name=str(destination),
+            intention="Move and update file" if moved else "Create or edit file",
+            file_edits=[edit], resolved_path=None,
+        )  # fmt: skip
+
+    async def card_of(request) -> dict:
+        before = {d["id"] for d in store.drafts("pending")}
+        await runtime.events.on_permission(request, {"session_id": worker})
+        [card] = [d for d in store.drafts("pending") if d["kind"] == "command"
+                  and d["id"] not in before]  # fmt: skip
+        return card
+
+    cards = [
+        await card_of(write(outside)),
+        await card_of(write(tree / "src" / "x.txt", outside)),
+        await card_of(write(outside, body="y" * 25_000)),
+    ]
+    await settle(runtime)
+    try:
+        for width, height in ((1280, 900), (390, 844)):
+            small = width < 600
+            context = await browser.new_context(
+                viewport={"width": width, "height": height}, has_touch=small, is_mobile=small
+            )
+            page = await context.new_page()
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            if small:
+                await page.locator("#home-tabs [data-tab=chat]").click()
+            for words, where in notes.items():
+                note = page.locator("#timeline .event", has_text=words[:40]).last
+                toggle = note.locator("button.line")
+                await expect(toggle).to_have_attribute("aria-expanded", "false", timeout=15000)
+                await (toggle.tap() if small else toggle.click())
+                whole = note.locator(".markdown p")
+                await expect(whole).to_have_text(words)
+                box = await whole.bounding_box()
+                assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
+                settings = note.get_by_role("button", name="Open Settings")
+                await expect(settings).to_be_visible()
+                await note.scroll_into_view_if_needed()
+                await page.screenshot(path=SHOTS / f"p77-note-{where}-{width}.png")
+                await settings.click()
+                await expect(page.locator(f"#settings-page-{where}")).to_be_visible()
+                await page.locator("#settings-cancel").click()
+            if small:
+                await page.locator("#home-tabs [data-tab=needs]").click()
+            plain, moved, long = (
+                page.locator(f'#needs .card.draft.command[data-id="{card["id"]}"]')
+                for card in cards
+            )
+            await expect(plain).to_contain_text("In /wb-outside/Documents", timeout=15000)
+            await expect(plain).not_to_contain_text(f"In {tree}")
+            await expect(moved.locator("pre.command").first).to_contain_text(
+                f"Move and update file: from {outside} to {tree / 'src' / 'x.txt'}; {outside} is "
+                "removed"
+            )
+            await expect(moved).to_contain_text(f"In {tree / 'src'}")
+            cut = long.locator(".note.write-cut")
+            total = len(f"Create or edit file: {outside}\n\n+" + "y" * 25_000)
+            await expect(cut).to_have_text(
+                f"This card shows its first 20,000 characters of {total:,}; Allow once lets all "
+                "of it through."
+            )
+            box = await cut.bounding_box()
+            assert box and box["x"] + box["width"] <= width, (width, box)
+            assert await page.evaluate("document.documentElement.scrollWidth") <= width
+            await long.scroll_into_view_if_needed()
+            await page.screenshot(path=SHOTS / f"p77-write-card-{width}.png")
+            await context.close()
+    finally:
+        for card in cards:
+            with contextlib.suppress(Exception):
+                await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+        await settle(runtime)
+    log(
+        "P77: the one-time Home notes open whole at 1280 and 390 px, with Open Settings; a "
+        "write's card says its folder, a move's direction and what it shows of a long write"
     )
 
 

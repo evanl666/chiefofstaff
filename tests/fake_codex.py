@@ -29,7 +29,9 @@ saying "Ask to type `<command>`" asks an approval of kind writeStdin. One saying
 running `<command>`" leaves a script running, as 0.173.0's code mode runs one (`exec`) its turn did
 not wait for: it asks to run the command at once, then again at the start of each later turn of its
 thread (paused in between, as live), each time with the turn that started it; a turn interrupted
-ends every script of its thread, as live.
+ends every script of its thread, as live. One saying "Leave a script calling the MCP tool <tool> of
+<server>" leaves one that calls that tool so. MCP_NO_TURN: an MCP call's approval request
+(mcpServer/elicitation/request) says no turnId, as Codex may ("active turn when observed").
 
 `login` (browser), `login --device-auth`, `login --with-api-key` and `logout` work as 0.167.2's
 say it (the browser's URL on stderr, the device code on stdout, the key read from stdin): a
@@ -43,6 +45,7 @@ each turn refused (usageLimitExceeded), the window at 100% in account/rateLimits
 
 import asyncio
 import contextlib
+import fnmatch
 import json
 import os
 import re
@@ -657,7 +660,10 @@ class Server:
                 await self.user_message(thread_id, turn_id, params)
                 for script in list(self.scripts.get(thread_id) or []):
                     # A script an earlier turn left running goes on with this one.
-                    await self.shell(thread_id, script["turn"], script["command"])
+                    if script.get("mcp"):
+                        await self.mcp(thread_id, script["turn"], *script["mcp"], False)
+                    else:
+                        await self.shell(thread_id, script["turn"], script["command"])
                 await self.think(thread_id, turn_id, text(params["input"]))
             while self.steers.get(thread_id):
                 steer, _ = self.steers[thread_id].pop(0)
@@ -857,6 +863,12 @@ class Server:
             script = {"turn": turn_id, "command": match.group(1)}
             self.scripts.setdefault(thread_id, []).append(script)
             await self.shell(thread_id, turn_id, script["command"])
+        for match in re.finditer(
+            r"Leave a script calling the MCP tool (\w+) of (\w+(?:\.\w+)*)", prompt
+        ):
+            script = {"turn": turn_id, "mcp": (match.group(2), match.group(1))}
+            self.scripts.setdefault(thread_id, []).append(script)
+            await self.mcp(thread_id, turn_id, *script["mcp"], False)
         if re.search(r"Ask to type `([^`]+)`", prompt):
             # An approval for typed input (kind writeStdin), as a Codex setup may ask one.
             await self.ask(
@@ -1146,14 +1158,16 @@ class Server:
         if decision.get("decision") != "accept":
             return
         process = await asyncio.create_subprocess_shell(
-            command, cwd=self.threads[thread_id]["cwd"], start_new_session=True
-        )
+            command, cwd=self.threads[thread_id]["cwd"], env=command_environment(config),
+            start_new_session=True,
+        )  # fmt: skip
         await process.wait()
 
     async def terminal(self, thread_id, turn_id, item, command) -> asyncio.Task:
         process = await asyncio.create_subprocess_shell(
             command,
             cwd=self.threads[thread_id]["cwd"],
+            env=command_environment(self.threads[thread_id].get("config") or {}),
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.STDOUT,
             start_new_session=True,
@@ -1216,25 +1230,25 @@ class Server:
         if approval_mode(self.threads[thread_id]["config"], server, tool) == "prompt" and (
             "mcp" not in UNASKED
         ):
-            answer = await self.ask(
-                "mcpServer/elicitation/request",
-                {
-                    "threadId": thread_id,
-                    "turnId": turn_id,
-                    "serverName": server,
-                    "mode": "form",
-                    "message": f'Allow the {server} MCP server to run tool "{tool}"?',
-                    "requestedSchema": {"type": "object", "properties": {}},
-                    "_meta": {
-                        "codex_approval_kind": "mcp_tool_call",
-                        "tool_name": tool,
-                        "tool_annotations": {"readOnlyHint": read_only},
-                        "tool_params": {},
-                        # As Codex offers it: remembered for the thread, or in the config.
-                        "persist": ["session", "always"],
-                    },
+            asked = {
+                "threadId": thread_id,
+                "turnId": turn_id,
+                "serverName": server,
+                "mode": "form",
+                "message": f'Allow the {server} MCP server to run tool "{tool}"?',
+                "requestedSchema": {"type": "object", "properties": {}},
+                "_meta": {
+                    "codex_approval_kind": "mcp_tool_call",
+                    "tool_name": tool,
+                    "tool_annotations": {"readOnlyHint": read_only},
+                    "tool_params": {},
+                    # As Codex offers it: remembered for the thread, or in the config.
+                    "persist": ["session", "always"],
                 },
-            )
+            }
+            if os.environ.get("FAKE_CODEX_MCP_NO_TURN"):
+                del asked["turnId"]  # Optional in Codex's protocol: "active turn when observed".
+            answer = await self.ask("mcpServer/elicitation/request", asked)
             if answer.get("action") != "accept":
                 item.update(status="failed", error={"message": "user rejected MCP tool call"})
                 self.item("item/completed", thread_id, turn_id, item)
@@ -1408,6 +1422,20 @@ def ended(how: str):
     if path := os.environ.get("FAKE_CODEX_ENDS"):
         with Path(path).open("a") as file:
             file.write(how + "\n")
+
+
+def command_environment(config: dict) -> dict:
+    """A command's environment, as Codex makes it (shell_environment_policy, 0.173.0 and 0.178.0
+    checked): the app-server's, without the names its `exclude` patterns match (case-insensitive;
+    the thread's table merged over the owner's, FAKE_CODEX_CONFIG, key by key)."""
+    owner = nested(json.loads(os.environ.get("FAKE_CODEX_CONFIG") or "{}"))
+    policy = merged(owner, nested(config)).get("shell_environment_policy") or {}
+    patterns = [str(pattern).upper() for pattern in policy.get("exclude") or []]
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if not any(fnmatch.fnmatchcase(name.upper(), pattern) for pattern in patterns)
+    }
 
 
 def shell_off(config: dict) -> bool:

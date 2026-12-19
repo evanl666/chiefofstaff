@@ -202,11 +202,12 @@ async def edit(work, **fields):
 
 
 def test_refusal_explains_the_actual_route(tmp_path):
-    """0.1.73: a PR's edit is ordinary work and runs; a push to the default branch waits for the
-    owner's OK, and says the usual way that needs none (a branch of its own, gh pr create)."""
+    """0.1.73: a PR's edit is ordinary work and runs (0.1.77: one its tasks opened); a push to the
+    default branch waits for the owner's OK, and says the usual way that needs none (a branch of
+    its own, gh pr create)."""
     row = {"role": "worker", "cwd": str(tmp_path), "slack": 0}
-    ask = SimpleNamespace(kind="shell", full_command_text="gh pr edit 7 --title Summary")
-    assert policy.floor_denial(row, ask, [HEAD]) is None
+    ask = SimpleNamespace(kind="shell", full_command_text=f"gh pr edit 7 -R {REPO} --title Summary")
+    assert policy.floor_denial(row, ask, [HEAD], prs=[f"{REPO}#7"]) is None
     ask.full_command_text = "git push origin main"
     why = policy.floor_denial(row, ask, [HEAD])
     assert why and "Waiting for the owner's OK" in why and "gh pr create" in why, why

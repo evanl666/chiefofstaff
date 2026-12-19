@@ -31,6 +31,7 @@ from .policy import (
     CREATED_PR_URL,
     MERGING_ASKS,
     MOVE_UNREAD,
+    MOVE_UNREAD_SAID,
     NOT_CHECKED,
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
@@ -39,6 +40,7 @@ from .policy import (
     TOO_COMPLEX,
     TOO_LONG,
     Gated,
+    OwnWork,
     floor_denial,
     floor_needs_git,
     head_is_own,
@@ -52,6 +54,7 @@ from .policy import (
     private_denial,
     repo_create_target,
     repo_new,
+    sets_gh_repo,
     settings_write,
     vouched_labels,
     write_paths,
@@ -229,9 +232,10 @@ OPENS_REPO = re.compile(r"\bgh\s+repo\s+(?:create|new)\b")
 FACTS_SECONDS = 60.0
 FACTS_WAIT = 15.0
 # The heads of so many PRs a line closes deleting their branch, at most, asked of GitHub
-# (Events.unverified_heads); a line that may (policy.vouched_labels).
+# (Events.unverified_heads); a line that may (policy.vouched_labels), or that may edit one
+# (0.1.77: the floor reads the PRs its tasks opened for those too).
 MOST_HEADS = 3
-VOUCHING = re.compile(r"\bclose\b")
+VOUCHING = re.compile(r"\b(?:close|edit)\b|/pulls/")
 # A repository a worker's task claims it created is confirmed by GitHub's word that it was
 # created while that create ran (from its start to when its line was seen to end), give or take
 # so many seconds of the clocks' skew (Events.confirm_claims).
@@ -432,6 +436,8 @@ class Events:
         # Of each worker's commands read for GH_HOST (host_elsewhere): the last, and whether one
         # sent gh to another host.
         self.hosts_seen: dict[str, tuple[int, bool]] = {}
+        # The same for GH_REPO (repo_elsewhere): whether one may have set it.
+        self.repos_seen: dict[str, tuple[int, bool]] = {}
         # The events Chief of Staff acts on; Copilot sends many more.
         self.handlers: dict[str, Callable[[dict, Any], None]] = {
             "user.message": self.user_message,
@@ -1835,12 +1841,19 @@ class Events:
 
     async def denial(self, row: dict, request: Any, lifted: bool = False) -> str | None:
         """Why a session may not do this (policy.permission_denial; `lifted`: the owner allowed
-        this very request). A shell command's check reads the whole line and may ask git: it
-        runs aside, never holding up the rest (every session's events, the page, Slack)."""
+        this very request). A worker's own work runs as the floor, which read the request first,
+        lets it (OwnWork: the PRs its tasks opened, the repositories they created). A shell
+        command's check reads the whole line and may ask git: it runs aside, never holding up
+        the rest (every session's events, the page, Slack)."""
         writable = self.workspaces.writes(row)
+        own = None
+        if row["role"] == WORKER:
+            repos, _ = self.runtime.task_actions.repo_claims(row["id"])
+            prs = self.runtime.task_actions.worker_prs(row["id"])
+            own = OwnWork(prs=frozenset(prs), repos=frozenset(repos))
         if getattr(request, "kind", "") == "shell":
-            return await asyncio.to_thread(permission_denial, row, request, writable, lifted)
-        return permission_denial(row, request, writable, lifted)
+            return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
+        return permission_denial(row, request, writable, lifted, own)
 
     async def floor(self, row: dict, request: Any, lifted: bool = False) -> str | None:
         """What no worker does as the owner as it is, yolo or not (policy.floor_denial; a Gated
@@ -1861,11 +1874,15 @@ class Events:
         mcp = getattr(request, "kind", "") == "mcp"
         if mcp:
             servers = self.store.settings().mcp_servers
+            # (GitHub's MCP server's edit of a PR: the PRs its tasks opened run at once.)
+            edited = getattr(request, "tool_name", "") == "update_pull_request"
+            opened = self.runtime.task_actions.worker_prs(row["id"]) if edited else set()
 
             async def check(known: dict, repos: dict) -> str | None:
                 return floor_denial(
-                    row, request, own, servers, repos=repos, lifted=lifted, facts=known
-                )
+                    row, request, own, servers, repos=repos, lifted=lifted, facts=known,
+                    prs=opened,
+                )  # fmt: skip
 
         else:
             folders = [str(self.workspaces.workspace(row))]
@@ -1874,6 +1891,7 @@ class Events:
             # An earlier line of its shell that sent gh to another host (a shell keeps what it
             # exported): GitHub's word here is not that host's.
             elsewhere = self.host_elsewhere(row["id"])
+            repo_elsewhere = self.repo_elsewhere(row["id"])
             # The PRs its tasks opened, which it may close deleting their branch when their head
             # is its own work (read only for a line that may; asked of GitHub only for those it
             # does so to, unless the owner allowed this very line). A merge needs none (Dec 15).
@@ -1894,7 +1912,8 @@ class Events:
 
             async def check(known: dict, repos: dict) -> str | None:
                 given = (row, request, own, None, folders, prs, repos, lifted, known)
-                more = {"unverified": unverified, "elsewhere": elsewhere}
+                more = {"unverified": unverified, "elsewhere": elsewhere,
+                        "repo_elsewhere": repo_elsewhere}  # fmt: skip
                 if floor_needs_git(request):
                     return await asyncio.to_thread(floor_denial, *given, **more)
                 return floor_denial(*given, **more)
@@ -2008,6 +2027,25 @@ class Events:
                 elsewhere = True
         self.hosts_seen[session_id] = (ran[-1]["id"] if ran else seen, elsewhere)
         return elsewhere
+
+    def repo_elsewhere(self, session_id: str) -> bool:
+        """Whether a line of a worker's shell may have set GH_REPO for the lines after it
+        (policy.sets_gh_repo: `export GH_REPO=…`), which gh reads over the folder's repository
+        (QA's F3 on 2c2d8297): each of its commands read once, and kept, as host_elsewhere."""
+        seen, set_before = self.repos_seen.get(session_id, (0, False))
+        ran = self.store.all(
+            "SELECT id, CASE WHEN instr(command, 'GH_REPO') > 0 THEN command ELSE '' END AS command"
+            " FROM commands WHERE session_id=? AND id>? ORDER BY id",
+            (session_id, seen),
+        )
+        for command in ran:
+            try:
+                set_before = set_before or sets_gh_repo(command["command"] or "")
+            except Exception:  # (Not read: taken to set it.)
+                logger.warning("Could not read GH_REPO in %s's command.", session_id, exc_info=True)
+                set_before = True
+        self.repos_seen[session_id] = (ran[-1]["id"] if ran else seen, set_before)
+        return set_before
 
     async def unverified_heads(
         self, labels: Iterable[str], own: list[str], folders: list[str]
@@ -2146,7 +2184,7 @@ class Events:
             return None
         paths = write_paths(request)
         if paths is None:
-            return f"Not written: {MOVE_UNREAD}."
+            return f"Not written: {MOVE_UNREAD}. {MOVE_UNREAD_SAID}"
         for path in paths:
             one = SimpleNamespace(kind="write", file_name=path, resolved_path=path, path=path)
             reason = (
@@ -2199,7 +2237,7 @@ class Events:
             self.runtime.add_message(row["id"], "notice", reason, refused)
             return PermissionDecisionReject(feedback=reason)
         if grant:
-            self.runtime.approvals.use(row["id"], grant)
+            self.runtime.approvals.use(row["id"], grant, call)  # (Its call's other asks: F-5.)
         if row["role"] == WORKER and getattr(request, "kind", "") == "write":
             self.store.record(row["id"], "files", [written_file(row["cwd"], request)])
         return PermissionDecisionApproveOnce()

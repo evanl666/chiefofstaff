@@ -2,3 +2,11 @@
 36e611c8cc4df0f40e851f454931f81dd1d5af8a:tests/test_round8_settings.py:generic-api-key:162
 # Public IndexNow domain-ownership key, intentionally served at /<key>.txt; no API access.
 975018aaa110353d5d43b93ddc68553d923f2d44:scripts/indexnow_notify.py:generic-api-key:18
+# Made-up tokens in the token-strip tests (6988afef, in 0.1.77 RC1), not secrets: in history, so
+# each by its fingerprint; the tests build their fake values since, which gitleaks doesn't read.
+6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_backend_codex.py:generic-api-key:1364
+6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_backend_contract.py:generic-api-key:1008
+6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_claude_workers.py:generic-api-key:1973
+6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_progress.py:generic-api-key:1096
+6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_caches.py:generic-api-key:912
+6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_caches.py:generic-api-key:927

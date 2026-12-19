@@ -5,12 +5,14 @@ created and resumed on it (never sent a message). Copilot keeps its state in a f
 probe's own, never ~/.copilot, and is signed in only by a token in the environment
 (COPILOT_GITHUB_TOKEN), never the system keychain.
 
-    python scripts/compat_probe.py [--cli copilot] [--report probe.md]
+    python scripts/compat_probe.py [--cli copilot | --fallback] [--report probe.md]
 
 Prints what it found (Markdown, also to --report) and exits 1 when users of this release would
 not run on this CLI as it is: a protocol the SDK speaks neither itself nor through the adapter
-(they get the fallback), Copilot not starting, or a mismatch opening a session. Run by the daily
-Copilot compatibility workflow (.github/workflows/compat.yml) on the newest CLI.
+(they get the fallback), Copilot not starting, or a mismatch opening a session. With --fallback,
+the CLI probed is Copilot's fallback runtime (backend.FALLBACK_CLI), set up as Chief of Staff sets
+it up (the SDK downloads it), not one on the PATH. Run by the daily compatibility workflow
+(.github/workflows/compat.yml) on each version it tests (scripts/compat_matrix.py).
 """
 
 import argparse
@@ -94,12 +96,32 @@ async def probe(cli: str) -> tuple[list[str], list[str]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--cli", default="copilot", help="the Copilot CLI to probe")
+    parser.add_argument(
+        "--fallback",
+        action="store_true",
+        help=f"probe Copilot's fallback runtime ({backend.FALLBACK_CLI}), set up as Chief of Staff "
+        "sets it up",
+    )
     parser.add_argument("--report", type=Path, help="also write the report (Markdown) here")
     arguments = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="copilot-probe-") as home:
         os.environ["COPILOT_HOME"] = home
         os.environ["COPILOT_DISABLE_KEYTAR"] = "1"
-        facts, problems = asyncio.run(probe(arguments.cli))
+        cli = arguments.cli
+        facts, problems = [], []
+        if arguments.fallback:
+            try:
+                cli = backend.fallback_runtime()
+            except Exception as exc:  # Its download or checksum: said, as a problem.
+                cli, problems = "", [f"Copilot {backend.FALLBACK_CLI} could not be set up: {exc}"]
+            else:
+                facts = [f"Copilot's fallback runtime {backend.FALLBACK_CLI}, as Chief of Staff "
+                         "sets it up"]  # fmt: skip
+                if not cli:
+                    problems = [f"This SDK can't set up Copilot {backend.FALLBACK_CLI} to run."]
+        if cli:
+            found, problems = asyncio.run(probe(cli))
+            facts += found
     lines = [f"- {fact}" for fact in facts]
     lines += [f"- **Problem:** {problem}" for problem in problems] or ["- No problem found."]
     report = "\n".join(lines) + "\n"

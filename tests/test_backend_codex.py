@@ -1347,6 +1347,59 @@ async def test_a_codex_thread_has_no_terminal_to_type_into_as_read_back(tmp_path
         await codex.stop()
 
 
+async def test_a_codex_workers_commands_never_see_the_owners_github_or_slack_tokens(
+    tmp_path, monkeypatch
+):
+    """0.1.77 (QA, again in 0.1.76): a GitHub or Slack token in the environment Chief of Staff
+    started in reached a Codex worker's commands as it was (`env | grep ghp_` printed it, and a
+    script reads it). Its app-server keeps them (an MCP server of the owner's may sign in with
+    one); the commands of every thread, made or resumed, leave them out, by name or by a token's
+    form, after the owner's own exclusions. The rest of the environment is as it was."""
+    github = "ghp_" + "a1B2" * 9
+    tokens = {
+        "GH_TOKEN": github,
+        "GITHUB_TOKEN": github,
+        "GH_ENTERPRISE_TOKEN": github,
+        "COPILOT_GITHUB_TOKEN": github,
+        "SLACK_BOT_TOKEN": "xoxb-" + "fake-" * 3,  # (Built: whole, gitleaks reads a key.)
+        "HOMEBREW_GITHUB_API_TOKEN": github,  # By its form.
+        "TEAM_HOOK": "https://hooks.slack.com/services/T0/B0/abc",
+    }
+    for name, value in tokens.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PLAIN_SETTING", "kept")
+    monkeypatch.setenv("OWNERS_OWN", "left out by the owner")
+    owner = {"shell_environment_policy": {"exclude": ["OWNERS_*"]}}
+    monkeypatch.setenv("FAKE_CODEX_CONFIG", json.dumps(owner))
+    log = tmp_path / "log.jsonl"
+    monkeypatch.setenv("FAKE_CODEX_LOG", str(log))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    try:
+        session, turn = await opened(codex, tmp_path)
+        await session.send("Run the shell command `env > made.txt`.")
+        await turn.wait()
+        resumed = await codex.resume_session(session.session_id, on_permission_request=approve)
+        again = Turn(resumed)
+        await resumed.send("Run the shell command `env > resumed.txt`.")
+        await again.wait()
+    finally:
+        await codex.stop()
+    for name in ("made.txt", "resumed.txt"):
+        text = (tmp_path / name).read_text()
+        seen = {line.split("=", 1)[0] for line in text.splitlines() if "=" in line}
+        assert not seen & set(tokens), (name, sorted(seen & set(tokens)))
+        assert github not in text and "xoxb-" not in text, name
+        assert "PLAIN_SETTING=kept" in text.splitlines(), name
+        assert "OWNERS_OWN" not in seen, "the owner's own exclusions stay"
+    (start,) = [
+        json.loads(line)["params"]["config"]["shell_environment_policy"]
+        for line in log.read_text().splitlines()
+        if json.loads(line).get("method") == "thread/start"
+    ]
+    assert start["exclude"][0] == "OWNERS_*" and set(tokens) <= set(start["exclude"])
+
+
 async def test_input_typed_into_a_terminal_is_refused_when_codex_asks(codex, tmp_path):
     """Should a Codex setup ask about what is typed into a terminal (an approval of kind
     writeStdin, whose command is the terminal's), it is refused, and the worker hears why."""
@@ -1929,6 +1982,88 @@ async def test_a_script_left_running_runs_nothing_after_a_stop(tmp_path, monkeyp
             and backend_codex.STALE_SCRIPT in text_of(entry["params"]["input"])
         ]
         assert len(notes) == (1 if stop == "idle" else 0), notes
+    finally:
+        await codex.stop()
+
+
+async def test_a_stopped_scripts_mcp_call_is_declined_with_no_turn_in_its_request(
+    tmp_path, monkeypatch
+):
+    """An MCP call's approval request names its turn only as Codex saw it then (optional:
+    "active turn when observed"). With none, the call's own turn, as its start said it, is read:
+    a script a stop ended calls a tool after the stop, and is declined unasked (not shown, its
+    worker told once); without a stop its call is asked of as any."""
+    monkeypatch.setenv("FAKE_CODEX_MCP_NO_TURN", "1")
+    monkeypatch.setenv("FAKE_CODEX_CONFIG", json.dumps({"mcp_servers": {"notes": {}}}))
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    asked = []
+
+    def check(request, invocation):
+        asked.append((request.kind, request.server_name, request.tool_name))
+        return PermissionDecisionApproveOnce()
+
+    try:
+        session, turn = await opened(codex, tmp_path, ask_first=True, on_permission_request=check)
+        await session.send(
+            "Leave a script calling the MCP tool write of notes. Reply with just: on"
+        )
+        await turn.wait()
+        await session.send("Reply with just: next")  # Not stopped: asked of, as any call.
+        await turn.wait()
+        assert asked == [("mcp", "notes", "write")] * 2
+        await session.abort()
+        seen = len(turn.events)
+        for word in ("after", "later"):
+            await session.send(f"Reply with just: {word}")
+            await turn.wait()
+        assert len(asked) == 2, "nothing of the stopped script asked the owner's checks"
+        shown = [e.type.value for e in turn.events[seen:] if e.type.value.startswith("tool.")]
+        assert not shown, "nothing of it shown"
+        assert [d.content for d in turn.data("assistant.message")][-2:] == ["after", "later"]
+        assert len(session.stale_told) == 1
+    finally:
+        await codex.stop()
+
+
+async def test_a_stopped_scripts_command_that_runs_unasked_shows_while_it_runs(
+    tmp_path, monkeypatch
+):
+    """A command a stopped script runs without asking (what the owner's own Codex rules allow
+    runs so): it can't be declined, so it is not hidden until it ends: it shows as running."""
+    monkeypatch.setenv("FAKE_CODEX_UNASKED", "shell")
+    codex = CodexBackend(fake_codex(tmp_path / "fake", monkeypatch))
+    await codex.start()
+    ran = tmp_path / "ran.txt"
+    times: list[tuple[float, str, str]] = []
+    try:
+        session, turn = await opened(codex, tmp_path)
+        session.on(
+            lambda event: (
+                times.append(
+                    (
+                        time.monotonic(),
+                        event.type.value,
+                        str(getattr(event.data, "tool_call_id", "")),
+                    )
+                )
+                if event.type.value in {"tool.execution_start", "tool.execution_complete"}
+                else None
+            )
+        )
+        command = f"sleep 1.5; echo x >> {shlex.quote(str(ran))}"
+        await session.send(f"Leave a script running `{command}`. Then reply with just: left")
+        await turn.wait()
+        await session.abort()
+        mark = len(times)
+        await session.send("Reply with just: next")
+        await turn.wait()
+        assert ran.read_text() == "x\nx\n", "it ran after the stop (unasked: not declined)"
+        started = {call: at for at, kind, call in times[mark:] if kind == "tool.execution_start"}
+        ended = {call: at for at, kind, call in times[mark:] if kind == "tool.execution_complete"}
+        assert len(started) == 1 and started.keys() == ended.keys(), times[mark:]
+        call = next(iter(started))
+        assert ended[call] - started[call] > 0.8, "shown as it ran, not only once it ended"
     finally:
         await codex.stop()
 

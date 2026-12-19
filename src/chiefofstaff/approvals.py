@@ -19,14 +19,27 @@ left that only something else could unlock.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
 import unicodedata
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .envelope import wrap
-from .policy import FLOOR_WAIT, SAYS_FILLED, Gated
+from .policy import (
+    FLOOR_WAIT,
+    MOST_WRITE_SHOWN,
+    SAYS_FILLED,
+    Gated,
+    posted_words,
+    run_folder,
+    write_key,
+    write_shown,
+    write_where,
+    write_whole,
+)
 from .roles import WORKER
 from .store import now
 
@@ -38,6 +51,10 @@ KIND = "command"
 LABEL = "Allow once?"
 # How long a grant waits to be used, and a Don't allow holds the same command.
 GRANT_SECONDS = 30 * 60
+# How long an OK used for a call holds for that call's other asks (seconds: Copilot asks them
+# within milliseconds, F-5), and how many such calls are kept.
+CALL_SECONDS = 120
+CALLS_KEPT = 8
 # The most of a command its card's line in the worker's chat, and its notification, show (the
 # card itself holds it whole, never cut: HC7-1).
 MOST_SHOWN = 4000
@@ -131,6 +148,15 @@ def visible(text: str) -> str:
     return "".join(shown)
 
 
+def words_digest(says: Iterable[str]) -> str:
+    """What a card's words were (0.1.77, R8: a comment's from a file), for the owner's OK of those
+    very words: "" for a card that marks none."""
+    said = list(says)
+    if not said:
+        return ""
+    return hashlib.sha256(json.dumps(said, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
 def named(target: dict) -> str:
     """What a card's command is called in the owner's chat: the parts that need their OK when
     they are part of a longer line (HC7-1: its card shows them first), each of them (RC4-1: the
@@ -154,8 +180,9 @@ class Approvals:
         self.bus = runtime.bus
 
     def key(self, row: dict, request: Any) -> tuple[str, str] | None:
-        """What a grant and a card are for: a command (normalised) and the folder it runs in, or
-        an MCP call (its server, tool and arguments); None for anything else."""
+        """What a grant and a card are for: a command (normalised) and the folder it runs in, an
+        MCP call (its server, tool and arguments), or a write (its paths and what it writes:
+        write_key) and the worker's folder; None for anything else."""
         kind = getattr(request, "kind", "")
         if kind == "shell":
             command = normalised(str(getattr(request, "full_command_text", "") or ""))
@@ -168,6 +195,8 @@ class Approvals:
             said = json.dumps(args if args is not None else {}, sort_keys=True, ensure_ascii=False)
             server = getattr(request, "server_name", "") or ""
             return normalised(f"{server} {getattr(request, 'tool_name', '') or ''} {said}"), ""
+        if kind == "write":
+            return normalised(write_key(request)), str(row["cwd"] or "")
         return None
 
     def pending(self, session_id: str) -> list[dict]:
@@ -198,7 +227,13 @@ class Approvals:
         return [grant for grant in found if grant.get("until", 0) > clock()]
 
     def grant(
-        self, session_id: str, command: str, cwd: str, draft_id: str, allowed: bool = True
+        self,
+        session_id: str,
+        command: str,
+        cwd: str,
+        draft_id: str,
+        allowed: bool = True,
+        words: str = "",
     ) -> dict:
         entry = {
             "command": normalised(command),
@@ -207,27 +242,71 @@ class Approvals:
             "until": clock() + GRANT_SECONDS,
             "allowed": allowed,
         }
+        if words:  # (The words its card showed: the OK holds for them, R8.)
+            entry["words"] = words
         self.store.set(f"grants:{session_id}", json.dumps([*self.grants(session_id), entry]))
         return entry
 
     def granted(self, row: dict, request: Any, allowed: bool = True) -> dict | None:
-        """The owner's OK of this very request (`allowed`), or their no to it, while it holds."""
+        """The owner's OK of this very request (`allowed`), or their no to it, while it holds: of
+        the words its card showed, when it marked any (a comment's from a file that changed
+        since asks again: R8); an OK, for each ask of the call it was used for (called_grant)."""
         key = self.key(row, request)
         if key is None:
             return None
-        return next(
-            (
-                grant
-                for grant in self.grants(row["id"])
-                if (grant["command"], grant["cwd"]) == key and grant.get("allowed", True) is allowed
-            ),
-            None,
-        )
+        if allowed and (used := self.called_grant(row, request)):
+            return used
+        found = [
+            grant
+            for grant in self.grants(row["id"])
+            if (grant["command"], grant["cwd"]) == key and grant.get("allowed", True) is allowed
+        ]
+        if any(grant.get("words") for grant in found):
+            now_said = self.words_now(row, request)
+            found = [grant for grant in found if grant.get("words", now_said) == now_said]
+        return next(iter(found), None)
 
-    def use(self, session_id: str, grant: dict):
-        """An OK used: it lets its command run once."""
+    def words_now(self, row: dict, request: Any) -> str:
+        """What the words a command posts are now (words_digest of policy.posted_words), read
+        where the line runs, as its card read them (run_folder)."""
+        if getattr(request, "kind", "") != "shell":
+            return ""
+        command = str(getattr(request, "full_command_text", "") or "")
+        return words_digest(posted_words(command, run_folder(row, request)))
+
+    def use(self, session_id: str, grant: dict, call: str = ""):
+        """An OK used: it lets its command run once, in the call it was used for (`call`, its
+        tool call's id: called_grant)."""
         kept = [one for one in self.grants(session_id) if one != grant]
         self.store.set(f"grants:{session_id}", json.dumps(kept))
+        if not call:
+            return
+        used = {key: grant[key] for key in ("command", "cwd", "words") if key in grant}
+        calls = [one for one in self.calls(session_id) if one.get("call") != call]
+        calls.append({**used, "call": call, "until": clock() + CALL_SECONDS})
+        self.store.set(f"grantcalls:{session_id}", json.dumps(calls[-CALLS_KEPT:]))
+
+    def calls(self, session_id: str) -> list[dict]:
+        """The calls an OK was used for lately (use)."""
+        found = json.loads(self.store.get(f"grantcalls:{session_id}") or "[]")
+        return [one for one in found if one.get("until", 0) > clock()]
+
+    def called_grant(self, row: dict, request: Any) -> dict | None:
+        """The OK used for this very call, asked again (F-5, 0.1.77 RC1 live: Copilot asks twice
+        for one call that reaches outside the worker's folders, a path prompt then the command's
+        or the write's, the same request each time; the first ask used the OK up, so the second
+        was refused under a new card and nothing ran). The same call's id, the same command or
+        write, the same words: never another call, nor another command in it."""
+        call = str(getattr(request, "tool_call_id", "") or "")
+        key = self.key(row, request) if call else None
+        if key is None:
+            return None
+        for used in self.calls(row["id"]):
+            if used["call"] == call and (used["command"], used["cwd"]) == key:
+                if used.get("words") and used["words"] != self.words_now(row, request):
+                    return None
+                return used
+        return None
 
     def spoke(self, session_id: str):
         """The owner wrote to the worker: their no to a command holds no longer (it asks on a
@@ -248,11 +327,13 @@ class Approvals:
             return str(refusal)
         if no := self.granted(row, request, allowed=False):
             return DECLINED.format(reason=refusal.reason, card=no["draft"])
+        words = words_digest(refusal.says)
         draft = next(
             (
                 draft
                 for draft in self.pending(row["id"])
                 if (draft["target"].get("command"), draft["target"].get("cwd", "")) == key
+                and draft["target"].get("words", "") == words
             ),
             None,
         ) or self.card(row, request, refusal, *key)
@@ -282,6 +363,15 @@ class Approvals:
         # line (Gated.parts: HC7-1, a gated command past a cut was never seen).
         exact = str(getattr(request, "full_command_text", "") or "") or command
         whole = exact if target["kind"] == "shell" else command
+        if target["kind"] == "write":
+            # What it does, where, and what it writes (R4); the folder it goes to, not the
+            # worker's, and how much of it the card leaves out (P77-2, P77-4).
+            written = write_whole(request)
+            whole = write_shown(request)
+            if where := write_where(request):
+                target["where"] = where
+            if len(written) > MOST_WRITE_SHOWN:
+                target["cut"] = {"shown": MOST_WRITE_SHOWN, "total": len(written)}
         target["shown"] = visible(whole)
         if parts := [visible(part) for part in refusal.parts if part.strip() != whole.strip()]:
             target["parts"] = parts
@@ -289,6 +379,7 @@ class Approvals:
         # an escape: the card marks where they start and end (Gated.says, RC6-1).
         if says := [visible(words) for words in refusal.says]:
             target["says"] = says
+            target["words"] = words_digest(refusal.says)
             if refusal.fills:  # (What gh fills in as it runs, shown as written: RC1-5.)
                 target["says_note"] = SAYS_FILLED
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
@@ -300,8 +391,14 @@ class Approvals:
         )
         self.bus.publish("draft", draft)
         heading = named(target) if parts else said.splitlines()[0] if said else ""
+        # A write's file first: its toast and banner are cut, and the reason is long (P77-2).
+        alerted = (
+            f"{heading[:200]} · {refusal.reason}"
+            if target["kind"] == "write"
+            else f"{refusal.reason}: {heading[:200]}"
+        )
         self.runtime.alert(
-            f"{refusal.reason}: {heading[:200]}",
+            alerted,
             session_id=row["id"],
             needs_action=True,
             title=f"{LABEL} · {self.runtime.display_title(row)}",
@@ -328,7 +425,14 @@ class Approvals:
             draft["id"], status="rejected", outcome="Not allowed.", resolved_at=now()
         )
         self.bus.publish("draft", draft)
-        self.grant(draft["session_id"], command, draft["target"].get("cwd", ""), draft["id"], False)
+        self.grant(
+            draft["session_id"],
+            command,
+            draft["target"].get("cwd", ""),
+            draft["id"],
+            False,
+            draft["target"].get("words", ""),
+        )
         await self.tell(
             draft, NOT_ALLOWED.format(command=command), YOU_DID_NOT.format(command=said), False
         )
@@ -337,7 +441,13 @@ class Approvals:
     def allow(self, draft: dict) -> dict:
         """The owner's OK: its command may run once, in that session and folder."""
         target = draft["target"]
-        self.grant(draft["session_id"], target["command"], target.get("cwd", ""), draft["id"])
+        self.grant(
+            draft["session_id"],
+            target["command"],
+            target.get("cwd", ""),
+            draft["id"],
+            words=target.get("words", ""),
+        )
         draft = self.store.update_draft(
             draft["id"], status="answered", outcome="Allowed once.", resolved_at=now()
         )

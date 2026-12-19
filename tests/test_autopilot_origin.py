@@ -468,8 +468,9 @@ async def test_a_turn_it_continued_acts_on_its_own_within_the_floor(tmp_path, gi
     a comment or a deletion as the owner without their OK (0.1.73; a merge of any PR it may, Dec
     15); its own branch it pushes to as it likes,
     however the line is written (live C1 on 0.1.63 was Ask first's refusal, which 0.1.64 put on
-    every turn Autopilot continued). With Ask before changing things, its checks refuse even
-    that force push."""
+    every turn Autopilot continued). With Ask before changing things, that force push of its own
+    branch runs too, and what the floor refuses stays refused (0.1.77, the friction review's R3:
+    Ask first leaves the worker's own work to the floor)."""
     from test_autopilot_results import git, project
     from test_repos import spawn
 
@@ -515,9 +516,12 @@ async def test_a_turn_it_continued_acts_on_its_own_within_the_floor(tmp_path, gi
         await runtime.settings_changed(old, new)
         assert not runtime.yolo(harness.store.session(session))
         for command in FORCED:
+            assert (await decided(command)).kind != "reject", command
+        for command, said in FLOORED:
             decision = await decided(command)
-            assert decision.kind == "reject", command
-            assert "force push" in decision.feedback, (command, decision.feedback)
+            assert decision.kind == "reject" and said in decision.feedback, (
+                command, decision.feedback,
+            )  # fmt: skip
     finally:
         await runtime.stop()
 

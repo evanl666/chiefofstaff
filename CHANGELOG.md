@@ -1,5 +1,205 @@
 # Changelog
 
+## 0.1.77 (2026-12-19)
+
+- **A newer Codex or Claude Code that fails its check names the version known to work.** A
+  version newer than those this release was tested with runs once its check on your computer
+  passes. Where that check found an action not asking first, a protocol without what Chief of
+  Staff uses, or could not run at all, its row, the Router's line and a worker's card said to
+  update, though no update may fix it yet. They now also name the newest version known to work
+  and how npm installs it (for example *Codex 0.173.0 is the newest version known to work (with
+  npm: `npm install -g @openai/codex@0.173.0`)*).
+- **Stop covers a Codex script's MCP calls and unasked commands too.** After a Stop, what a script
+  started before it asks for is declined. An MCP call of it (a GitHub tool, say) is now told apart
+  by the call itself, also where Codex's request doesn't say which turn it came from, and no longer
+  shows in the chat. A command your own Codex rules let run without asking can't be declined: it
+  now shows as running, and Stop ends it, instead of staying out of sight until it finished.
+- **Desktop notifications never hang, and say so once when they don't show.** A banner's
+  notifier that took longer than 5 s was ended with a traceback in the log each time (ten times
+  in two days on one Mac), and nothing else noticed. Now it is ended quietly, the log says it once
+  in a line until one shows again, and after three in a row that didn't get through, Home says
+  once that desktop notifications aren't showing (everything is still on the page; they can be
+  turned off in Settings → General). That note, and the Slack one below, open to their whole
+  words on Home, with *Open Settings*, on a phone too.
+- **The Slack watcher backs off when Slack doesn't answer.** A Slack search that gets no answer
+  within 60 s now says "no answer in 60 s" rather than "TimeoutError". After a poll that fails,
+  the next waits twice as long, up to 30 minutes, and the pace you set comes back with the first
+  one that works. The log says a streak once, and if Slack fails for 30 minutes, Home says so
+  once. 60 s stays: a search answers in seconds, and these were Slack's own stalls.
+- **Workers' commands no longer inherit your GitHub or Slack tokens.** A `GH_TOKEN`, `GITHUB_TOKEN`,
+  `COPILOT_GITHUB_TOKEN` or Slack token in the environment you start Chief of Staff from was in the
+  environment of workers' commands on Codex and Claude, and on Copilot outside its sandbox, where
+  any script could read it. Now it's kept out of their environment on every agent, and so is a
+  variable holding a GitHub token of today's forms (`ghp_…`, `github_pat_…`) or a Slack token or
+  webhook under another name (Homebrew's `HOMEBREW_GITHUB_API_TOKEN`, say). Git's own `GIT_CONFIG_…`
+  variables and an old 40-character token under another name stay as they are. A command can still
+  read the tokens from its agent's own process (`ps eww` in a script), as it can whatever your
+  account can reach: the OS sandbox stops that (in Copilot's and Claude's, `ps` shows no other
+  process's environment). Copilot, Codex, Claude and your MCP servers still sign in with them, and a
+  `GH_TOKEN` there (or `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`) takes over Copilot's sign-in: Copilot
+  prefers it to the login it keeps. gh and git in a worker sign in through gh's own login, as
+  before. If a `GH_TOKEN` is your only sign-in to gh, run `gh auth login` once so that workers' gh
+  keeps working.
+- **Each command is read in the folder it runs in.** Since 0.1.61 the floor read every line as if it
+  ran in the worker's session folder, but Codex runs a command in its `workdir`, Claude's shell
+  stays where a `cd` took it, and Copilot's request may name its shell's folder: with the session
+  folder the task's own repository, `git push origin main` run in a clone of yours in it moved your
+  `main` (found live on Codex 0.173 to 0.179), and the task's own push run in its repository from a
+  workspace got a card. Each line is read where its agent says it runs (a relative folder from the
+  session's), with *Ask first* too: your default branch, force pushes and deletions, gh's
+  repository, a release's visibility and the home folder are each read in that folder. One that
+  isn't there or can't be read is trusted no more than a folder with no repository.
+- **A push after a test or a build runs at once again.** Since 0.1.75 a push to a default branch, or
+  a force push, waited for your OK in a line where any command before it could write files:
+  `uv run pytest -q && git push origin main` in a repository the task created, or
+  `npm test && git push --force-with-lease origin <its branch>`, got a card though the push alone
+  runs at once. Now such a push waits only where the line's own words may point git elsewhere first:
+  `PATH`, `HOME` or `GIT_…` set, an upstream set (`git branch -u`, `checkout -t`), or git beyond its
+  ordinary work (`clone`, `symbolic-ref`, `update-ref`, an `init` that puts its `.git` elsewhere). A
+  line that names a `.git` replaced (by a pattern, braces or a variable that may be one too:
+  `.[g]it`, `.gi{t,}`, `$g`), moves or removes the checkout with `mv`, `rm` or `find` (GNU's `gmv`
+  and `grm` too: `mv "$(pwd)" ../old`, `mv api{,.old}`, `mv -t old api`, `find … -exec mv`,
+  `find api -delete`), links or copies another folder over it or writes git's configuration waits as
+  before. As with a script, an inline program isn't read, nor `xargs mv`, `rename` or an archive
+  tool: one that removes what it takes (`zip -m`, `7z -sdel`, `tar --remove-files`), or extracts but
+  tar, unzip and the like. `git push --repo=<repository>` is read as a push to that repository, as
+  git does when no word names one (it was read as the folder's own, on 0.1.76 too). What a test, a
+  build or another program writes isn't read, as with a script: the floor reads command lines, and
+  the OS sandbox contains the rest.
+- **Deleting a branch or a tag in a repository the task created runs at once.** There,
+  `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or
+  `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a
+  push to its `main` runs at once. Pruning, mirroring and push options there, a repository of that
+  name on another host than github.com, and deleting a branch that isn't the worker's own anywhere
+  else, still wait. gh's `{owner}/{repo}` is read as gh fills it in: GH_REPO's first (an earlier
+  line's `export GH_REPO=…` too), else the one a `gh repo set-default <repo> &&` before it names,
+  else the folder's, from its remotes as they are before the line runs; not known in a line that may
+  change them before its gh runs (a remote added or set, a URL rewritten, a file of git's
+  configuration written, `GIT_DIR` or `HOME` set for gh or exported, a `.git` swapped; written after
+  a gh that runs later, in the background or a trap, too), nor where another command runs gh in a
+  folder of its own (`env -C`, `find -execdir`).
+- **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl …)`
+  and other code a shell is fed that the floor can't read (`source <(npm completion)`) were refused
+  in every mode. They run now, as a script does, unless the line names gh, a push, git's
+  configuration or a credential, or decodes what the shell runs (`base64 -d | sh` only hides it).
+  With *Ask first* a download a shell runs waits for your OK on a card: `bash <(curl …)` and
+  `sh -c "$(curl …)"` too now, not only `curl … | sh`.
+- **A long generated line runs.** A command line too long for the floor to read (over 500,000
+  characters: a big heredoc writing a file) was refused in every mode, with "split it into shorter
+  commands". It runs now, as a script does, unless its text names gh, a push, git's configuration,
+  the environment printed, a credential or a file that keeps one, a publish by its plain words
+  (`publish`, `upload`, `semantic-release`, `goreleaser`, `np`), or a deletion naming the home
+  folder (`rm`, `find … -delete` or `rmtree` with `~`, `$HOME` or its path); such a line is still
+  refused, to be written plainly. The new cards' other forms (`mvn deploy`, `npm unpublish`,
+  `docker build --push`, `rm -rf /*`) aren't read in such a line, as in a script. A line nested too
+  deep to read is refused as before, whatever it names. (With *Ask first*, a line over 500,000
+  characters is still refused.)
+- **`env | grep '^PATH='` runs.** The environment filtered to variables named whole
+  (`env | grep '^PATH='`, `printenv | grep -E '^(PATH|HOME)='`) and a token's variable only tested
+  for being set (`test -n "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the
+  environment. They run now, when no name is a token's. Any other pattern stays refused, since grep
+  matches values too (`env | grep ghp_` would print a token), as do `env` alone, `env | sort`,
+  `grep -v`, context lines, and a token printed or traced (`set -x`), with no card; the refusal now
+  says how to print one variable instead.
+- **With *Ask first*, a worker's own work runs as with yolo.** A force push of its own branch, a
+  push to the `main` of a repository its task created, and closing a PR its task opened (or a PR or
+  an issue of a repository it created) waited on a card, though the floor lets them run. They run
+  now. Another's branch, your repositories' `main`, another's PR or issue, and comments, edits,
+  deletions and reviews still wait for you. An issue a task opened in your repositories isn't
+  recorded as its own yet, so closing it still asks.
+- **With *Ask first*, a write outside the worker's folders waits on a card.** It was refused,
+  telling the worker to ask you with a question, and your yes there couldn't allow it. Now it waits
+  on a card showing what it writes where (a file tool's move from there too, which deletes its
+  source); *Allow once* lets that very write run, once, and another write asks again. The card
+  names the folder the write goes to, a move "from … to …" and that its source is removed, and,
+  past 20,000 characters, how much of the write it shows; its notification names the file first.
+- ***Allow once* lets a carded command or write run on Copilot when it reaches outside the
+  worker's folders.** Copilot asks twice for such a call (for the path, then for the command or
+  the write), and your OK was used up on the first ask: the second was refused under a new card,
+  nothing ran, and Allow once on that card looped the same way. Your OK now holds for each ask of
+  the call it lets run, that very command or write, and is spent with it; another call, or a
+  changed command or write, asks again.
+- **A comment from a file waits on a card showing its words.**
+  `gh pr comment 7 --body-file note.md`, `-F note.md`, `--body "$(cat note.md)"` and gh api's
+  `-F body=@note.md` were refused, the worker told to write the words out in the command. They wait
+  on a card now that shows the file's words as read: a regular file, not a link, of at most 64 KiB
+  of text, named plainly in the line's folder. *Allow once* holds for those words: if the file
+  changes, the line asks again, showing the new ones (past a plain `cd … &&`, read where it takes
+  the line). Standard input, an editor, a path the line makes or reads past a `cd` it doesn't
+  follow, and loops stay refused.
+- **A release's card says when GitHub couldn't tell its repository's visibility.** A release in a
+  private repository runs at once, GitHub asked as the floor reads the line; in a public one it
+  waits for your OK. When GitHub can't say (it doesn't answer, a `cd` before gh it doesn't follow, a
+  line that may change the folder's remotes before gh runs, gh run in a folder another command gives
+  it, another host), the card read "a repository that may be public"; it says now that GitHub didn't
+  say.
+- **A push or a GraphQL request the floor can't read waits on a card.** A push whose branch the line
+  doesn't say (`git push origin "$BRANCH"`, `git push origin $(cat branch.txt)`) and a GraphQL
+  request whose query comes from a file, a variable or `--input` were refused in every mode, the
+  worker told to write them plainly. They wait for your OK on a card showing the line now, with *Ask
+  first* too. A package manager's command under a name the line doesn't set (`$PKG install`,
+  `$PM run build`) runs: it was refused as maybe gh's `extension install`. A name the line sets is
+  read as before (`G="gh ssh-key"; $G add k.pub` waits on its card), and one given git's push or
+  gh's commands that wait stays refused. With *Ask first*, the card for a `gh api` write shows its
+  method and endpoint (`POST repos/<owner>/<repo>/labels`), not only "writing to GitHub through gh
+  api".
+- **Publishing as you waits on a card, in every mode.** `npm publish` (and pnpm's, yarn's, bun's),
+  `docker push` and a build given `--push`, `twine upload`, `uv publish`, `poetry publish`,
+  `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`, `mvn deploy`, `gradle publish`,
+  `rake release`, `dart`/`flutter pub publish`, `maturin publish`, `sbt publish` and the like, and
+  release tools (`semantic-release`, `release-it`, `goreleaser`, `np`, `changeset publish`,
+  `lerna publish`, `nx release`) ran at once with yolo, though the registry's account is yours. They
+  wait for your OK on a card now, with *Ask first* too, read past `npx`, `pnpm dlx`, `uvx`, `uv run`
+  and `python -m`, and past the tool's own options (`docker compose -f x.yml push`,
+  `poetry --directory app publish`, `yarn workspace app npm publish`,
+  `docker buildx build --push=true`); so do unpublishing, deprecating or yanking a package and
+  changing its tags or owners. A dry run (`npm publish --dry-run`, `goreleaser --snapshot`,
+  `np --preview`; its switch on: `--dry-run false`, `--preview false` or `--skip-publish=false` is a
+  publish) and a tool's `--help` run (`-h` too, but not as an option's value: `--label -h`), and a
+  package's own script (`npm run release`) isn't read, as any script.
+- **Deleting your home folder waits on a card, in every mode.** `rm -rf ~`, `rm -rf "$HOME"`,
+  `rm -rf ~/*`, `rm -rf /`, `cd ~ && rm -rf *`, `find ~ -mindepth 1 -delete` and Python's `rmtree`
+  of it in `-c` code ran at once with yolo (with *Ask first*, only `rm -r` of exactly `/`, `~` or
+  `$HOME` asked). They wait for your OK now, however the line writes the home folder (its path,
+  `${HOME:?}`, `~/..`) and after a `cd`. A folder in it runs as before, as does removing empty
+  folders (`find ~ -type d -empty -delete`; not `! -empty` or `-empty -o …`, which delete the rest);
+  naming its dotfiles (`rm -rf ~/.*`) or handing it whole to another program (`find ~ -exec rm`,
+  `rsync --delete … ~/`) stays refused, as deleting your credentials.
+- **Editing another's PR waits on a card; your own runs.** `gh pr edit` ran at once on any PR. It
+  runs at once on a PR its tasks opened (named by its URL, its number with `--repo` or alone in its
+  folder, the one a plain `cd … &&` takes the line to too, but not in a line that may change its
+  remotes before its gh runs or where another command runs gh in a folder of its own, GH_REPO's when
+  a line gives it, or the PR of its own branch) or of a repository they created, and waits for your
+  OK on any other, as does a change of another's title, body or base through GitHub's API (a `PATCH`
+  of the PR; its state alone, a close or a reopen, runs) or MCP server (`update_pull_request`);
+  GraphQL's `updatePullRequest`, which names a PR by its node, waits. Labels and reviewers keep
+  running at once through the API and the MCP server. A private `gh repo create` runs at once and
+  becomes the task's own, and CI (`gh run`, `gh workflow`) runs at once, in either mode, as before.
+- **A push after a `.git` copied into the checkout waits on a card.**
+  `cp -r ../prod/.git . && git push` (or a folder copied over the checkout,
+  `rsync -a ../template/ .`, an archive extracted there, then a push that names no branch or `HEAD`)
+  pushed the copied repository's checked-out branch, its main, while the floor read the branch from
+  the checkout as it was before the line ran (0.1.76 too). Its branch isn't known then: it waits for
+  your OK on a card showing the line. A copy elsewhere (`cp -r src/ build/`) runs as before.
+- **Refusals say what to do instead.** A name the shell makes (`g${X}it`) says to name the program
+  as itself; git configuration that runs a command says to run git without it (a pager, an editor or
+  `ssh` given plain words runs); a line Chief of Staff failed to check says it is Chief of Staff's
+  own error, not "write it plainly". A new repository's first push after `;`s
+  (`cd new; git init; …; git push -u origin main`) says it waits because a step that fails leaves
+  the rest to run elsewhere, and that joined with `&&` it runs, not "a repository your tasks didn't
+  create". A file-tool write in your checkout names the worker's own worktree of it when it has one,
+  not `add_repo`; a move whose paths can't be read says to use `mv`; a repository's agent settings
+  say to put the change in the report or the PR's description. The Router no longer tells you to
+  allow a card for a request it refused: nothing reached a worker, so no card exists yet.
+- **A card says what the worker wants and why it waits, not what the worker should do.** The new
+  cards' reasons were the worker's own instructions: a write outside its folders read "your working
+  directory … add_repo gives you a worktree", a push whose branch can't be told "(name the branch
+  itself)", a GraphQL query from a file "written in the command itself…", a repository created
+  without a visibility "(add --private)". They read "writing outside its folders", "a push whose
+  branch the floor can't tell from the line", "a GraphQL request whose query its card can't show"
+  and "(it may be public)" now, and every card speaks of the worker ("its tasks", "not its own"),
+  not to it. The worker's refusal keeps what to do instead.
+
 ## 0.1.76 (2026-12-17)
 
 - **Review requests there too.** Coming from 0.1.74, a review request in a repository your

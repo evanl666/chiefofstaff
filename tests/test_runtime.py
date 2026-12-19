@@ -457,7 +457,7 @@ async def test_a_slow_permission_check_does_not_hold_up_the_rest(tmp_path, monke
     )
     worker_id = json.loads(result.text_result_for_llm)["session_id"]
 
-    def slow(row, request, writable=None, lifted=False) -> str | None:
+    def slow(row, request, writable=None, lifted=False, own=None) -> str | None:
         time.sleep(0.5)
         return None
 

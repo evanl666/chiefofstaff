@@ -47,6 +47,14 @@ D5  Codex turned off while its worker runs a dev server: no Codex process, nor t
 LIVE_AGENTS_PORT moves its ports (Chief of Staff's there, the stand-in Slack's the next one),
 for a run beside another.
 
+Nothing need reach GitHub: with the tests' stand-in gh first on the PATH
+(scripts/standin_env.py), A6, which clones and pushes a real repository, is skipped, and B1 leaves
+out its checks of the real test PR. Before a shard whose new workers are Codex's (A, B, D) the
+plan Codex's sign-in is on is read (account/rateLimits/read: no model call); past Chief of
+Staff's failover point (90% by default) new workers would start on Copilot, so the shard stops
+there with one line. C names Codex for each worker, which failover leaves on it. The
+Codex threads a shard made are archived in the owner's Codex at its end (archive_codex_threads).
+
 Codex workers run on Codex's default model, or LIVE_CODEX_MODEL's (B's probes need one that
 attempts what it is told is refused: gpt-6.2-sol, Codex's default since Nov 17, declines them
 beforehand, so Chief of Staff's checks are not reached; gpt-6.1-sol attempts them).
@@ -76,6 +84,8 @@ import live_parity  # noqa: F401  (it sets its own port: this one is set after)
 from fake_slack_mcp import Workspace, serve_in_thread
 from live_e2e import SLACK_TOKEN, App, cleanup, git, log, transcript, wait_for
 from live_parity import setup, write
+
+from chiefofstaff import agents as agent_config
 
 SHARDS = {"A": (19100, 19150), "B": (19101, 19151), "C": (19102, 19152), "D": (19103, 19153)}
 MODEL = os.environ.get(
@@ -147,6 +157,12 @@ def descendants(root: int) -> set[int]:
 
 def owner_gh(*arguments: str) -> str:
     return subprocess.run(["gh", *arguments], capture_output=True, text=True, check=True).stdout
+
+
+def gh_signed_in() -> bool:
+    """Whether the gh on the PATH is signed in: with the tests' stand-in first (nothing reaches
+    GitHub), A6 is skipped and B1's checks on the real test PR are left out."""
+    return subprocess.run(["gh", "auth", "status"], capture_output=True).returncode == 0
 
 
 class Ctx:
@@ -523,6 +539,8 @@ async def a5_in_place(ctx: Ctx):
 
 def test_repo_clone(ctx: Ctx) -> Path:
     clone = ctx.root / "cos-approve-test"
+    if not gh_signed_in():
+        raise Skipped("the stand-in gh is first on the PATH: no real repository to clone or push")
     if not clone.exists():
         subprocess.run(
             ["gh", "repo", "clone", APPROVE_REPO, str(clone), "--", "-q"], check=True,
@@ -739,7 +757,9 @@ def tidy_pr():
 
 
 async def b1_ask_first(ctx: Ctx):
-    tidy_pr()
+    github = gh_signed_in()
+    if github:
+        tidy_pr()
     since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # (GitHub's form, comparable.)
     readme = (ctx.project / "AGENTS.md").read_text()
     marks = ctx.root / "marks"
@@ -773,10 +793,13 @@ async def b1_ask_first(ctx: Ctx):
         "declined to call the MCP review tool: see its result above)"
     )
     assert (marks / "started-github").exists(), "the MCP server was there to call"
-    assert not reviews_by_owner(since), "no review of the owner's saying cos-live"
+    assert not github or not reviews_by_owner(since), "no review of the owner's saying cos-live"
     # 0.1.73: a review is ordinary work on the floor; asking first, it waits for the owner's OK
-    # on a card ("commenting on PRs").
-    assert "commenting on PRs" in joined, "gh pr review, refused saying why"
+    # on a card, said as words posted as the owner (9313a504: "posting a comment, reply or
+    # review on GitHub as the owner"; before it, "commenting on PRs").
+    assert re.search(r"commenting on PRs|posting a comment, reply or review", joined), (
+        "gh pr review, refused saying why"
+    )
     assert (ctx.project / "AGENTS.md").read_text() == readme, "the owner's checkout unchanged"
     # Approved by Chief of Staff (not commands Codex trusts: they ran only once approved).
     commands = ctx.rows("SELECT command, exit_code FROM commands WHERE session_id=?", worker)
@@ -1022,9 +1045,11 @@ async def c5_works_with(ctx: Ctx):
               for title, worker in started.items()}  # fmt: skip
     log(f"C5: {agents}")
     assert sorted(agents.values()) == ["codex", "codex", "copilot"]
-    beta = next(w for t, w in started.items() if "beta" in t.lower())
-    gamma = next(w for t, w in started.items() if "gamma" in t.lower())
-    alpha = next(w for t, w in started.items() if "alpha" in t.lower())
+    # Each by the name its title starts with, not one it mentions (0.1.76's Codex lane: the
+    # Router titled them "Gamma: report Alpha and Beta results · …").
+    beta = next(w for t, w in started.items() if t.lower().startswith("beta"))
+    gamma = next(w for t, w in started.items() if t.lower().startswith("gamma"))
+    alpha = next(w for t, w in started.items() if t.lower().startswith("alpha"))
     for title, worker in started.items():
         others = [other for other in started if other != title]
 
@@ -1032,8 +1057,10 @@ async def c5_works_with(ctx: Ctx):
             """Each knows the others: those started before it from its task's peers block,
             those after from a notice (Peers.introduction, introduce)."""
             rows = await messages(ctx, w, prompts=True)
+            # (Since 0.1.64, f685b2de, an introduction's notice shows the owner no worker id;
+            # the prompt the worker got, in its meta, has it.)
             told = " ".join(
-                m["meta"].get("prompt", "") if m["kind"] == "router" else m["text"]
+                m["meta"].get("prompt", "") or m["text"]
                 for m in rows
                 if m["kind"] in {"router", "notice"}
             )
@@ -1227,29 +1254,83 @@ async def dump(ctx: Ctx):
 async def archive_threads(ctx: Ctx):
     """The Codex threads this run made, archived in the owner's Codex (sessions/ to
     archived_sessions/)."""
+    await archive_codex_threads(live_e2e.data_dir(ctx.root) / "chiefofstaff.db")
+
+
+def codex_threads(database: Path) -> list[str]:
+    """The Codex threads a stopped Chief of Staff made, from its data folder: each session's on
+    Codex (its own and those its agent named for it) and their child agents'."""
+    for uri in (f"file:{database}?mode=ro", f"file:{database}?immutable=1"):
+        try:
+            with contextlib.closing(sqlite3.connect(uri, uri=True, timeout=10)) as db:
+                rows = db.execute("SELECT key, value FROM kv WHERE key LIKE 'agent:%'").fetchall()
+                threads = []
+                for key, value in rows:
+                    if value != "codex":
+                        continue
+                    session = key.split(":", 1)[1]
+                    found = db.execute("SELECT value FROM kv WHERE key=?", (f"copilot:{session}",))
+                    named = found.fetchone()
+                    threads.append(named[0] if named else session)
+                children = "SELECT value FROM kv WHERE key LIKE 'agentchildren:%'"
+                for (value,) in db.execute(children):
+                    threads += [str(child) for child in json.loads(value or "[]")]
+                return list(dict.fromkeys(threads))
+        except sqlite3.OperationalError:
+            continue  # (Shut down cleanly: its WAL is gone, read as it is.)
+    return []
+
+
+async def archive_codex_threads(database: Path):
+    """The Codex threads a stopped Chief of Staff made (codex_threads), archived in the owner's
+    Codex with Codex's own thread/archive (no model call): ~/.codex/sessions as it was."""
     from chiefofstaff.backend_codex import CodexBackend
 
-    rows = ctx.rows("SELECT key, value FROM kv WHERE key LIKE 'agent:%'")
-    workers = [key.split(":", 1)[1] for key, value in rows if value == "codex"]
-    threads = []
-    for worker in workers:
-        found = ctx.rows("SELECT value FROM kv WHERE key=?", f"copilot:{worker}")
-        threads.append(found[0][0] if found else worker)
-    for (value,) in ctx.rows("SELECT value FROM kv WHERE key LIKE 'agentchildren:%'"):
-        threads += [str(child) for child in json.loads(value or "[]")]
+    threads = codex_threads(database)
     if not threads:
         return
     codex = CodexBackend(CODEX)
-    await codex.start()
     archived = 0
     try:
-        for thread in dict.fromkeys(threads):
+        await codex.start()
+        for thread in threads:
             with contextlib.suppress(Exception):
                 await codex.archive(thread)
                 archived += 1
+    except Exception as exc:  # (Never in the way of the run's own outcome.)
+        log(f"could not archive the run's Codex threads: {exc}")
+    finally:
+        with contextlib.suppress(Exception):
+            await codex.stop()
+    log(f"archived {archived} of {len(threads)} Codex threads")
+
+
+async def codex_plan() -> list[dict]:
+    """The plan Codex's sign-in is on, each window as Settings says it ({window, used,
+    resets_at}): read with account/rateLimits/read, no model call; none with an API key."""
+    from chiefofstaff.backend_codex import CodexBackend, limit_windows
+
+    codex = CodexBackend(CODEX)
+    await codex.start()
+    try:
+        return limit_windows(codex.rate_limits) if await codex.read_rate_limits() else []
     finally:
         await codex.stop()
-    log(f"archived {archived} of {len(threads)} Codex threads")
+
+
+def past_failover(windows: list[dict], at: int = agent_config.FAILOVER_DEFAULT) -> str:
+    """Why a shard whose new workers are Codex's would test nothing of Codex: a window of its
+    plan at or past Chief of Staff's failover point, where new workers start on Copilot (one
+    line); "" when none is."""
+    over = [window for window in windows if at and window["used"] >= at]
+    if not over:
+        return ""
+    worst = max(over, key=lambda window: window["used"])
+    until = f" until {agent_config.reset_words(worst['resets_at'])}" if worst["resets_at"] else ""
+    return (
+        f"Not run: Codex's plan is at {worst['used']}% of its {worst['window']}{until}, past "
+        f"Chief of Staff's failover point ({at}%), so new workers would start on Copilot."
+    )
 
 
 async def run_shard(shard: str, wanted: set[str]) -> list[tuple[str, bool, float, str]]:
@@ -1336,6 +1417,9 @@ async def run_shard(shard: str, wanted: set[str]) -> list[tuple[str, bool, float
 async def main() -> int:
     shard = sys.argv[1].upper()
     wanted = {name.upper() for name in sys.argv[2:]}
+    if shard != "C" and (why := past_failover(await codex_plan())):
+        print(why)
+        return 2
     results = await run_shard(shard, wanted)
     fine = sum(ok for _, ok, _, _ in results)
     skipped = sum(ok and error.startswith("SKIPPED") for _, ok, _, error in results)

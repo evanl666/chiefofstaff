@@ -132,6 +132,7 @@ CLAUDE = Capabilities(
 OLDEST_CLAUDE = "2.1.317"
 NEWEST_TESTED_CLAUDE = "2.1.335"
 UPDATE_CLAUDE = "`claude update`"
+PACKAGE_CLAUDE = "@anthropic-ai/claude-code"
 # What to do where a build's check found an action not asking first (claude_check).
 CHECK_FIX = f"Update Claude Code with {UPDATE_CLAUDE}."
 # The Agent SDK versions this release was tested with (the extra pins them too).
@@ -402,6 +403,19 @@ def tested(version: str) -> bool:
     found = release(version)
     oldest, newest = release(OLDEST_CLAUDE) or (), release(NEWEST_TESTED_CLAUDE) or ()
     return found is not None and oldest <= found and found[:3] <= newest[:3]
+
+
+def known_to_work(version: str) -> str:
+    """What a build newer than those tested adds where its check keeps its workers off it (or
+    could not run): the newest version this release was tested with, and how npm installs it,
+    as no update may fix it yet ("" for a version tested, older, or not told)."""
+    found, newest = release(version), release(NEWEST_TESTED_CLAUDE) or ()
+    if found is None or found[:3] <= newest[:3]:
+        return ""
+    return (
+        f" Claude Code {NEWEST_TESTED_CLAUDE} is the newest version known to work (with npm: "
+        f"`npm install -g {PACKAGE_CLAUDE}@{NEWEST_TESTED_CLAUDE}`)."
+    )
 
 
 def ask_first_refusal(checked: dict | None) -> str:
@@ -3792,6 +3806,8 @@ class ClaudeWorker:
                 resolved_path=resolved,
                 diff="",
                 intention="",
+                # (What it writes, for the owner's card and their OK of that very write: R4.)
+                content=json.dumps(arguments, sort_keys=True, ensure_ascii=False, default=str),
                 can_offer_session_approval=False,
                 tool_call_id=call,
                 tool_name=name,

@@ -58,6 +58,7 @@ from . import (
     rules,
     selfdm,
     settings_guard,
+    shellenv,
     threads,
     updates,
 )
@@ -98,6 +99,7 @@ from .backend import (
     owner_tool_search,
     sandbox_supported,
     shell_init,
+    signs_gh_in,
     stop_background,
     switch_model,
 )
@@ -146,6 +148,7 @@ from .policy import (
     checkout_of,
     checkout_reading,
     owners_checkouts,
+    run_folder,
     within,
 )
 from .provenance import ALIVE_EVERY, RUNS_KEPT, Provenance, log_of, runs_of
@@ -429,6 +432,8 @@ COPILOT_RETRY = float(os.environ.get("CHIEFOFSTAFF_COPILOT_RETRY", "30"))
 # How often a plan's figures are read again where an agent says them without a model call
 # (Copilot's quota, Codex's rate limits, Claude's /usage): read_plans (seconds).
 PLANS_EVERY = float(os.environ.get("CHIEFOFSTAFF_PLANS_EVERY", "300"))
+# Desktop notifications that didn't show in a row before the owner is told on Home (notified).
+NOTIFY_TOLD_AFTER = 3
 # How long Claude's plan may take to read where none of its processes runs (one is started for
 # it: Runtime.plan_read_alone), Usage waiting for it.
 PLAN_ALONE_SECONDS = 45.0
@@ -890,7 +895,7 @@ class Runtime:
         bus: Bus,
         *,
         backend_factory: Callable[[Settings], AgentBackend] = default_backend,
-        notifier: Callable[[str, str], Awaitable[None]] = mac_notification,
+        notifier: Callable[[str, str], Awaitable[str | None]] = mac_notification,
         slack: SlackSource | None = None,
         github: GitHubSource | None = None,
         watch: WatchConfig | None = None,
@@ -899,6 +904,8 @@ class Runtime:
         self.bus = bus
         self.backend_factory = backend_factory
         self.notifier = notifier
+        # Desktop notifications that didn't show, one after another (notified).
+        self.notify_failing = 0
         self.slack = slack or SlackSource(store, self)
         self.github = github or GitHubSource(store, self)
         self.watch = watch or WatchConfig.from_env()
@@ -4962,22 +4969,50 @@ class Runtime:
             caches.rust_project, self.project_folders(row)
         )
 
-    async def apply_cache_env(self, row: dict, session: Any):
-        """A sandboxed worker's shell gets its tools pointed at its caches: an init script
-        Copilot sources before each of its commands (set at every open, created or resumed)."""
-        path = await self.cache_script(row)
+    async def apply_shell_script(self, row: dict, session: Any, sandbox: Any = None):
+        """A Copilot worker's shell gets its init script (shell_script), which Copilot sources
+        before each of its commands (set at every open, created or resumed). `sandbox`: its
+        session's sandbox_config, a worker's or its shepherd step's."""
+        path = await self.shell_script(row, COPILOT_AGENT, sandbox)
         try:
             if path is not None and not await shell_init(session, [str(path)]):
-                logger.warning("Worker %s's tools could not be given their caches", row["id"])
+                logger.warning("Worker %s's shell could not be given its init script", row["id"])
         except Exception:
-            logger.warning("Worker %s's tools could not be given their caches", row["id"],
+            logger.warning("Worker %s's shell could not be given its init script", row["id"],
                            exc_info=True)  # fmt: skip
 
-    async def cache_script(self, row: dict) -> Path | None:
+    async def shell_script(self, row: dict, agent: str, sandbox: Any = None) -> Path | None:
+        """A worker's init script, which its agent sources before each of its commands
+        (Copilot's session init scripts, Claude's CLAUDE_ENV_FILE): a sandboxed worker's
+        (`sandbox`: its session's) points its tools at its caches (cache_script), and every
+        worker's unsets the owner's GitHub and Slack credentials in Chief of Staff's environment
+        (shellenv), which its agent keeps. None when it has neither, or could not be made."""
+        names = shellenv.hidden(os.environ)
+        if agent == COPILOT_AGENT and sandbox is not None and signs_gh_in(sandbox):
+            # Copilot's sandbox signs gh in: not with the owner's token, with its stand-in.
+            names = [name for name in names if name != shellenv.SANDBOX_STAND_IN]
+        unset = shellenv.unset(names)
+        lines = f"{shellenv.SAID}\n{unset}\n" if unset else ""
+        if sandbox is not None:
+            return await self.cache_script(row, lines)
+        if not lines:
+            return None
+        try:
+            return await asyncio.to_thread(
+                caches.write_script, self.cache_scripts, row["id"], lines
+            )
+        except Exception:
+            logger.warning("Worker %s's shell could not be given its init script", row["id"],
+                           exc_info=True)  # fmt: skip
+            return None
+
+    async def cache_script(self, row: dict, more: str = "") -> Path | None:
         """A sandboxed worker's init script, which points its tools at its caches (made at every
-        open; its temporary folder and links first): its path, None when it could not be made.
-        Workers' caches are filled from the owner's soon after."""
+        open; its temporary folder and links first), and then has `more`: its path, None when it
+        could not be made. Workers' caches are filled from the owner's soon after."""
         found = self.cache_plan(row)
+        if more:
+            found = replace(found, text=found.text + more)
         path = None
         try:
             path = await asyncio.to_thread(caches.prepare, found, row["id"], self.cache_scripts)
@@ -5220,12 +5255,7 @@ class Runtime:
         has none (one is tried once a repository: one that could not be made is not tried
         again)."""
         command = getattr(request, "full_command_text", "") or ""
-        folder = str(
-            getattr(request, "resolved_working_directory", None)
-            or getattr(request, "cwd", None)
-            or row["cwd"]
-            or ""
-        )
+        folder = run_folder(row, request)
         shell = str(getattr(request, "shell", "") or "")
         try:
             async with self.states[row["id"]].checkouts:
@@ -7824,7 +7854,11 @@ class Runtime:
         if unrun := self.check_unrun(name):
             if not (refused.get("acting") or wanted()):
                 return {}  # (Workers acting on their own run on a version tested meanwhile.)
-            return {"status": agents.UNCHECKED, "said": f"{unrun}. It's tried again by itself."}
+            known = agents.known_to_work(name, getattr(backend, "cli_version", "") or "")
+            return {
+                "status": agents.UNCHECKED,
+                "said": f"{unrun}. It's tried again by itself.{known}",
+            }
         why = refused.get("acting") or ""
         limited = getattr(backend, "limit_refusal", None)
         if why and callable(limited) and why == limited():
@@ -8933,11 +8967,12 @@ class Runtime:
             if (
                 agent == "claude"
                 and row["role"] == WORKER
-                and options.get("sandbox")
-                and (script := await self.cache_script(row))
+                and not placed
+                and (script := await self.shell_script(row, agent, options.get("sandbox")))
             ):
-                # Its commands' caches, as a Copilot worker's: the same init script, which
-                # Claude sources before each command (CLAUDE_ENV_FILE).
+                # Its init script, as a Copilot worker's (a sandboxed one's caches, the owner's
+                # GitHub and Slack credentials unset), which Claude sources before each command
+                # (CLAUDE_ENV_FILE).
                 options["env_file"] = str(script)
         # A helper's fresh run on another agent has an id of its own (Tools.rerun_special).
         rerun = self.store.get(f"rerun:{row['id']}") if create and agent != COPILOT_AGENT else ""
@@ -9048,9 +9083,10 @@ class Runtime:
                     f"“{row['title']}” wasn't opened, so that none of its commands runs without "
                     f"Chief of Staff's checks: {exc}"
                 ) from exc
-        if agent == COPILOT_AGENT and row["role"] == WORKER and "sandbox_config" in options:
-            # (A worker's sandbox, or its shepherd step's.)
-            await self.apply_cache_env(row, session)
+        if agent == COPILOT_AGENT and row["role"] == WORKER and self.special(row) not in TOOLLESS:
+            # Its init script: a sandbox's caches (a worker's, or its shepherd step's), and the
+            # owner's GitHub and Slack credentials unset.
+            await self.apply_shell_script(row, session, options.get("sandbox_config"))
         session_id = row["id"]
         loop = self.loop or asyncio.get_running_loop()
 
@@ -14219,7 +14255,41 @@ class Runtime:
             toast["draft_id"] = draft_id
         self.bus.publish("toast", {**toast, "urgent": urgent})
         if self.store.settings().mac_notifications:
-            self.background(self.notifier(title, text))
+            self.background(self.notified(title, text))
+
+    async def notified(self, title: str, text: str):
+        """A desktop notification, its outcome said once a streak (r77-notify-timeout: each one
+        that didn't show was a traceback in the log): the first that doesn't show in a line, and
+        the owner told once on Home after NOTIFY_TOLD_AFTER in a row; one that shows again, in a
+        line."""
+        why = await self.notifier(title, text)
+        if not why:
+            if self.notify_failing:
+                logger.info("macOS notifications show again.")
+            self.notify_failing = 0
+            return
+        self.notify_failing += 1
+        if self.notify_failing == 1:
+            logger.warning(
+                "macOS notifications aren't showing (%s); said once until one shows.", why
+            )
+        else:
+            logger.debug("macOS notification not shown: %s", why)
+        if self.notify_failing == NOTIFY_TOLD_AFTER:
+            self.owner_notice(
+                f"Desktop notifications aren't showing on this Mac (the last {NOTIFY_TOLD_AFTER} "
+                "didn't get through). Everything is still here on the page; you can turn them off "
+                "in Settings → General.",
+                settings="general",
+            )
+
+    def owner_notice(self, text: str, settings: str = ""):
+        """A note for the owner on Home (the Router's chat), said once: its line opens to the
+        whole note, wrapped (P77-1: one cut line, the rest only in a tooltip a touch screen
+        can't show; as P75-1's notes), with Open Settings on `settings`' page."""
+        if router := self.store.get("router_id"):
+            meta = {"note": True, **({"settings": settings} if settings else {})}
+            self.add_message(router, "notice", text, meta)
 
     # Periodic jobs
 

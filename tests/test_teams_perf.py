@@ -5,8 +5,8 @@ reads by key is what it reads when they are the only requests, and it costs abou
 then, measured in the same process (Past teams' count comes from a read of the rest in the
 background, a short chunk at a time); then the snapshot's teams cost what 0.1.56's did
 (unchanged, and after one task changes); a team's page and a page of past teams are quick (the
-latter's own reads counted, past the list of tasks every view reads, which reads each of its rows
-once); every read is by a key or an index, whatever a reused worker's other exchanges."""
+latter's own reads counted, past the list of tasks every view reads, which reads only what it
+shows); every read is by a key or an index, whatever a reused worker's other exchanges."""
 
 import asyncio
 import json
@@ -25,9 +25,10 @@ PAST, PAST_PARTS, UNRELATED, TASKS, MESSAGES = 5000, 3, 250, 20_000, 60_000
 # What a page of past teams may read on its own, in SQLite's steps: a page's worth (PAST_READ
 # owner messages by their index, its teams' keys), about 2,500 here, never the history.
 PAGE_STEPS = 10_000
-# What the list of tasks every view starts from (TaskBook.listed) may read for each row of the
-# tables it looks in, tasks and kv: a pass over them, about 36 here, never one per pair.
-LISTED_STEPS = 100
+# What the list of tasks every view starts from (TaskBook.listed) may read, in SQLite's steps:
+# what it shows (60 tasks here, about 6,600), never the history (0.1.76 read every task and key
+# of the store: 1,780,000 here).
+LISTED_STEPS = 20_000
 
 
 def cpu() -> float:
@@ -273,13 +274,12 @@ async def test_teams_cost_a_snapshot_what_0156s_did_with_a_large_history(harness
     first = lite.page(team)
     assert len(first["items"]) == 50 and first["next"]
     assert page <= 20.0 * pace, f"a team's page: {page:.1f} ms"
-    # A page of past teams. It starts from the list of tasks every view reads (TaskBook.listed:
-    # the state's own read, a pass over 20,000 tasks and the keys here, nearly all of what RC1's
-    # CI took, 21.3 ms against 20 on a busy runner): that list reads each of those rows once;
-    # what the page reads past it is a page's worth, counted (SQLite's steps: the same on any
-    # machine), and takes no time to speak of.
-    rows = harness.store.value("SELECT (SELECT count(*) FROM tasks) + (SELECT count(*) FROM kv)")
-    assert steps(harness.store, runtime.tasks.listed) <= LISTED_STEPS * rows
+    # A page of past teams. It starts from the list of tasks every view reads (TaskBook.listed),
+    # which reads what it shows, by index (0.1.76's read every task and key here: nearly all of
+    # what RC1's CI took, 21.3 ms against 20 on a busy runner); what the page reads past it is a
+    # page's worth, counted (SQLite's steps: the same on any machine), and takes no time to
+    # speak of.
+    assert steps(harness.store, runtime.tasks.listed) <= LISTED_STEPS
     tasks_now = runtime.tasks.listed()
     with monkeypatch.context() as patched:
         patched.setattr(runtime.tasks, "listed", lambda **_: tasks_now)

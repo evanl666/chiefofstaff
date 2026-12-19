@@ -28,10 +28,13 @@ from chiefofstaff.store import Store
 
 
 def approve(said: str = "ok", folder: Path | None = None):
-    """The owner finishing a stand-in's sign-in in their browser (or failing to)."""
+    """The owner finishing a stand-in's sign-in in their browser (or failing to). Their answer
+    arrives whole (written aside, then moved in): the stand-in reads it the moment it is there,
+    and an empty one as "ok"."""
     home = folder or Path(os.environ["FAKE_CODEX_HOME"])
     home.mkdir(parents=True, exist_ok=True)
-    (home / "approve").write_text(said)
+    (home / "approve.part").write_text(said)
+    (home / "approve.part").replace(home / "approve")
 
 
 def alive(pid: int) -> bool:

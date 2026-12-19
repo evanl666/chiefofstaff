@@ -261,6 +261,10 @@ class Store:
         self.db.executescript("""
         CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, value TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        -- When each task's PR Prepared for you was over, for those over since a time (the list
+        -- of tasks every view reads, TaskBook.listed): those keys stay, a task's ever.
+        CREATE INDEX IF NOT EXISTS keptover_by_time ON kv(value, key)
+            WHERE substr(key, 1, 9)='keptover:';
         CREATE TABLE IF NOT EXISTS sessions (
             id TEXT PRIMARY KEY, role TEXT NOT NULL, title TEXT NOT NULL,
             status TEXT NOT NULL, cwd TEXT NOT NULL DEFAULT '',
@@ -314,6 +318,8 @@ class Store:
         );
         CREATE INDEX IF NOT EXISTS tasks_by_session ON tasks(session_id, created_at);
         CREATE INDEX IF NOT EXISTS tasks_by_status ON tasks(status);
+        -- Those ended since a time, for the list of tasks every view reads (TaskBook.listed).
+        CREATE INDEX IF NOT EXISTS tasks_by_end ON tasks(ended_at);
         CREATE TABLE IF NOT EXISTS runs (
             id TEXT PRIMARY KEY, task_id TEXT NOT NULL, session_id TEXT NOT NULL,
             status TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '',

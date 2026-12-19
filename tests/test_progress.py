@@ -1075,6 +1075,68 @@ async def test_workers_write_a_cache_of_their_own_and_read_the_owners(tmp_path, 
     assert str(home / "Library/Jupyter/runtime") in policy.denied, "denied before it exists"
 
 
+@pytest.mark.parametrize("sandboxed", [False, True], ids=["unsandboxed", "sandboxed"])
+async def test_a_copilot_workers_commands_never_see_the_owners_github_or_slack_tokens(
+    tmp_path, monkeypatch, sandboxed
+):
+    """0.1.77 (QA, again in 0.1.76): a GitHub or Slack token in the environment Chief of Staff
+    started in reached a Copilot worker's commands as it was (1.0.126 and 1.0.112, checked:
+    unsandboxed, every one; sandboxed, Slack's, a token by its form, and gh's in a sandbox that
+    doesn't sign gh in, a shepherd step's). The Copilot CLI keeps them (it may sign in with
+    one); the init script it sources before each command, given at every open, unsets them. A
+    sandbox that signs gh in leaves the owner's out and gives gh a stand-in of its own in
+    GH_TOKEN, which stays."""
+    from chiefofstaff.backend import StepSandboxPolicy
+
+    github = "ghp_" + "a1B2" * 9
+    tokens = {
+        "GH_TOKEN": github,
+        "GITHUB_TOKEN": github,
+        "GH_ENTERPRISE_TOKEN": github,
+        "SLACK_BOT_TOKEN": "xoxb-" + "fake-" * 3,  # (Built: whole, gitleaks reads a key.)
+        "HOMEBREW_GITHUB_API_TOKEN": github,  # By its form.
+    }
+    for name, value in tokens.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PLAIN_SETTING", "kept")
+    harness = Harness(tmp_path / "data", Settings(worker_sandbox=sandboxed))
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Build")
+
+    def seen(script: str, given: dict) -> dict:
+        # What a command sees, Copilot's bash having sourced the script first.
+        shown = "; ".join(f'echo "{name}=${{{name}-}}"' for name in [*tokens, "PLAIN_SETTING"])
+        done = subprocess.run(
+            ["/bin/bash", "--norc", "--noprofile", "-c", f". {shlex.quote(script)}; {shown}"],
+            env=given, capture_output=True, text=True, check=True,
+        )  # fmt: skip
+        return dict(line.split("=", 1) for line in done.stdout.splitlines())
+
+    (scripts,) = harness.session(worker).shell_scripts
+    given = dict(os.environ)
+    if sandboxed:  # Copilot's sandbox: gh's tokens left out, its stand-in given to gh.
+        given = {k: v for k, v in given.items() if k not in {"GH_TOKEN", "GITHUB_TOKEN"}}
+        given["GH_TOKEN"] = "stand-in"
+    hidden = dict.fromkeys(tokens, "") | ({"GH_TOKEN": "stand-in"} if sandboxed else {})
+    assert seen(scripts[0], given) == hidden | {"PLAIN_SETTING": "kept"}
+    if sandboxed:
+        assert "npm_config_cache" in Path(scripts[0]).read_text(), "with its caches"  # noqa: ASYNC240
+        # A shepherd step's sandbox signs no gh in: the owner's GH_TOKEN reached its commands.
+        row = harness.store.session(worker)
+        step = StepSandboxPolicy(readwrite=(str(tmp_path),), credentials=False)
+        script = await runtime.shell_script(row, "copilot", runtime.connected().sandbox(step))
+        assert script is not None
+        assert seen(str(script), dict(os.environ)) == dict.fromkeys(tokens, "") | {
+            "PLAIN_SETTING": "kept"
+        }
+    await harness.session(worker).send("Go on")
+    runtime.states[worker].handle = None
+    await runtime.session_for(worker)
+    assert harness.client.resumed and harness.session(worker).shell_scripts == [scripts], (
+        "given again when resumed"
+    )
+
+
 async def test_sandboxed_workers_get_only_the_owners_files_chief_of_staff_names(
     tmp_path, monkeypatch
 ):

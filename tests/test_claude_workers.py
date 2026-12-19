@@ -1956,6 +1956,56 @@ async def test_a_sandboxed_claude_workers_commands_use_its_own_caches(
         await runtime.stop()
 
 
+@pytest.mark.parametrize("sandboxed", [False, True], ids=["unsandboxed", "sandboxed"])
+async def test_a_claude_workers_commands_never_see_the_owners_github_or_slack_tokens(
+    tmp_path, claude_on_path, monkeypatch, sandboxed
+):
+    """0.1.77 (QA, again in 0.1.76): a GitHub or Slack token in the environment Chief of Staff
+    started in reached a Claude worker's commands as it was. Claude's own process keeps them (an
+    MCP server of the owner's may sign in with one); the init script it sources before each
+    command (CLAUDE_ENV_FILE) unsets them, a sandboxed worker's with its caches. The rest of the
+    environment is as it was."""
+    github = "ghp_" + "a1B2" * 9
+    tokens = {
+        "GH_TOKEN": github,
+        "GITHUB_TOKEN": github,
+        "COPILOT_GITHUB_TOKEN": github,
+        "SLACK_BOT_TOKEN": "xoxb-" + "fake-" * 3,  # (Built: whole, gitleaks reads a key.)
+        "HOMEBREW_GITHUB_API_TOKEN": github,  # By its form.
+    }
+    for name, value in tokens.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("PLAIN_SETTING", "kept")
+    names = [*tokens, "PLAIN_SETTING"]
+    show = tmp_path / "show.sh"
+    show.write_text("".join(f'echo "{name}=${{{name}-}}"\n' for name in names))
+    command = f"sh {shlex.quote(str(show))} > seen"
+    starts = tmp_path / "starts.jsonl"
+    monkeypatch.setenv("FAKE_CLAUDE_STARTS", str(starts))
+    if sandboxed:
+        monkeypatch.setitem(PASSED, "sandbox", "")
+    harness, runtime = await started(tmp_path, Settings(worker_sandbox=sandboxed))
+    runtime.sandbox_host = sandboxed
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        await runtime.connect_agent("claude")
+        result = await spawn_on(
+            harness, runtime, title="Look", agent="claude",
+            instructions=f"Run the shell command `{command}`. Report done: x",
+        )  # fmt: skip
+        worker = result["session_id"]
+        await until(lambda: harness.store.session(worker)["status"] == "done", 30)
+        (start,) = [json.loads(line) for line in starts.read_text().splitlines()]
+        assert start["environment"]["GH_TOKEN"] == github, "Claude's own process keeps them"
+        assert Path(start["env_file"]) == runtime.cache_scripts / worker / "init.sh"
+        seen = Path(harness.store.session(worker)["cwd"]) / "seen"
+        assert seen.read_text().splitlines() == [f"{name}=" for name in tokens] + [
+            "PLAIN_SETTING=kept"
+        ]
+    finally:
+        await runtime.stop()
+
+
 async def test_a_claude_worker_resuming_is_never_another_claude_window(
     tmp_path, claude_on_path, monkeypatch
 ):

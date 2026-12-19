@@ -640,3 +640,152 @@ def test_an_unknown_status_or_need_is_refused(tmp_path):
     with pytest.raises(ValueError, match="Invalid task status"):
         tasks.move(made["id"], "paused")
     assert tasks.get(made["id"])["status"] == "queued"
+
+
+# The list of tasks every view reads (TaskBook.listed), as v0.1.76 found it: by a pass over every
+# task (an OR of what to show) and over every key of the store (LIKE 'news:%'…), its answers the
+# reference for what the list shows now.
+V0176_SHOWN = """SELECT * FROM tasks WHERE (status IN ('queued','running','waiting','review')
+    OR (ended_at IS NOT NULL AND ended_at>=?)
+    OR (status='failed' AND ended_at>=?)
+    OR 'news:' || id IN (SELECT key FROM kv WHERE key LIKE 'news:%')
+    OR 'keptover:' || id IN (SELECT key FROM kv WHERE key LIKE 'keptover:%' AND value>=?))
+    AND NOT (status='done' AND result=?) AND session_id NOT IN ({helpers})
+    ORDER BY created_at"""
+V0176_FOLLOWED = """SELECT * FROM tasks WHERE status='done' AND (ended_at IS NULL OR ended_at<?)
+    AND result!=? AND session_id NOT IN ({helpers})
+    AND session_id IN (SELECT id FROM sessions WHERE closed_at IS NULL)
+    AND (session_id IN (SELECT session_id FROM subscriptions)
+        OR 'artifacts:' || id IN (SELECT key FROM kv WHERE key LIKE 'artifacts:%'))
+    ORDER BY created_at"""
+
+
+def listed_as_in_0176(book: TaskBook, include_ended_since: str = "") -> list[dict]:
+    from chiefofstaff.store import HELPERS, hours_ago, now
+    from chiefofstaff.tasks import ADOPTED, FAILED_KEPT_HOURS
+
+    since = include_ended_since or now()
+    failed = min(since, hours_ago(FAILED_KEPT_HOURS)) if include_ended_since else since
+    found = book.store.all(V0176_SHOWN.format(helpers=HELPERS), (since, failed, since, ADOPTED))
+    older = book.store.all(V0176_FOLLOWED.format(helpers=HELPERS), (since, ADOPTED))
+    known = {task["id"] for task in found}
+    kept = [task for task in older if task["id"] not in known and book.monitored(task)]
+    return sorted([*found, *kept], key=lambda task: task["created_at"]) if kept else found
+
+
+def stamp(days_ago: float) -> str:
+    from datetime import UTC, datetime, timedelta
+
+    return (datetime.now(UTC) - timedelta(days=days_ago)).isoformat()
+
+
+def a_history(store: Store, seed: int, tasks: int = 300) -> list[str]:
+    """Tasks of every status, ended or not, over 40 days (each made at a time of its own), on
+    workers open, closed and Chief of Staff's own; marks of news, of work kept over, of
+    artifacts, some for no task; follows. Its sessions' ids."""
+    import random
+
+    from chiefofstaff.tasks import ADOPTED, STATUSES
+
+    rnd = random.Random(seed)  # noqa: S311  (a fixed sample, not a secret)
+    sessions = [f"s{seed}-{n}" for n in range(12)]
+    for number, session in enumerate(sessions):
+        store.create_session(session, "worker", f"Worker {number}", "idle")
+        if number % 4 == 1:
+            store.execute("UPDATE sessions SET closed_at=? WHERE id=?", (stamp(1), session))
+    store.set(f"learner:{sessions[0]}", "1")
+    store.set(f"checker:{sessions[1]}", "1")
+    made = sorted(rnd.sample(range(40 * 24 * 3600), tasks), reverse=True)
+    rows = []
+    for number, seconds in enumerate(made):
+        status = rnd.choice(STATUSES)
+        ended = None if rnd.random() < 0.3 else stamp(rnd.uniform(0, 40))
+        result = ADOPTED if status == "done" and rnd.random() < 0.1 else f"Result {number}"
+        rows.append((f"t{seed:03x}{number:04x}", rnd.choice(sessions), f"Task {number}", status,
+                     result, stamp(seconds / 86400), stamp(seconds / 86400), ended))  # fmt: skip
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO tasks(id, session_id, title, status, result, created_at, updated_at, "
+            "ended_at) VALUES (?,?,?,?,?,?,?,?)",
+            rows,
+        )
+    ids = [row[0] for row in rows] + ["t9999999"]
+    for task_id in rnd.sample(ids, 40):
+        store.set(f"news:{task_id}", "{}")
+    for task_id in rnd.sample(ids, 40):
+        store.set(f"keptover:{task_id}", stamp(rnd.uniform(0, 20)))
+    for task_id in rnd.sample(ids, 40):
+        store.set(f"artifacts:{task_id}", "[]")
+    for session in rnd.sample(sessions, 5):
+        store.follow(f"slack:C0{seed}:1700000000.0001", session)
+    return sessions
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_the_list_of_tasks_shows_what_it_did(tmp_path, seed):
+    """Whatever finds them, the list of tasks every view reads shows what v0.1.76's did, in the
+    same order: those open or to review, those ended since a view's time (failed ones for a
+    week), those with news, those kept over, and accepted ones still followed up; never Chief of
+    Staff's own, nor the placeholder of a session adopted."""
+    book = TaskBook(Store(tmp_path / "data"))
+    a_history(book.store, seed)
+    book.monitored = lambda task: int(task["id"][-1], 16) % 3 != 0
+    for since in ("", stamp(1 / 24), stamp(3), stamp(10), stamp(50)):
+        now = book.listed(include_ended_since=since)
+        assert now == listed_as_in_0176(book, since), since
+        assert now or since == "", since
+
+
+def test_the_list_of_tasks_reads_what_it_shows_however_long_the_history(tmp_path):
+    """0.1.76's finding: the list of tasks every view reads (Home's state, the Router's handover,
+    Teams, the daily summary...) read every task and every key of the store, so each of those
+    reads grew with the history: 10 ms at 20,000 tasks, 40 ms at 80,000, on this machine. It
+    reads what it shows (and, for what an open worker still follows up, that worker's tasks):
+    with twenty times the history (closed workers, Chief of Staff's own helpers among them, their
+    tasks and those of open workers that follow nothing, their PRs kept over long ago, the keys
+    of the store), the same steps of SQLite, give or take an index a level deeper, and the same
+    tasks. (A task's artifacts, once declared, stay: each is one key's read.)"""
+    from test_teams_perf import steps
+
+    from chiefofstaff.tasks import ADOPTED, HELPER_KINDS
+
+    book = TaskBook(Store(tmp_path / "data"))
+    store = book.store
+    sessions = a_history(store, 1, tasks=400)
+    book.monitored = lambda task: True
+    followed = {row["session_id"] for row in store.all("SELECT session_id FROM subscriptions")}
+    closed = {row["id"] for row in store.all("SELECT id FROM sessions WHERE closed_at IS NOT NULL")}
+    quiet = [session for session in sessions if session not in closed | followed]
+    views = ("", stamp(3), stamp(10))
+
+    def read() -> tuple[list[list[str]], list[int]]:
+        shown = [[task["id"] for task in book.listed(include_ended_since=v)] for v in views]
+        return shown, [steps(store, lambda v=v: book.listed(include_ended_since=v)) for v in views]
+
+    shown, before = read()
+    old = stamp(60)
+    gone = [f"zs{n:06x}" for n in range(4000)]
+    homes = gone + quiet * 400
+    with store.db:
+        store.db.executemany(
+            "INSERT INTO sessions(id, role, title, status, created_at, updated_at, closed_at) "
+            "VALUES (?,?,?,?,?,?,?)",
+            [(session, "worker", "Old", "idle", old, old, old) for session in gone],
+        )
+        store.db.executemany(
+            "INSERT INTO tasks(id, session_id, title, status, result, created_at, updated_at, "
+            "ended_at) VALUES (?,?,?,?,?,?,?,?)",
+            [(f"tz{n:07x}", homes[n % len(homes)], "Old", ("done", "cancelled", "failed")[n % 3],
+              ADOPTED if n % 9 == 0 else "Done", old, old, old) for n in range(8000)],
+        )  # fmt: skip
+        store.db.executemany(
+            "INSERT INTO kv(key, value) VALUES (?,?)",
+            [(f"{kind}:tz{n:07x}", old)
+             for n in range(8000) for kind in ("keptover", "read", "req")]
+            + [(f"{HELPER_KINDS[n % len(HELPER_KINDS)]}:{session}", "1")
+               for n, session in enumerate(gone[::2])],
+        )  # fmt: skip
+    after_shown, after = read()
+    assert after_shown == shown
+    for view, was, now in zip(views, before, after, strict=True):
+        assert now <= 2 * was + 2_000, (view or "now", was, now)

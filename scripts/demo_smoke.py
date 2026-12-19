@@ -250,14 +250,20 @@ async def run(scheme: str):
             await research.get_by_role("button", name="Follow up", exact=True).click()
             await research.locator("textarea").fill("Add pricing for 50 seats")
             await research.get_by_role("button", name="Send").click()
-            await expect(page.locator(".toast", has_text="Sent to the worker.")).to_be_visible()
+            # Its own toast: the diff's "Comments sent to the worker." may still be up.
+            sent = page.locator(".toast", has_text=re.compile(r"^Sent to the worker\.$"))
+            await expect(sent).to_be_visible()
+            # Back with its worker's answer: its card was a result to accept before, so in review
+            # it proves nothing. Accept below waits for that answer, the board settled meanwhile
+            # (a card drawn again under the mouse holds off a click a moment).
             await expect(
-                page.locator("#panel .card.task.review", has_text="Compare feature-flag services")
+                page.locator("#panel .card.task.review", has_text="Done: Add pricing for 50 seats")
             ).to_be_visible(timeout=30000)
             log("followed up on a finished task; it came back for review")
 
             await fix.get_by_role("button", name="Accept").click()
-            await expect(page.locator("#panel .card.task.review")).to_have_count(2)
+            # The Accept's own answer: the count of cards changes as the follow-up's card goes,
+            # accepted or not.
             await expect(page.locator(".toast", has_text="Accepted.")).to_be_visible()
             log("accepted a result")
 

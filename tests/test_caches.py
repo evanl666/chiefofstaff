@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 from conftest import begins
 
-from chiefofstaff import caches, safefs
+from chiefofstaff import caches, safefs, shellenv
 
 # The real functions (tests' autouse fixture stubs them for every other test).
 SEED = caches.seed
@@ -900,3 +900,47 @@ def test_the_jvm_itself_takes_a_cache_path_with_a_space(tmp_path):
     ).stderr  # fmt: skip
     assert f"javax.net.ssl.trustStore = {store}" in shown, shown
     assert f"maven.repo.local = {tier / 'maven' / 'repository'}" in shown, shown
+
+
+def test_a_workers_shell_loses_only_the_owners_github_and_slack_credentials():
+    """What a worker's init script unsets (shellenv.hidden): gh's, Copilot's and Slack's tokens,
+    GitHub's and Slack's variables named as secrets, and a GitHub or Slack token under any name;
+    nothing a worker's tools need (SSH's agent, git's author and its numbered settings, GitHub
+    Actions' own variables), nor Chief of Staff's own (no agent has them)."""
+    github = "ghp_" + "a1B2" * 9
+    environ = {
+        # Fake values are built: written whole, gitleaks reads them as keys.
+        "GH_TOKEN": "01234567" * 5,  # A token of the old form (40 hex digits).
+        "GITHUB_ENTERPRISE_TOKEN": "x",
+        "COPILOT_GITHUB_TOKEN": github,
+        "GITHUB_PERSONAL_ACCESS_TOKEN": "x",
+        "SLACK_SIGNING_SECRET": "x",
+        "HOMEBREW_GITHUB_API_TOKEN": github,
+        "MY_PAT": "github_pat_" + "Ab1_" * 8,
+        "TEAM_HOOK": "https://hooks.slack.com/services/T0/B0/abc",
+        "CLONE_URL": f"https://x-access-token:{github}@github.com/o/r.git",
+        "npm_config_//registry/:_authToken": github,
+        "SSH_AUTH_SOCK": "/tmp/agent.sock",
+        "GIT_AUTHOR_NAME": "Owner",
+        "GITHUB_ACTIONS": "true",
+        "SLACK_CHANNEL": "C123",
+        "GIT_CONFIG_VALUE_0": github,
+        "CHIEFOFSTAFF_SLACK_USER_TOKEN": "xoxp-" + "fake-" * 3,
+        "TOKENIZERS_PARALLELISM": "false",
+    }
+    hidden = shellenv.hidden(environ)
+    assert hidden == sorted(
+        [
+            "GH_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "COPILOT_GITHUB_TOKEN",
+            "GITHUB_PERSONAL_ACCESS_TOKEN", "SLACK_SIGNING_SECRET", "HOMEBREW_GITHUB_API_TOKEN",
+            "MY_PAT", "TEAM_HOOK", "CLONE_URL", "npm_config_//registry/:_authToken",
+        ]
+    )  # fmt: skip
+    line = shellenv.unset(hidden)
+    assert "npm_config" not in line, "no shell can unset it (not an identifier)"
+    shown = subprocess.run(
+        ["/bin/sh", "-c", f'{line}; echo "[${{GH_TOKEN-}}][${{MY_PAT-}}][$SSH_AUTH_SOCK]"'],
+        env=environ, capture_output=True, text=True, check=True,
+    ).stdout  # fmt: skip
+    assert shown == "[][][/tmp/agent.sock]\n"
+    assert shellenv.unset([]) == ""

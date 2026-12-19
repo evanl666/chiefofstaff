@@ -31,6 +31,7 @@ import math
 import os
 import random
 import re
+import sys
 import time
 from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
@@ -994,6 +995,12 @@ LINE_SHAPES = {
     "a PATH set again and again": lambda n: (
         "PATH=/x:$PATH; " * ((n - 26) // 15) + "gh pr comment 7 --body 'x'"
     ),
+    # (0.1.77: what an unread line names, read at each separator: QA's I6-1 widened its words.)
+    "a run of separators": lambda n: "echo x" + ";" * (n - 6),
+    # (0.1.77, the owner's cards: each path an `rm` names read for the home folder, each command
+    # for what it publishes.)
+    "an rm of paths in the home folder": lambda n: "rm -rf " + repeated("~/a ", n - 7),
+    "a line of publishes": lambda n: repeated("npm publish; ", n),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
@@ -1024,6 +1031,8 @@ LINE_SCANS = {
         )
     ),
     "the command's kind": receipts.kind,
+    # (0.1.77: what a line too long to read must not name, read past MOST_LINE: QA's I6-1.)
+    "what an unread line names": policy.owner_words,
     # (A worker given the owner's checkout to read: what its line would write there, run in the
     # checkout, and from a folder of its own, where each folder a command runs in is looked up on
     # disk to tell whether it's in the checkout: 0.1.73 Round 9.)
@@ -1071,6 +1080,29 @@ def lines_read_in_time(shape: str, tier: Tier):
             if most > LINE_COST * base:
                 costly[name] = (round(most, 4), round(base, 4))
     assert not grew and not costly, (shape, grew, costly)
+
+
+# 0.1.77 (QA's I6-1): what a line too long to read must not name (policy.owner_words) is read
+# past MOST_LINE, before any reader of the floor: in time linear in the line, whatever it repeats
+# (a separator, a new line, the start of a word it looks for).
+UNREAD_UNITS = [";", "\n", "|", "`", " \n", ";a/", "ps ", "npx ", "export ", "env\t"]
+
+
+@pytest.mark.parametrize("unit", UNREAD_UNITS)
+def test_what_an_unread_line_names_is_read_in_time(unit):
+    small, large = repeated(unit, QUICK.small), repeated(unit, QUICK.size)
+    times = QUICK.size // QUICK.small
+    least = math.inf
+    for _ in range(5):
+        took = cpu_time(lambda: policy.owner_words(large))
+        assert took <= QUICK.scan_ceiling, (unit, round(took, 3))
+        if took <= QUICK.scan_floor:
+            return
+        many = cpu_time(lambda: [policy.owner_words(small) for _ in range(times)])
+        least = min(least, took * times / max(many, 1e-6))
+        if least <= RATIO:
+            return
+    assert least <= RATIO, (unit, least)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)
@@ -1153,6 +1185,55 @@ def test_a_word_given_again_is_read_once(monkeypatch):
     monkeypatch.setattr(policy, "path_reached", reaching)
     LINE_SCANS["the floor"](line)
     assert counted["tool_of"] <= 8 and counted["path_reached"] <= 32, counted
+
+
+def test_a_run_of_separators_or_blanks_is_read_at_once():
+    """0.1.77 RC1's CI, full size: "a read-only checkout's writes" of `echo x` and a run of
+    `;` grew 39 times between 20,000 and 200,000 characters. Past MOST_TOKENS separators a
+    line is read whole by words_read, which went over a run of them, or of blanks, a
+    character at a time; below, a stretch at a time, at once. Counted in lines of words_read
+    run, whatever the machine."""
+    counted = 0
+
+    def tracing(frame, event, _):
+        nonlocal counted
+        if frame.f_code is not policy.words_read.__code__:
+            return None
+        counted += event == "line"
+        return tracing
+
+    before = sys.gettrace()
+    sys.settrace(tracing)
+    try:
+        policy.words_read("echo x" + ";" * 5_000 + "\n" * 5_000 + " " * 5_000 + "y")
+    finally:
+        sys.settrace(before)
+    assert counted < 200, counted
+
+
+@pytest.mark.parametrize("unit", ["{a,b,c} ", ".g{i,}t ", "a{b,c} ", "build ", "~/a "])
+def test_an_rms_words_are_read_for_the_home_folder_only_where_they_may_reach_it(unit, monkeypatch):
+    """0.1.77 (QA's S-1 on 201f7d9f): an `rm` of 499,000 characters, from a folder below the
+    home folder, held the loop up to 0.98 s, each of its words' forms read for where it reaches
+    and the home folder's path made anew for each (Path.home()). A name there, or a folder in the
+    home folder, can't be it: none is read, and the home folder's path is made once. Counted,
+    whatever the machine."""
+    counted = {"path_reached": 0, "home": 0}
+    path_reached, home = policy.path_reached, Path.home
+
+    def reaching(word, here):
+        counted["path_reached"] += 1
+        return path_reached(word, here)
+
+    def homing():
+        counted["home"] += 1
+        return home()
+
+    monkeypatch.setattr(policy, "path_reached", reaching)
+    monkeypatch.setattr(Path, "home", staticmethod(homing))
+    line = "rm -rf " + repeated(unit, 50_000)
+    assert policy.home_deleted(line, "/private/var/empty/build") is None
+    assert counted["path_reached"] <= 2 and counted["home"] <= 2, (unit, counted)
 
 
 @pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in LINE_SHAPES])

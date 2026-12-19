@@ -1339,6 +1339,14 @@ class CopilotBackend:
         )
 
 
+def signs_gh_in(sandbox: Any) -> bool:
+    """Whether a Copilot session's sandbox signs gh in through Copilot's proxy: its
+    sandbox_config's auth, as CopilotBackend.sandbox makes it of a policy (a shepherd step's has
+    no credentials)."""
+    auth = getattr(sandbox, "auth", None)
+    return bool(auth.gh) if auth is not None else bool(getattr(sandbox, "credentials", True))
+
+
 async def shell_init(session: Any, scripts: list[str]) -> bool:
     """Have Copilot source these scripts in the session's shell before each command it runs
     (session init scripts, set again at every open: Copilot does not keep them). False when

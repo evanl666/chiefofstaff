@@ -930,6 +930,19 @@ def version_note(name: str, version: str, checked: dict | None) -> str:
     return noted(version, checked)
 
 
+def known_to_work(name: str, version: str) -> str:
+    """For a build of Codex or Claude Code newer than those tested, whose check keeps its workers
+    off it or could not run: the newest version known to work, and how npm installs it ("" for
+    one tested, or another agent)."""
+    if name == "codex":
+        from .backend_codex import known_to_work as known
+    elif name == "claude":
+        from .backend_claude import known_to_work as known
+    else:
+        return ""
+    return known(version)
+
+
 def ever_used(store: Store) -> bool:
     """Whether a worker ever ran on another agent than Copilot here, or one's processes did."""
     return any(agent != COPILOT for agent in store.items("agent:").values()) or bool(

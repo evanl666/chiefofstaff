@@ -1167,3 +1167,65 @@ async def test_the_slack_session_is_told_the_owners_language(tmp_path):
         assert 'reply_in="English"' in told["meta"]["prompt"], told["meta"]["prompt"]
     finally:
         await runtime.stop()
+
+
+async def test_a_slack_mcp_that_never_answers_is_said_in_words(monkeypatch):
+    """r77-slack-watch-timeout, reproduced: a stand-in Slack MCP that takes the connection and
+    never answers. The call ends at its deadline and says so in words (0.1.75 said only
+    "TimeoutError")."""
+    import asyncio
+
+    from chiefofstaff.sources import slack as slack_module
+
+    async def silent(reader, writer):
+        await asyncio.sleep(30)
+
+    server = await asyncio.start_server(silent, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    monkeypatch.setattr(slack_module, "CALL_SECONDS", 0.5)
+    mcp = slack_module.SlackMcp(lambda: "xoxp-test", url=f"http://127.0.0.1:{port}/mcp")
+    try:
+        with pytest.raises(slack_module.SlackError) as raised:
+            await mcp.call("slack_search_public_and_private", {"query": "x"})
+    finally:
+        server.close()
+    assert str(raised.value) == (
+        "Slack MCP call slack_search_public_and_private failed: no answer in 0.5 s"
+    ), raised.value
+
+
+def test_the_slack_watcher_backs_off_and_says_a_streak_once(source, caplog):
+    """r77-slack-watch-timeout: each failed poll was logged and the next came at the usual pace.
+    A streak is logged once, polls come less often (doubling, up to a cap), the owner hears once
+    when Slack is down long, and it is said again only after it works."""
+    import logging
+
+    told = []
+    source.host.owner_notice = lambda text, settings="": told.append((text, settings))
+    caplog.set_level(logging.DEBUG)
+    failed = "Slack MCP call slack_search_public_and_private failed: no answer in 60 s"
+
+    def warned() -> list[str]:
+        return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+    waits = []
+    for minute in range(0, 60 * 60, 60):
+        source.poll_failed(failed, float(minute), full=True)
+        waits.append(source.poll_every(60))
+    assert warned() == [f"Slack watcher failed: {failed}; tried again less often, said once."]
+    assert waits[:4] == [120, 240, 480, 960] and max(waits) == 1800, waits
+    assert told == [
+        (
+            "Slack hasn't answered Chief of Staff for 30 min (its searches keep timing out). It "
+            "keeps trying, less often, and reads what came in once Slack answers.",
+            "connections",
+        )
+    ], told
+    source.poll_worked(3600.0)
+    assert source.poll_every(60) == 60
+    assert "Slack watcher works again (after 60 failed polls)." in [
+        r.getMessage() for r in caplog.records
+    ]
+    caplog.clear()
+    source.poll_failed(failed, 4000.0, full=True)
+    assert len(warned()) == 1, "a new streak is said again"

@@ -734,10 +734,11 @@ that read Slack, except on Codex):
   such as `.git/commondir`), and can't read `~/.ssh`. They can't use Docker or Kerberos tickets, or
   read your home and other repositories.
 - On Copilot they never see your GitHub token and can't use your keychain: git and gh sign in
-  through Copilot's local proxy with stand-in values, and Copilot masks a `GH_TOKEN` or
-  `GITHUB_TOKEN` in its environment too. Claude's sandbox leaves the keychain, where gh keeps its
-  login, reachable on macOS, and a `GH_TOKEN` or `GITHUB_TOKEN` you start Chief of Staff with may
-  reach its commands. Chief of Staff refuses a command that prints either; start it without one.
+  through Copilot's local proxy with stand-in values. Claude's sandbox leaves the keychain, where gh
+  keeps its login, reachable on macOS; Chief of Staff refuses a command that prints a token. A
+  `GH_TOKEN` or `GITHUB_TOKEN` you start Chief of Staff with is kept out of every worker's commands'
+  environment, sandboxed or not (below), and in Copilot's and Claude's sandbox a command can't read
+  it in its agent's own process either (`ps` shows no other process's environment there).
 - On macOS, Copilot workers use `gh` in it once Copilot's certificate is trusted: while the sandbox
   is on, Copilot runs workers and the certificate isn't trusted, Settings → General → Workers →
   *Advanced* opens by itself with a line saying so and *Trust the sandbox's certificate*, which
@@ -2097,11 +2098,12 @@ once the same instructions reach 45 minutes.
 
 **Ordinary GitHub work runs at once**, as you:
 
-- PRs: open (from any branch), edit, mark ready or draft, close, reopen, labels and reviewers,
-  bring up to date with its base (also by rebase, `gh pr update-branch --rebase`), check out,
-  read (its comments too), react, start a review left pending; **merge any PR** its task needs
-  merged, whoever opened it (any method, `--auto`, `--admin`, merge queues; `gh pr merge`, GitHub's
-  API, GraphQL or MCP server); close one its tasks opened deleting its branch (below);
+- PRs: open (from any branch), edit one its tasks opened (`gh pr edit` of another waits, below),
+  mark ready or draft, close, reopen, labels and reviewers, bring up to date with its base (also by
+  rebase, `gh pr update-branch --rebase`), check out, read (its comments too), react, start a review
+  left pending; **merge any PR** its task needs merged, whoever opened it (any method, `--auto`,
+  `--admin`, merge queues; `gh pr merge`, GitHub's API, GraphQL or MCP server); close one its tasks
+  opened deleting its branch (below);
 - issues and labels: open, edit, label, close, reopen;
 - repositories: create a private one, push to it, fork, edit a description or topics;
 - CI, all of it: `gh run` (rerun, cancel, watch, view, download, delete), `gh workflow` (run,
@@ -2145,9 +2147,9 @@ half an hour. This tier is:
 
 - approving a PR (`gh pr review --approve`, or GitHub's API, GraphQL or MCP server for one);
 - a comment, reply or review posted as you, by any route: `gh pr comment` and `gh issue comment`
-  (`--edit-last` too), `gh pr review --comment` or `--request-changes`, `gh pr close` or `gh issue
-  close` with `--comment`; GitHub's API writing or editing a comment on an issue, a PR, a commit or
-  a line of a PR's diff, a reply to one, or a review with a verdict (`event=COMMENT` or
+  (`--edit-last` too), `gh pr review --comment` or `--request-changes`, `gh pr close` or
+  `gh issue close` with `--comment`; GitHub's API writing or editing a comment on an issue, a PR, a
+  commit or a line of a PR's diff, a reply to one, or a review with a verdict (`event=COMMENT` or
   `REQUEST_CHANGES`, or submitting one left pending); GraphQL's `addComment`, `updateIssueComment`,
   `addPullRequestReview` with a verdict, `submitPullRequestReview`, `addPullRequestReviewComment`,
   `addPullRequestReviewThread`, `addPullRequestReviewThreadReply` and their edits; GitHub's MCP
@@ -2158,30 +2160,67 @@ half an hour. This tier is:
   field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
   its text on the card. The card shows that part and marks the words it posts where they start and
   end (what gh fills in as it runs in a `gh api` `-F` value, `{owner}`, `{repo}` and `{branch}`,
-  shown as written, with a note saying so), so they must be written out in a gh command of its own: `--body '…'`, `-b`, `-f body='…'`,
-  `-F body=…`, a close's `--comment`, with no `$`, backquote, substitution, pattern (`*`, `?`, `[`,
-  braces) or leading `~` (zsh's `=` too) in them; or, for words with those, exactly
-  `--body "$(cat <<'EOF'` … `EOF` `)"` with the marker quoted (its quotes, parentheses and
-  backquotes paired, no line ending in a backslash, as macOS's bash 3.2 reads them alike; nothing
-  else in `$( … )`). Anything else is refused at once, with no card, telling the worker how to write
-  it, and no OK lifts that: `--body-file` (`-` too), `--input`, `-F body=@file`, an editor, words
-  not given (gh would ask), a pipe or a redirection into gh or of a descriptor but its output's and
-  errors' (`3<<'EOF'`, `<<<`, `< note.md`), a group or loop given input, a function or an alias the
-  line defines, gh run by another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), a line
-  with any other command than a `cd … &&` before it (any may change which gh or `cat` runs: PATH,
-  `hash`, a function, a script) or a PATH set on its gh: a comment, review or approval runs only in
-  a line of its own; and words with what the shell expands (submitting a review left pending shows the
-  submit, not the text written into it before). What a worker drafts with
-  `draft_github_review` is posted by Chief of Staff as *Pull requests* says instead (Automatic at
-  once, Confirm first on its card), never twice;
+  shown as written, with a note saying so), so they must be written out in a gh command of its own:
+  `--body '…'`, `-b`, `-f body='…'`, `-F body=…`, a close's `--comment`, with no `$`, backquote,
+  substitution, pattern (`*`, `?`, `[`, braces) or leading `~` (zsh's `=` too) in them; or, for
+  words with those, exactly `--body "$(cat <<'EOF'` … `EOF` `)"` with the marker quoted (its quotes,
+  parentheses and backquotes paired, no line ending in a backslash, as macOS's bash 3.2 reads them
+  alike; nothing else in `$( … )`); or read from a file the line names plainly (since 0.1.77:
+  `--body-file note.md`, `-F note.md`, `"$(cat note.md)"`, gh api's `-F body=@note.md`), a regular
+  file, not a link, of at most 64 KiB of text, a relative name read from the line's own folder, or
+  where a plain `cd … &&` takes it (none past another `cd`): the card shows its words as read, and
+  your OK holds for those words (the file changed, the line asks again, showing the new ones).
+  Anything else is refused at once, with no card, telling the worker how to write it, and no OK
+  lifts that: `--body-file -`, `--input`, `-F body=@-`, an editor, words not given (gh would ask), a
+  pipe or a redirection into gh or of a descriptor but its output's and errors' (`3<<'EOF'`, `<<<`,
+  `< note.md`), a group or loop given input, a function or an alias the line defines, gh run by
+  another program (`xargs`, `find -exec`, `sh -c`, `eval`, `$(…)`), a line with any other command
+  than a `cd … &&` before it (any may change which gh or `cat` runs: PATH, `hash`, a function, a
+  script) or a PATH set on its gh: a comment, review or approval runs only in a line of its own; and
+  words with what the shell expands (submitting a review left pending shows the submit, not the text
+  written into it before). What a worker drafts with `draft_github_review` is posted by Chief of
+  Staff as *Pull requests* says instead (Automatic at once, Confirm first on its card), never twice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
-  release in a public repository (a draft runs at once);
+  release in a public repository (a draft runs at once; GitHub is asked whether the repository is
+  private as the floor reads the release, and one it can't say of waits too: GitHub not answering, a
+  `cd` before gh it doesn't follow, a line that may change the folder's remotes before gh runs, gh
+  run in a folder another command gives it, another host);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
-  `:branch`, `--prune`, `--mirror`, push options), another's PR's branch (`gh pr close
-  --delete-branch`; a merge's `--delete-branch` runs at once, its commits being merged), a push to
-  the default branch of a repository its tasks didn't create (`main`/`master`), a transfer or an
-  archive;
+  `:branch`, `--prune`, `--mirror`, push options; a branch or a tag deleted in a repository its
+  tasks created, on github.com, by a push or `gh api`, runs at once), another's PR's branch
+  (`gh pr close --delete-branch`; a merge's `--delete-branch` runs at once, its commits being
+  merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a
+  transfer or an archive;
+- editing a PR its tasks didn't open (since 0.1.77): `gh pr edit` of any other (one its tasks
+  opened, or of a repository they created, named by its URL, its number with `--repo`, or alone in
+  the line's folder, GH_REPO's when a line gives it, or the PR of its own branch, runs at once), and
+  its title, body or base through GitHub's API (a `PATCH` of it but its state alone) or MCP server
+  (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by its node, whichever it
+  is;
+- publishing as you (since 0.1.77): a package or an image put on a registry (`npm publish`, and
+  pnpm's, yarn's and bun's, `docker` or `podman push` and a build given `--push`, `twine upload`,
+  `uv publish`, `poetry publish`, `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`,
+  `mvn deploy`, `gradle publish`, `rake release`, `dart` or `flutter pub publish`,
+  `maturin publish`, `sbt publish`, `cargo release --execute`, `lein deploy`, `crane` or
+  `oras push`, `ko build`, `mvn jib:build`, `snapcraft upload`, `setup.py upload`; release tools:
+  `semantic-release`, `release-it`, `goreleaser release`, `np`, `changeset publish`,
+  `lerna publish`, `nx release`), read past `npx`, `pnpm dlx`, `uvx`, `uv run`, `python -m` or
+  `node …/npm-cli.js` and past the tool's own options (`docker compose -f x.yml push`,
+  `poetry --directory app publish`, `yarn workspace app npm publish`, `--push=true`), npm's commands
+  by the start npm takes (`npm pub`), or what is published changed (`npm unpublish`, `deprecate`,
+  `dist-tag add`, `owner add`, `cargo yank`, `gem yank`). A dry run runs (`--dry-run` where the tool
+  has one, `goreleaser --snapshot`, `np --preview`; on: `--dry-run false`, `--preview false` or
+  `--skip-publish=false` is a publish), as does a tool's `--help` (`-h` too, but not as an option's
+  value: `docker buildx build --push --label -h` pushes), and a package's own script
+  (`npm run release`, `make publish`) isn't read, as any script;
+- deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
+  top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
+  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. A folder in it runs as
+  before, as does removing empty folders (`find ~ -type d -empty -delete`; not `! -empty` or
+  `-empty -o …`, which delete the rest); a line that names its dotfiles (`rm -rf ~/.*`) or hands it
+  whole to another program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as
+  deleting your credentials (below);
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
@@ -2206,17 +2245,35 @@ So is printing the environment (`env` or `printenv` alone, behind `nice`, `nohup
 and the like too, `printenv` of a token's name, `export -p`, `set`, `ps` showing processes'
 environments with `-E` or BSD's `e`, Linux's `/proc/<pid>/environ`, by a pattern too, macOS's
 `launchctl export`) or a token in it (`$GH_TOKEN`, `$GITHUB_TOKEN`; `declare -p`, `typeset -p` or
-`launchctl getenv` of a token's name, or `${!v}` and zsh's `${(P)v}` in a line that names one),
-and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
-`on`. Such a part in a line makes the whole line never run, with no card. A token can't be taken
-back once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
-worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
-print a credential the check doesn't know runs. Chief of Staff puts no token in a worker's
-environment (gh and git sign in as gh is signed in), but a worker's environment is the one Chief of
-Staff started with: a `GH_TOKEN` or `GITHUB_TOKEN` you start it with reaches workers' shells
-(Copilot's sandbox masks it), where a program that reads the environment itself (`python -c`,
-`node -e`) can print it. Known gaps: a path the line makes as it runs (a variable, a substitution, a
-link it makes, `CDPATH`), a relative name after a `cd` it can't follow or that climbs from the
+`launchctl getenv` of a token's name, or `${!v}` and zsh's `${(P)v}` in a line that names one), and
+git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or `on`. Such a part in a
+line makes the whole line never run, with no card. Since 0.1.77 the environment filtered to
+variables named whole runs, the whole line `env | grep '^PATH='` or
+`printenv | grep -E '^(PATH|HOME)='` (`grep` anchored to the names, with no `-v` or context lines;
+`| sort`, `| head` around it), when no name is a token's: grep matches values too, so any other
+pattern may print one (`env | grep ghp_`); so does a token's variable only tested for being set
+(`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line that doesn't trace (`set -x`). A
+token can't be taken back once it is in a conversation, so no card or yes lifts this. It is a check
+on the text of the worker's commands, not a wall: a worker runs as your account and can read what
+you can, and a way to print a credential the check doesn't know runs. Chief of Staff puts no token
+in a worker's environment (gh and git sign in as gh is signed in), and keeps the GitHub and Slack
+tokens of the environment it started with out of the environment of every worker's commands, on any
+agent, sandboxed or not: `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
+`GITHUB_ENTERPRISE_TOKEN` and `COPILOT_GITHUB_TOKEN`; a `GH_`, `GITHUB_` or `SLACK_` variable named
+as a secret (`SLACK_BOT_TOKEN`); and any other variable whose value holds a GitHub token of today's
+forms (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_`, `github_pat_`) or a Slack token or webhook
+(`HOMEBREW_GITHUB_API_TOKEN`), but git's `GIT_CONFIG_…` variables, which git reads in pairs. An old
+40-character token under another name (`OLD_PAT`) isn't recognised, and on Copilot and Claude a name
+the shell can't unset (npm's `//registry/:_authToken`) stays. Copilot, Codex, Claude and your MCP
+servers still sign in with them (a `GH_TOKEN`, `GITHUB_TOKEN` or `COPILOT_GITHUB_TOKEN` takes over
+Copilot's sign-in: Copilot prefers it to the login it keeps): Codex leaves them out of its commands'
+environment, and Copilot and Claude unset them in the script they source before each command. That
+is the commands' own environment: a command can still read the tokens from its agent's own process
+(`ps eww` run from a script: the floor refuses it only written in the line), and the OS sandbox is
+what stops that (in Copilot's and Claude's, `ps` shows no other process's environment; Codex workers
+have none). A token your shell's own startup files export (zsh's `~/.zshenv`, which Codex's commands
+read) is set again there. Known gaps: a path the line makes as it runs (a variable, a substitution,
+a link it makes, `CDPATH`), a relative name after a `cd` it can't follow or that climbs from the
 worker's own folder (`cd ../../..`), a relative name read by a redirection after a `cd`, a tool that
 reads a folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell loop over what `find`
 prints), and a program or script that finds the file itself. For your other GitHub account, a
@@ -2224,19 +2281,32 @@ worker's gh gets that account's token the way Chief of Staff tells it
 (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
 a repository the same line clones.
 
-**A line the check can't read is refused as it is written** (a push whose branch the command
-doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
-configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
-file): the worker writes it plainly, and then it is read as any other. The floor reads command
+**A line the check can't read is refused as it is written** (a command name the shell makes as it
+runs, given git's push or gh's words that write, code piped into a shell in a line that names gh, a
+push, git's configuration or a credential, or that decodes it first, git configuration that runs a
+command, gh or git copied or renamed): the worker writes it plainly, and then it is read as any
+other. A push whose branch the command doesn't say plainly (`git push origin "$BRANCH"`) and a
+GraphQL query read from a file, a variable or `--input` wait for your OK on a card showing the line
+instead, and a package manager's command under a name the line doesn't set (`$PKG install`,
+`$PM run build`) runs (since 0.1.77). Other code a shell is fed (an installer, `curl … | sh`;
+`source <(npm completion)`) runs, as a script does (since 0.1.77); so does a line too long to read
+in time (over 500,000 characters: a big heredoc writing a file), unless its text names gh, a push,
+git's configuration, the environment printed (`env` alone or by its path, `env -0`, `ps eww`), a
+credential or a file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.npmrc`…), a publish by
+its plain words (`publish`, `upload`, `semantic-release`, `goreleaser`, `np`), or a deletion naming
+the home folder (`rm`, `find … -delete` or `rmtree` with `~`, `$HOME` or its path): then it is
+refused, to be split into shorter commands. The publishing and home-deletion cards' other forms
+(`mvn deploy`, `npm unpublish`, `docker build --push`, `rm -rf /*`) aren't read in such a line, as
+in a script. A line nested too deep to read is refused, whatever it names. The floor reads command
 lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
-configuration too): the OS sandbox is what contains those. A function's body and an
-alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
-`function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
-x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole
-is refused. An alias that names gh is refused as it is written, made by `alias` or by setting
-bash's `BASH_ALIASES` (`BASH_ALIASES[g]='gh auth'`, then `g token`).
-Quoted shell words and heredocs don't exempt a command from inspection; for literal examples in
-documentation, the agent's file edit tool in a writable checkout is used instead.
+configuration too): the OS sandbox is what contains those. A function's body and an alias's value
+the line defines are read as the commands they run, by every tier (`f() { … }`, `function f { … }`,
+zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and
+zsh's `aliases` and `functions` set to code); one it can't read whole is refused. An alias that
+names gh is refused as it is written, made by `alias` or by setting bash's `BASH_ALIASES`
+(`BASH_ALIASES[g]='gh auth'`, then `g token`). Quoted shell words and heredocs don't exempt a
+command from inspection; for literal examples in documentation, the agent's file edit tool in a
+writable checkout is used instead.
 
 **Merging** is ordinary work since 0.1.73: a worker merges any PR its task needs merged, and the
 Router may ask one to. GitHub's protection of the branch still decides: a PR whose rules require a
@@ -2277,13 +2347,18 @@ one the line points elsewhere, or a URL, is judged where it goes. The same tiers
 (whose ChatGPT apps are off for that reason) and Claude Code.
 
 **With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
-card: any force push or push to the default branch, `sudo`, system-level destructive commands,
-closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's MCP server; any
-merge waits for you on the PR's *Ready to merge* card.
-Writes outside its folders are refused, a file tool's move from there too, which deletes what it
-moves (the worker asks you, or adds the repository). Workers that
-read Slack can't fetch URLs without your OK, and their network reaches only GitHub when
-sandboxed. These checks read commands as text, which can't be fully
+card: a force push or a push to the default branch, `sudo`, system-level destructive commands,
+closing or reviewing PRs, changing issues, any write through `gh api` (its card shows the method and
+endpoint, `POST repos/<owner>/<repo>/labels`) or GitHub's MCP server; any merge waits for you on the
+PR's *Ready to merge* card. A worker's own work runs as the floor lets it (since 0.1.77): a force
+push of its own branch, a push to the default branch of a repository its tasks created, and closing
+a PR its tasks opened, or a PR or an issue of a repository they created, named plainly (its URL, its
+number with `--repo`, or its number alone in the line's folder). Writes outside its folders wait for
+your OK on the same card too (since 0.1.77; refused before, and your yes in chat couldn't allow
+them), a file tool's move from there too, which deletes what it moves: the card shows what it writes
+where, and *Allow once* lets that very write run, once (the worker can add a repository of yours
+with `add_repo` instead). Workers that read Slack can't fetch URLs without your OK, and their
+network reaches only GitHub when sandboxed. These checks read commands as text, which can't be fully
 parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
 [Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
 
@@ -2627,17 +2702,24 @@ adds them on a day with some.
   update it, with the command its *Update* runs (`codex update`, for most). There is no newest: a
   version newer than those tested with this release (up to 0.173.0) runs once its check on your
   computer (below) passes, and Settings says *newer than the versions tested; checked on this
-  computer* beside it. Nothing of Codex runs where
+  computer* beside it. Where that check finds what keeps its workers off it, or can't run at all,
+  what says so also names the newest version known to work and how npm installs it (*Codex 0.173.0
+  is the newest version known to work*). Nothing of Codex runs where
   it was never set up (no `~/.codex` or `CODEX_HOME`): a run would make that folder. Home's
   first-run card runs only `codex --version` and `codex login status`; Settings → *Agents &
   models* starts Codex to read its models and limits (without its plugin sync).
 - **Claude:** Claude Code 2.1.317 or later (an older one says to run its *Update*'s command,
   `claude update` for most), with no
-  newest, as for Codex (tested up to 2.1.335), signed in by running `claude` in a terminal; the SDK it
+  newest, as for Codex (tested up to 2.1.335; a newer one whose check fails names 2.1.335 as the
+  newest known to work), signed in by running `claude` in a terminal; the SDK it
   needs is set up by itself (above). Home's first-run card runs only `claude --version`, and
   `claude auth status` where Claude was set up. Claude workers use whatever your `claude` is
   signed in with (a Claude plan, an API key, Amazon Bedrock, Google Cloud, Foundry or a gateway),
   and count against your plan's limits under Anthropic's terms.
+
+Each day, Chief of Staff's own CI runs each agent's oldest supported version, the newest it was
+tested with and the latest published (Copilot's fallback runtime too), on Linux, the latest on
+macOS too (`.github/workflows/compat.yml`, its versions from `scripts/compat_matrix.py`).
 
 ### What differs from a Copilot worker
 
@@ -2689,8 +2771,9 @@ adds them on a day with some.
   shell it started would run without Chief of Staff's checks, so it can't, and a Codex whose
   settings keep terminals on runs no worker. Each command runs on its own, checked. A script a
   worker's turn left running (Codex's current models run their commands from one, which goes on
-  with the worker's next turn) runs nothing after *Stop*: what it asks for is declined, not shown
-  in its chat, and the worker is told so once.
+  with the worker's next turn) runs nothing after *Stop*: what it asks for (a command, an edit, an
+  MCP call) is declined, not shown in its chat, and the worker is told so once. A command your own
+  Codex rules let run without asking can't be declined: it shows as running, and *Stop* ends it.
 - **Claude Code's own changes:** at a sandboxed worker's first command in a git repository, Claude
   Code adds `**/.claude/.cc-writes/` to your global git ignore file (`core.excludesFile`, else
   `~/.config/git/ignore`) unless git already ignores it, and makes an empty `.claude/.cc-writes/`
@@ -2770,14 +2853,29 @@ the model.
   every resume) or assisted, which approve commands without asking. A worker whose mode Copilot
   won't confirm doesn't open. Copilot still runs its own read-only commands unasked; one of those
   that the floor or the private-files check refuses stops the worker's turn, saying so.
-- **The floor** is a check on each command and MCP call of every worker, before its mode is
-  looked at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are
-  read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off
-  and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What runs
-  without asking](#what-runs-without-asking). It reads commands as text: a line it can't read is
-  refused as it is written, but it is a best effort, not a sandbox, and an agent determined to
-  evade it can. What a command does through another program (`curl` to GitHub's API with a token,
-  a script), or a Codex rule of yours that lets a command run unasked, is not read.
+- **The floor** is a check on each command and MCP call of every worker, before its mode is looked
+  at, on Copilot, Codex and Claude Code. It reads each line in the folder it runs in, as its agent
+  says (Codex's `workdir`, Claude's shell after a `cd`, Copilot's shell's folder where its request
+  names it; else the session's folder; since 0.1.77), and gh's repository from the remotes of the
+  folder a plain `cd … &&` takes the line to, as they are before the line runs, or the one a
+  `gh repo set-default <repo> &&` before it names: none is known in a line that may change them
+  before its gh runs (a remote added, set, renamed or removed, a URL's rewrite, `gh-resolved` or an
+  include set by `git config`, a file of git's configuration written by a redirection or a copy,
+  `GIT_DIR`, `HOME` or `XDG_CONFIG_HOME` set for gh or exported, a `.git` swapped; a change written
+  after a gh that runs later, in the background, a process substitution, a coprocess, a trap or a
+  loop, too), and none where another command runs gh in a folder of its own: env's `-C`, find's
+  `-execdir`, sudo's `-D`, parallel's `--wd`, a runner's (`uv run --directory`, `pnpm -C`). Reading
+  them (`git remote get-url`, `git config --get`) or setting another key (`git config user.email`)
+  changes nothing, and a variable set for another command is its own. Only the line's own text is
+  read so, its `eval`, `sh -c` and substitutions too: a file it sources
+  (`source .venv/bin/activate`), as a script it runs, is not. Quotes and backslashes in a command's
+  name are read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps
+  are off and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What
+  runs without asking](#what-runs-without-asking). It reads commands as text: a line it can't read
+  is refused as it is written where it names gh, a push, git's configuration or a credential (others
+  run, as a script does), but it is a best effort, not a sandbox, and an agent determined to evade
+  it can. What a command does through another program (`curl` to GitHub's API with a token, a
+  script), or a Codex rule of yours that lets a command run unasked, is not read.
 - **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
   next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
   records a grant for that exact command (runs of spaces aside; a no-break space or any other
@@ -2804,24 +2902,38 @@ the model.
   first git, each step up to the push joined by `&&`:
   `cd new && git init … && git remote add origin … && git push -u origin main`; a plain `git init`
   in a folder inside another repository, joined so, makes one with none of its remotes) waits for
-  your OK, a force push of its own branch there too. So does a push to a default branch, or a force
+  your OK, a force push of its own branch there too (one held only for a step not joined so says so,
+  and that joined with `&&` it runs: since 0.1.77). So does a push to a default branch, or a force
   push, in a line that may point a remote elsewhere in a way the floor doesn't read: `config` with
   `remote.`, `url.`, `pushurl` or `insteadOf` anywhere in it (its own URL too), or git's `config` or
   `remote` run by `xargs`, `find -exec` or `parallel`, in a shell's `-c` or `eval`, given by
-  `env -S`, or in a function or an alias the line defines; or a line where any command before the
-  push could write files or point git elsewhere (all but a `cd`, a program that only reads or
-  prints, its output to no file, and git's ordinary work: a plain `init`, `add`, `commit`, `status`,
-  `fetch`, `rebase`…), which covers a `.git` replaced however it's named, a gitfile,
-  `git init --separate-git-dir` or `clone`, archives, inline programs and the folder itself swapped;
-  or `GIT_…` set on the push. (A command that writes into a `.git` it names is refused at once,
-  whatever it pushes: see *A line the check can't read*.) Its card says it waits for what runs
-  before it, and the worker is told to run the push in a line of its own, where it's judged as any
-  push is. A push of the worker's own branch runs as ever.
-- **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
-  workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
-  and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a
-  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a
-  best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
+  `env -S`, or in a function or an alias the line defines; or a line whose own words may point git
+  elsewhere before the push: `PATH`, `HOME`, `XDG_…` or `GIT_…` set (by `export` and the like too, a
+  name the line makes up, `read`, `printf -v`, a reference with `declare -n`, or on the push), git's
+  path set by `hash -p`, an upstream set (`git branch -u`, `checkout -t`, `fetch --set-upstream`),
+  git beyond its ordinary work (`clone`, `symbolic-ref`, `update-ref`, a rebase that runs commands,
+  an `init` that puts its `.git` elsewhere, copies templates or makes it bare), a command whose name
+  the line makes up, a `.git` moved, linked or removed (by a pattern, braces or a variable that may
+  be one too: `.[g]it`, `.gi{t,}`, `$g`), the checkout itself moved away or removed with `mv`, `rm`
+  or `find` (GNU's `gmv` and `grm` too: `mv "$(pwd)" ../old`, `mv api{,.old}`, `mv -t old api`,
+  `find … -exec mv`, `find api -delete`), or a folder copied or linked over it. As with a script, an
+  inline program isn't read, nor `xargs mv`, `rename` or an archive tool: one that removes what it
+  takes (`zip -m`, `7z -sdel`, `tar --remove-files`), or extracts but tar, unzip and the like. What
+  a test, a build or another program before the push writes isn't read (since 0.1.77; 0.1.75 and
+  0.1.76 held the push for it): as with a script, the OS sandbox contains it. Its card says it waits
+  for what runs before it, and the worker is told to run the push in a line of its own, where it's
+  judged as any push is. A push of the worker's own branch runs as ever. A push that names no branch
+  (or `HEAD`) after the line copies a `.git` into its folder, or a folder or an archive a `.git` may
+  come with (`cp -r ../prod/.git .`, `rsync -a ../template/ .`), waits for your OK, its branch not
+  known (since 0.1.77; a copy elsewhere, `cp -r src/ build/`, runs).
+- **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for workers
+  that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
+  the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
+  `sudo`, a download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub
+  writes but closing its own PRs and issues for your OK on a card, file edits outside a worker's
+  folders through its agent's edit tool too (that very write, once: Chief of Staff's check, plus
+  Copilot's own, a best effort). Yolo has been on by default since 0.1.18, as your own agent
+  sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or

@@ -11,10 +11,10 @@ import bisect
 import collections
 import contextlib
 import contextvars
-import fnmatch
 import functools
 import hashlib
 import itertools
+import json
 import os
 import re
 import shlex
@@ -132,6 +132,7 @@ MOST_VALUE = 1024
 MOST_BRANCHES = 64
 TOO_COMPLEX = "a command line too complex to check (split it into shorter commands)"
 UNREADABLE_PUSH = "can't tell which branch this push updates (name the branch itself)"
+SUDO_REFUSED = "sudo is not allowed"
 NOT_CHECKED = "this command line could not be checked"
 # Where a command substitution (`$(…)`) stood in a word: what it makes is not known here.
 MADE_UP = "\x00"
@@ -344,8 +345,10 @@ class Push:
 
     forced: bool = False
     # It deletes a branch (`--delete`, `-d`, `:branch`), may delete others (`--prune`, `--mirror`)
-    # or carries push options (`-o`): as a forced one, only a worker's own branches may be so.
+    # or carries push options (`-o`): as a forced one, only a worker's own branches may be so; and
+    # whether it does more than delete those it names (`prunes`: those but the first).
     rewrites: bool = False
+    prunes: bool = False
     branches: set[str] | None = field(default_factory=set)  # None: every branch.
     # (At most MOST_BRANCHES of them; past those, only main and master: what is judged.)
     bare_in: str | None = None  # The folder a bare push runs in.
@@ -382,7 +385,8 @@ class Push:
 
     def key(self) -> tuple:
         branches = None if self.branches is None else frozenset(self.branches)
-        return (self.forced, self.rewrites, branches, self.bare_in, self.bare_new, self.bare_also,
+        return (self.forced, self.rewrites, self.prunes, branches, self.bare_in, self.bare_new,
+                self.bare_also,
                 self.unknown, self.made_up, self.nested, self.current, self.configured,
                 self.mapped, self.mode, self.bare_check, self.alt_new, self.alt_also,
                 self.alt_unknown, self.upstreams_set, self.anonymous, self.alias,
@@ -864,6 +868,10 @@ ASSIGNING = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\[[^\]\s'\"\\]*\])?\+?=")
 
 
 PLAIN_RUN = re.compile(r"[^\s'\"\\" + re.escape(SEPARATORS) + "]+")
+# A run of blanks, or of separators, read at once (0.1.77 RC1's CI: a line of `;` read whole by
+# words_read went over them a character at a time, 39 times slower at 200,000 characters).
+BLANK_RUN = re.compile(r"[ \t\r]+")
+SEPARATOR_RUN = re.compile("[" + re.escape(SEPARATORS) + "]+")
 REDIRECTS = re.compile(r"[<>]")
 
 
@@ -1039,12 +1047,12 @@ def words_read(text: str) -> list[str]:
             raise TooComplexError
         char = text[index]
         if char in " \t\r":
-            index += 1
+            blank = BLANK_RUN.match(text, index)
+            index = blank.end() if blank else index + 1
             continue
         if char in SEPARATORS:
-            end = index + 1
-            while end < size and text[end] in SEPARATORS:
-                end += 1
+            run = SEPARATOR_RUN.match(text, index)
+            end = run.end() if run else index + 1
             words.append(Separator(text[index:end]))
             index = end
             continue
@@ -1726,12 +1734,16 @@ def push_of(git: Git) -> Push | None:
         return None
     push, positional, valued = Push(), [], False
     deleting = dry = tags = False
+    given_repo: str | None = None  # (`--repo`'s: the repository when no word names one.)
     for word in git.rest[1:]:
         if valued:
             valued = False
+            given_repo = word if given_repo == "" else given_repo
             continue
         if word.startswith("--"):
             name = word.split("=", 1)[0]
+            if name == "--repo":
+                given_repo = word.split("=", 1)[1] if "=" in word else ""
             push.forced = push.forced or name in {"--force", "--force-with-lease"}
             deleting = deleting or name == "--delete"
             dry = (dry or name == "--dry-run") and name != "--no-dry-run"  # The last one wins.
@@ -1740,6 +1752,7 @@ def push_of(git: Git) -> Push | None:
                 push.branches = None
             if name in PUSH_REWRITES:
                 push.rewrites = True
+                push.prunes = push.prunes or name != "--delete"
                 if name in {"--prune", "--mirror"}:
                     push.branches = None  # Whatever the remote has that this side has not.
             valued = name in PUSH_VALUED and "=" not in word
@@ -1747,7 +1760,7 @@ def push_of(git: Git) -> Push | None:
         if word.startswith("-") and len(word) > 1:
             for at, letter in enumerate(word[1:], 1):
                 if letter == "o":  # `-o <option>`, or `-o<option>`: the rest is its value.
-                    push.rewrites = True
+                    push.rewrites = push.prunes = True
                     valued = at == len(word) - 1
                     break
                 push.forced = push.forced or letter == "f"
@@ -1756,7 +1769,17 @@ def push_of(git: Git) -> Push | None:
             continue
         positional.append(word)
     push.rewrites = push.rewrites or deleting or "push.pushoption" in git.config
-    push.remote, push.folder = (positional[0] if positional else ""), git.folder
+    push.prunes = push.prunes or "push.pushoption" in git.config
+    # (QA's F1 on 2c2d8297: `git push --repo=<repository>`, git's repository argument when
+    # none is given, read as the folder's own remote, pushed to the owner's main at once.)
+    push.remote = positional[0] if positional else given_repo or ""
+    push.folder = git.folder
+    if (
+        not positional
+        and given_repo is not None
+        and (not given_repo or UNSETTLED.search(given_repo))
+    ):
+        push.unknown = True  # (`--repo` with no value read, or one the line makes.)
     push.redirected = git.elsewhere or any(
         key.startswith(("url.", "remote.", "branch.")) for key in git.config
     )
@@ -1770,7 +1793,7 @@ def push_of(git: Git) -> Push | None:
     # variable that holds it, names no branch of its own).
     heads = read_refspecs(push, [*positional[1:], *refspecs], git)
     if dry:
-        push.rewrites = False
+        push.rewrites = push.prunes = False
         return push  # It updates nothing.
     configured = len(positional) <= 1 and not tags
     if deleting or refspecs:
@@ -1882,6 +1905,7 @@ def send_pack(git: Git) -> Push:
             if name in {"--all", "--mirror"}:
                 push.branches = None
             push.rewrites = push.rewrites or name in {"--mirror", "--push-option"}
+            push.prunes = push.prunes or name in {"--mirror", "--push-option"}
             dry = dry or name in {"--dry-run", "-n"}
             push.unknown = push.unknown or name == "--stdin"
             valued = name in SEND_PACK_VALUED and "=" not in word
@@ -3516,6 +3540,14 @@ def written(command: str, cwd: str) -> tuple[bool, frozenset[str]]:
     return writes.config, frozenset(writes.names)
 
 
+def config_written(command: str, cwd: str) -> bool:
+    """Whether a line may write a file of git's configuration (written). A file of git's
+    configuration is named `…config…`, or put in a repository's own folder: a line that says
+    neither writes none, read so at once."""
+    text = squashed(command)
+    return any(part in text for part in ("config", ".git", "/git")) and written(command, cwd)[0]
+
+
 # The shell a check's command line runs in, when not bash or sh (Codex's `zsh -lc`): see
 # Tally.zsh. Set for one check (shell_denial).
 SHELL: contextvars.ContextVar[str] = contextvars.ContextVar("SHELL", default="")
@@ -3546,13 +3578,7 @@ def read_pushes(
         why = read_line(command, cwd, 0, tally)
     except TooComplexError:
         why = TOO_COMPLEX
-    # (A file of git's configuration is named `…config…`, or put in a repository's own folder:
-    # a line that says neither writes none, read so at once.)
-    text = squashed(command)
-    configured = (
-        any(part in text for part in ("config", ".git", "/git")) and written(command, cwd)[0]
-    )
-    tally.config_set = tally.config_set or configured
+    tally.config_set = tally.config_set or config_written(command, cwd)
     for push in tally.pushes:
         push.unknown = push.unknown or tally.config_set  # (Where it goes: what the line set.)
         if push.alias:  # (Which aliases there are: what the line may have set.)
@@ -3661,6 +3687,77 @@ def recursive_delete(command: str, cwd: str = "") -> bool:
 
 def piped_download(command: str, cwd: str = "") -> bool:
     return once_a_stretch(DOWNLOAD_PIPED, command, DOWNLOAD, PIPE_ENDS)
+
+
+# 0.1.77 (the friction review, R2): what a shell is fed that the floor can't read runs, as a
+# script does (`curl … | sh` installers, a completion's setup), unless the line names what the
+# floor holds for the owner (owner_words) or decodes what the shell runs (DECODES: that only
+# hides it). With Ask first a download a shell runs waits for the owner's OK on a card: piped
+# (piped_download), or given as a file or `-c` code (`bash <(curl …)`, `sh -c "$(curl …)"`:
+# download_run).
+DOWNLOAD_RUN = re.compile(
+    r"\b(?:sh|bash|zsh|dash|ksh|source)\b[^;&|\n]*(?:<\(|\$\()\s*(?:sudo\s+)?(?:curl|wget)\b"
+)
+SHELL_RUNS = re.compile(r"\b(?:sh|bash|zsh|dash|ksh|source)\b")
+DECODES = re.compile(
+    r"(?<![\w.-])(?:base64|base32|basenc|xxd|openssl|gpg|gunzip|gzip|zcat|bzcat|bzip2|xz|unxz|"
+    r"xzcat|zstd|unzstd|uudecode|rev|tr)(?![\w.-])"
+)
+# What a line the floor can't read must not name to run (0.1.77, R2 and R6: owner_words), in
+# their plain spellings (QA's early pass on 1898f890, I6-1): gh; a push (git's, a registry's), a
+# package published or uploaded, a release tool (semantic-release, release-it, goreleaser, np);
+# git's configuration and remotes; a credential, a token, a secret, a password, the keychain, a
+# file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.kube/config`, `.npmrc`, `.pypirc`);
+# the environment printed (`env` alone or by its path, `env -0`, `ps eww`, `printenv`, `export
+# -p`); the home folder deleted (`rm`, `find … -delete`, `rmtree`). A coarse scan of the text as
+# written and unquoted, linear in it: what a script or an obfuscated name does (`$'\x67\x68'`, a
+# printf, `eval` of base64, `$x$y`, a glob) is not read, as everywhere.
+OWNER_WORDS = re.compile(
+    r"(?<![\w.-])gh(?![\w.-])|(?<![\w-])(?:push|send-pack|subtree|publish|upload)(?![\w-])"
+    r"|semantic-release|release-it|goreleaser|(?:(?:^|[;&|(\n`])[ \t]*|npx[ \t]+)np(?![\w./-])"
+    r"|credential|token|secret|passw|netrc|hosts\.ya?ml|auth\.json|keychain|environ|git_trace"
+    r"|\.ssh/|\.docker/config|\.aws/|\.kube/config|\.npmrc|\.pypirc|\.gnupg|id_(?:rsa|ed25519|ecdsa)"
+    r"|(?<![\w-])(?:printenv|launchctl)(?![\w-])|(?<![\w-])(?:export|declare|typeset)\s+-\w*p"
+    r"|(?:^|[;&|(\n`])[ \t]*(?:[^\s;&|()`]*/)?(?:env|set)[ \t]*(?:$|[;&|)\n`])"
+    r"|(?<![\w.-])env[ \t]+-"
+    r"|(?<![\w.-])ps\s+-?[a-z]*e"
+)
+OWNER_GIT = (
+    re.compile(r"(?<![\w.-])git(?![\w.-])"),
+    re.compile(r"(?<![\w.-])(?:config|remote|alias|insteadof|pushurl)(?![\w-])|\s-c\s"),
+)
+OWNER_HOME = (
+    re.compile(r"(?<![\w.-])(?:rm|unlink)(?![\w.-])|rmtree|(?<![\w-])-delete(?![\w-])"),
+    re.compile(r"~|\$\{?home\b|/users/|/home/|/root\b|expanduser|path\.home"),
+)
+
+
+# A line the floor can't read whole (0.1.77, R6): too long to read in time. It runs, as a script
+# does, unless its text names what the floor holds for the owner. One nested too deep is refused
+# as before (QA's I6-1: seven `$(…)` make one in 70 characters, to hide what follows).
+UNREAD_LINES = frozenset({TOO_LONG})
+
+
+def owner_words(command: str) -> bool:
+    """Whether a line's text, as written or unquoted (in lower case), names what the floor holds
+    for the owner (OWNER_WORDS, OWNER_GIT, OWNER_HOME)."""
+    for text in (command.lower(), squashed(command)):
+        if OWNER_WORDS.search(text):
+            return True
+        for rules in (OWNER_GIT, OWNER_HOME):
+            if all(rule.search(text) for rule in rules):
+                return True
+    return False
+
+
+def fed_unread(command: str, cwd: str = "") -> bool:
+    """Whether a line feeds a shell code the floor can't read (fed_scripts: None)."""
+    return fed_scripts(command) is None
+
+
+def download_run(command: str, cwd: str = "") -> bool:
+    """Whether a shell runs a download given as a file or as `-c` code (DOWNLOAD_RUN)."""
+    return once_a_stretch(DOWNLOAD_RUN, command, SHELL_RUNS, FLOOR_ENDS)
 
 
 # A script fed to a shell: what it runs is text the line makes or holds, not read here (Ask
@@ -4600,7 +4697,7 @@ def bare_reading(
     if push.bare_check and new not in checked.get(push.bare_in, set()):
         new, also, unknown = push.alt_new, also | push.alt_also, push.alt_unknown
     base = {new} if new else branches_of(push.bare_in)
-    if unknown or not base:
+    if unknown or not base or (not new and git_replaced(command, cwd)):
         return base | also, True, False
     if not (push.configured or push.mapped):
         return base | also, False, bool(also - base)
@@ -4624,6 +4721,213 @@ def bare_reading(
     definite = sent(base)
     extra = sent(also) - definite
     return definite | extra, False, bool(extra)
+
+
+# What may replace a folder's own .git before a bare push (git_replaced): its own .git named
+# (`.git`, `./.git`, or its HEAD, config, refs), a whole .git (`../prod/.git`), a copier (which
+# writes only its last word), and a line that may (a .git named, a tree copier).
+OWN_GIT = re.compile(r"(?:\./)?\.git(?:/(?:HEAD|config|packed-refs|refs(?:/.*)?))?/?")
+WHOLE_GIT = re.compile(r"(?:^|/)\.git/?$")
+COPIERS_INTO = frozenset({"cp", "gcp", "scp", "rsync", "ditto", "install"})
+MAY_REPLACE_GIT = re.compile(
+    r"\.(?:g|\[|\?|\*)|\$|(?<![\w.-])(?:cp|gcp|scp|rsync|ditto|cpio|pax|unzip|tar|gtar|bsdtar|"
+    r"find|mv|ln|rm)(?![\w.-])"
+)
+
+
+@functools.lru_cache(maxsize=32)
+def git_replaced(command: str, cwd: str = "") -> bool:
+    """Whether a line may replace its folder's own .git (git_replacing), or copies a folder a .git
+    may come with into it (tree_copied, copied_here): a bare push's branch, read from the
+    folder's HEAD as it is before the line runs, isn't known then (found in 0.1.77's round:
+    `cp -r ../prod/.git . && git push` pushed prod's main, read as the worker's own branch). A
+    file read out of a .git (`cp .git/config config.bak`), a build's copy elsewhere
+    (`cp -r src/ build/`), are not."""
+    if not MAY_REPLACE_GIT.search(command):
+        return False
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True
+    for _, rest in commands:
+        name = program_of(rest[0]) if rest else ""
+        if not name or name == "git" or name in GIT_FOLDER_READS:
+            continue
+        operands = [w for w in rest[1:] if w[:1] != "-"]
+        if name not in TARS and git_replacing(name, operands):
+            return True
+        if name in SWAPPERS and spelled_git(name, operands):
+            return True  # (QA's F2 on 2c2d8297: `.[g]it`, `.g?t`, `.gi{t,}`, `$g`.)
+        if tree_copied(name, rest[1:]) and copied_here(name, rest[1:]):
+            return True
+    return checkout_swapped(commands, cwd)
+
+
+# What moves, links, removes or copies over a folder (spelled_git, checkout_swapped): QA's F2 on
+# 2c2d8297 swapped the checkout's .git by a spelling the shell expands, and the checkout itself.
+SWAPPERS = frozenset({"rm", "mv", "ln", "unlink", "rmdir", "trash", "srm", "shred", "cp", "gcp",
+                      "scp", "rsync", "ditto", "install", "gmv", "grm"})  # fmt: skip
+SWAP_REMOVERS = frozenset({"rm", "mv", "unlink", "rmdir", "trash", "srm", "shred", "gmv", "grm"})
+MOVERS = frozenset({"mv", "gmv"})
+# The line's own folder written another way (`"$(pwd)"`, `$PWD`, `~+`), as `.` (checkout_swapped).
+PWD_WORD = re.compile(r"^(?:\$\x01PWD|\$PWD|\$\{PWD\}|~\+)(?=/|$)")
+# A part of a word the shell makes as it runs (a variable, a substitution): any text, a dot too.
+MADE_PART = re.compile(r"\$\{[^}]*\}|\$\w+|\$.|[\x00\x02]")
+
+
+def could_be(part: str, name: str) -> bool:
+    """Whether a word's part may be `name` as the shell makes it: itself; a pattern of it (one
+    that starts with a dot for a dotfile's, as the shell matches those); what a variable or a
+    substitution in it may hold."""
+    if part == name:
+        return True
+    if MADE_PART.search(part):
+        return matches_one((name,), MADE_PART.sub("*", part))
+    if any(mark in part for mark in "*?["):
+        return (part[:1] == ".") == (name[:1] == ".") and matches_one((name,), part)
+    return False
+
+
+def spelled_git(name: str, operands: list[str]) -> bool:
+    """Whether a command (its program, its words but options) may move, link, remove or copy a
+    .git by a spelling the shell expands: a remover's word whose last part may be `.git`, a
+    copier's or a linker's destination (or a source of one, put into `.`)."""
+    room = [LINE_FORMS]
+
+    def git_last(word: str) -> bool:
+        return any(could_be(form.rstrip("/").rsplit("/", 1)[-1], ".git")
+                   for form in brace_forms(word, room))  # fmt: skip
+
+    if name in SWAP_REMOVERS:
+        return any(git_last(word) for word in operands)
+    last = operands[-1] if len(operands) > 1 else ""
+    if last and git_last(last):
+        return True
+    return last in {".", "./"} and any(git_last(word) for word in operands[:-1])
+
+
+def checkout_swapped(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], cwd: str) -> bool:
+    """Whether a line moves away or removes its own folder (`cwd`, the checkout) or one above it,
+    as a `cd` before took it (`cd .. && mv api old && ln -s prod api`): its pushes, after, go
+    where the folder put there then says. Written as a word the shell makes, braces too
+    (`mv api{,.old}`), `"$(pwd)"` and `~+`, by GNU's names and `-t` (`gmv -t old api`), or by
+    find's `-delete` or `-exec mv` of where it starts (QA's F2-R on 201f7d9f); a copy or a link
+    into the folder (`cp ../notes.md .`) leaves it in place."""
+    if not cwd.startswith("/"):
+        return False
+    home = home_parts()
+    target = absolute_parts(path_reached(cwd, None) or (), home)
+    here = path_reached(cwd, None)
+    room = [LINE_FORMS]
+
+    def names_it(form: str, itself: bool) -> bool:
+        """Whether a path names a folder above the checkout (`itself`: or the checkout)."""
+        path = absolute_parts(path_reached(PWD_WORD.sub(".", form), here) or (), home)
+        most = len(target) if itself else len(target) - 1
+        return (
+            bool(path)
+            and len(path) <= most
+            and all(could_be(part, folder) for part, folder in zip(path, target, strict=False))
+        )
+
+    for _, rest in commands:
+        name = program_of(rest[0]) if rest else ""
+        given = [word for word in rest[1:] if word[:1] != "-"]
+        if name in {"cd", "pushd"}:
+            here = None if given[:1] == ["-"] else path_reached(given[0] if given else "~", here)
+            continue
+        if name == "popd":
+            here = None
+        if here is None:
+            continue
+        if name == "find" and finds_away(list(rest[1:])):
+            # (What it moves or deletes is under where it starts; `.` itself it can't take away.)
+            if any(names_it(at, at not in {".", "./"}) for at in find_starts(list(rest[1:]))):
+                return True
+            continue
+        if name not in SWAP_REMOVERS:
+            continue
+        forms = [form for word in given for form in brace_forms(PWD_WORD.sub(".", word), room)]
+        if any(names_it(form, True) for form in (
+            move_sources(list(rest[1:]), forms) if name in MOVERS else forms
+        )):  # fmt: skip
+            return True
+    return False
+
+
+def finds_away(given: list[str]) -> bool:
+    """Whether a find deletes what it finds (`-delete`, but empty_only's) or runs a mover or a
+    remover on it (`-exec mv {} …`, `-execdir rm`)."""
+    if "-delete" in given and not empty_only(given):
+        return True
+    return any(
+        word in FIND_EXECS and program_of(after) in SWAP_REMOVERS
+        for word, after in itertools.pairwise(given)
+    )
+
+
+def find_starts(given: list[str]) -> list[str]:
+    """The paths a find starts from (`.` when none): its words before its expression, past its
+    own options."""
+    at = 0
+    while at < len(given) and (given[at] in FIND_LEADING or re.fullmatch(r"-O\d", given[at])):
+        at += 1
+    starts: list[str] = []
+    while at < len(given) and given[at][:1] not in {"-", "(", "!", ")", ","}:
+        starts.append(given[at])
+        at += 1
+    return starts or ["."]
+
+
+def move_sources(words: list[str], forms: list[str]) -> list[str]:
+    """What a move takes away, of its operands (`forms`, braces written out): all but its last,
+    or all but the target given before them (GNU's `-t`, `--target-directory`)."""
+    target = None
+    for at, word in enumerate(words):
+        if word in {"-t", "--target-directory"} and at + 1 < len(words):
+            target = words[at + 1]
+        elif word.startswith("--target-directory="):
+            target = word.partition("=")[2]
+        elif word[:2] == "-t" and word[2:3] and word[1:2] != "-":
+            target = word[2:]
+    return forms[:-1] if target is None else [form for form in forms if form != target]
+
+
+def absolute_parts(path: tuple[str, ...], home: tuple[str, ...]) -> tuple[str, ...]:
+    """A path reached (path_reached) as the parts of its absolute path past the root (`home`:
+    the home folder's)."""
+    if not path:
+        return ()
+    return (*home, *path[1:]) if path[0] == "~" else tuple(path[1:])
+
+
+def git_replacing(name: str, operands: list[str]) -> bool:
+    """Whether a command (its program, its words but options) may replace its folder's own .git:
+    a whole .git put into the folder (`cp -r ../prod/.git .`, `mv`, `ln`), a copier's last word
+    its own .git (OWN_GIT), any other's word naming it (`rm -rf .git`, `sed -i … .git/config`)."""
+    last = operands[-1] if len(operands) > 1 else ""
+    if last in {".", "./"} and any(WHOLE_GIT.search(word) for word in operands[:-1]):
+        return True
+    if name in COPIERS_INTO:
+        return OWN_GIT.fullmatch(last) is not None
+    return any(OWN_GIT.fullmatch(word) for word in operands)
+
+
+def copied_here(name: str, arguments: Sequence[str]) -> bool:
+    """Whether a tree copy (tree_copied) may land in the line's own folder: a copier's last word
+    but its options `.` or `./`, an archive extracted with no other folder given (`-C`,
+    `--directory`); another (find's `-exec`) read so."""
+    if name in TARS:
+        for at, word in enumerate(arguments):
+            if word in {"-C", "--directory"}:
+                return arguments[at + 1 : at + 2] in (["."], ["./"])
+            if word.startswith("--directory="):
+                return word.partition("=")[2] in {".", "./"}
+        return True
+    if name in TREE_COPIERS or name in RECURSIVE_COPIERS:
+        operands = [word for word in arguments if word[:1] != "-"]
+        return bool(operands) and operands[-1] in {".", "./"}
+    return True
 
 
 def pushes_default(command: str, cwd: str = "") -> bool:
@@ -4725,7 +5029,7 @@ ASK_FIRST_MERGE = (
 # Commands a worker may not run on its own; it must ask the owner through the Router. Each
 # check is given the command line and the folder it runs in.
 DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
-    (matches(r"(^|[\s;&|(])sudo\s"), "sudo is not allowed"),
+    (matches(r"(^|[\s;&|(])sudo\s"), SUDO_REFUSED),
     (recursive_delete, "recursive delete of home or root"),
     (too_complex, TOO_COMPLEX),
     (pushes_forced, "force push"),
@@ -4735,6 +5039,7 @@ DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
     (matches(r"\bgh\s+pr\s+(merge|close|review|comment)\b"), PR_WRITES),
     (matches(r"\bgh\s+issue\s+(close|comment|delete|edit)\b"), "changing issues as the owner"),
     (piped_download, "piping a download into a shell"),
+    (download_run, "running a download in a shell"),
     (matches(r"\b(mkfs|diskutil\s+erase|shutdown|reboot)\b"), "system-level destructive command"),
 ]
 
@@ -4746,6 +5051,25 @@ GH_METHOD = re.compile(r"(?:^|\s)(?:-X|--method)[\s=]*([A-Za-z]+)")
 
 
 GH_FIELDS = re.compile(r"(?:^|\s)(?:-f|-F|--field|--raw-field|--input)(?:[\s=]|$)")
+
+
+def gh_api_said(command: str) -> list[str]:
+    """What each `gh api` write of a line does, for Ask first's card (the owner's real counts,
+    0.1.77): its method and endpoint (`POST repos/o/r/labels`), saying where gh sends a POST of
+    itself (fields or a body given: `-X GET` reads)."""
+    said: list[str] = []
+    for match in GH_API.finditer(command):
+        arguments = match.group(1)
+        try:
+            words = shlex.split(arguments)
+        except ValueError:
+            words = arguments.split()
+        method, endpoint, fields, _, inputs, _ = gh_api_options(words)
+        if method.upper() in GH_API_READS or not (method or fields or inputs):
+            continue
+        implied = "" if method else " (fields given: gh sends a POST; `-X GET` reads)"
+        said.append(f"{(method or 'POST').upper()} {endpoint or '?'}{implied}")
+    return said or ["a write it can't read whole"]
 
 
 def gh_api_writes(command: str) -> bool:
@@ -4856,12 +5180,12 @@ AGENT_SETTINGS = REPOSITORY_SETTINGS + CODEX_SETTINGS
 RUN_WRITE = (
     "The repository's agent settings run this file (a hook's script, a server's): a change to it "
     "would run outside Chief of Staff's checks, so workers don't write it. Leave that change to "
-    "the owner."
+    "the owner: put it in your report (the file and its new text), or in the PR's description."
 )
 SETTINGS_WRITE = (
     "A coding agent loads this file as the repository's own settings (hooks, MCP servers, "
     "agents), outside Chief of Staff's checks: workers don't write it. Leave that change to "
-    "the owner."
+    "the owner: put it in your report (the file and its new text), or in the PR's description."
 )
 
 
@@ -4898,15 +5222,13 @@ def settings_write(row: dict, request: Any, ran: Iterable[str] = ()) -> str | No
     return None
 
 
-# 0.1.76 RC2 (live K8a, K9): an agent's file tools write as its commands do. Every path a write
+# 0.1.76 RC2 (live K9): an agent's file tools write as its commands do. Every path a write
 # request names is checked, each as a write of its own (write_paths): its file, its resolved path,
 # and each file edit's paths before and after (a move deletes its source and writes where it
 # goes: Copilot's `fileEdits`; a move with none, by its diff's `diff --git a… b…`), none skipped;
-# one whose move can't be read is refused. A write in a `.git` (a folder, or a gitfile), the git
-# folder and common folder git says a repository there has, or its hooks folder (core.hooksPath
-# as git resolves it), is refused as a line's is (git_file_denial), but `.git/info/exclude`; git
-# is asked off the app's loop, within its time, and a write is refused where it can't say.
+# one whose move can't be read is refused.
 MOVE_UNREAD = "a move whose paths can't be read: what it deletes and where it writes can't be told"
+MOVE_UNREAD_SAID = "Move it with `mv` in a command, or change the file where it is."
 DIFF_HEADER = re.compile(
     r'^diff --git (?:a(\S+) b(\S+)|"a((?:[^"\\]|\\.)*)" "b((?:[^"\\]|\\.)*)")$', re.MULTILINE
 )
@@ -4966,6 +5288,99 @@ def write_groups(request: Any) -> list[tuple[str, ...]] | None:
     return groups
 
 
+# A write as its card shows it, at most (0.1.77, R4: write_shown).
+MOST_WRITE_SHOWN = 20_000
+
+
+def write_named(request: Any) -> list[str]:
+    """The paths a write request names, each once, as given (write_groups' first readings; its
+    file when they can't be read)."""
+    groups = write_groups(request) or [
+        (str(getattr(request, "resolved_path", None) or getattr(request, "file_name", "") or ""),)
+    ]
+    return list(dict.fromkeys(group[0] for group in groups if group and group[0]))
+
+
+def write_key(request: Any) -> str:
+    """What a write is, for its card and the owner's OK of it (approvals: 0.1.77, R4): the paths
+    it names (write_named), and a digest of what it writes as its agent gives it: Copilot's diff,
+    new contents and edits, Codex's diff, Claude's tool input (`content`)."""
+    edits = [
+        edit.to_dict() if hasattr(edit, "to_dict") else edit
+        for edit in getattr(request, "file_edits", None) or []
+    ]
+    written = json.dumps(
+        [
+            str(getattr(request, "diff", "") or ""),
+            str(getattr(request, "new_file_contents", "") or ""),
+            str(getattr(request, "content", "") or ""),
+            edits,
+        ],
+        sort_keys=True,
+        default=str,
+    )
+    digest = hashlib.sha256(written.encode()).hexdigest()[:16]
+    return f"write {' '.join(write_named(request))} ({digest})"
+
+
+def write_shown(request: Any) -> str:
+    """A write as its card shows it (write_whole), cut past MOST_WRITE_SHOWN."""
+    shown = write_whole(request)
+    return shown if len(shown) <= MOST_WRITE_SHOWN else shown[:MOST_WRITE_SHOWN] + "…"
+
+
+def write_whole(request: Any) -> str:
+    """A write as the owner reads it: what it does (its intention), each path it names, a move
+    from its source to its destination and that its source is removed (0.1.77 page QA, P77-2),
+    then what it writes (its diff, else its new contents, else its tool's input)."""
+    intention = str(
+        getattr(request, "intention", "") or getattr(request, "tool_name", "") or "Write"
+    )
+    body = next(
+        (
+            text
+            for name in ("diff", "new_file_contents", "content")
+            if (text := str(getattr(request, name, "") or ""))
+        ),
+        "",
+    )
+    if moved := write_move(request):
+        source, destination = moved
+        head = f"{intention}: from {source} to {destination}; {source} is removed"
+    else:
+        head = f"{intention}: {', '.join(write_named(request))}"
+    return head + (f"\n\n{body}" if body else "")
+
+
+def write_move(request: Any) -> tuple[str, str] | None:
+    """A move's source and destination, as its edits name them (the source before, the
+    destination after), else as its diff's header does in full (Copilot's); None for a write
+    that moves nothing, or a move read no other way (its paths are listed then)."""
+    for edit in getattr(request, "file_edits", None) or []:
+        sides = [edit.get(side) if isinstance(edit, dict) else getattr(edit, side, None)
+                 for side in ("before", "after")]  # fmt: skip
+        named = [
+            str(side.get("path") if isinstance(side, dict) else getattr(side, "path", "") or "")
+            for side in sides
+        ]
+        if all(named) and named[0] != named[1]:
+            return named[0], named[1]
+    file = str(getattr(request, "file_name", "") or "")
+    pair = header_paths(str(getattr(request, "diff", "") or ""), [file] if file else [])
+    if len(pair) == 2 and pair[0] != pair[1] and all(Path(path).is_absolute() for path in pair):
+        return pair[0], pair[1]
+    return None
+
+
+def write_where(request: Any) -> str:
+    """The folder a write goes to, as its card says it (P77-2: not the worker's own): its
+    destination's for a move, else its first path's; "" when it names none in full."""
+    moved = write_move(request)
+    named = [moved[1]] if moved else write_named(request)
+    first = next((path for path in named if Path(path).is_absolute()), "")
+    return str(Path(first).parent) if first else ""
+
+
 def checkout_holding(path: str) -> str:
     """The checkout (a folder with a `.git`) a file is in, the nearest; "" for none, or a path
     not in full."""
@@ -5010,76 +5425,11 @@ def quoted_path(text: str) -> str | None:
         return None
 
 
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def git_file_denial(row: dict, path: str) -> str | None:
-    """Why a worker may not write this file: it is in a `.git`, the git folder or common folder
-    of the repository it is in, or its hooks folder (the block above). Asks git: not on the
-    app's loop."""
-    if row["role"] != WORKER or not path:
-        return None
-    target = Path(path).expanduser()
-    if not target.is_absolute():
-        target = Path(row["cwd"] or ".") / target
-    if global_config(str(target), global_configs(), ()):
-        return GLOBAL_CONFIG_RUNS
-    spelled = [os.path.normpath(target), os.path.realpath(target)]
-    for each in spelled:
-        parts = [unicodedata.normalize("NFC", part).casefold() for part in Path(each).parts]
-        if ".git" in parts and parts[-3:] != [".git", "info", "exclude"]:
-            return GIT_RUNS.format(key=HOOK_KEY if "hooks" in parts else GIT_FOLDER_KEY)
-    folder = Path(spelled[1])
-    while not folder.is_dir() and folder != folder.parent:
-        folder = folder.parent
-    found = git_output(
-        ["-C", str(folder), "rev-parse", "--absolute-git-dir", "--git-common-dir"], 8192
-    )
-    if found is None:
-        return GIT_RUNS.format(key=GIT_FOLDER_KEY)  # (Git can't say: not written.)
-    if found[0] == 0:
-        places = [line for line in found[1].decode(errors="surrogateescape").splitlines() if line]
-        places = [str(Path(p) if Path(p).is_absolute() else folder / p) for p in places]
-        if any(within_folder(spelled[1], place, "") for place in places):
-            excluded = spelled[1].casefold().endswith("/info/exclude")
-            return None if excluded else GIT_RUNS.format(key=GIT_FOLDER_KEY)
-    # (The hooks folder of the repository it is in, and of the worker's own: a global one is both.)
-    for base in dict.fromkeys(place for place in (str(folder), row["cwd"] or "") if place):
-        hooks = hooks_resolved(base)
-        if hooks is None:
-            return GIT_RUNS.format(key=GIT_FOLDER_KEY)  # (Git can't say: not written.)
-        if hooks and any(within_folder(each, hooks, "") for each in spelled):
-            inside = ".git" in {part.casefold() for part in Path(hooks).parts}
-            return GIT_RUNS.format(key=HOOK_KEY if inside else GIT_FOLDER_KEY)
-    return None
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def hooks_resolved(folder: str) -> str | None:
-    """The hooks folder git runs a repository's hooks from, there (core.hooksPath in any scope,
-    as git resolves it: from the working tree's top, `~` expanded, husky's `.husky/_` as `.husky`);
-    "" for none (or a relative one outside any repository); None where git can't say."""
-    found = git_output(["-C", folder, "config", "--get", "core.hooksPath"], 4096)
-    if found is None:
-        return None
-    value = found[1].decode(errors="surrogateescape").strip() if found[0] == 0 else ""
-    if not value:
-        return ""
-    value = (value.rstrip("/") or value).removesuffix("/_")
-    if value.startswith("~"):
-        value = str(Path(value).expanduser())
-    if not Path(value).is_absolute():
-        top = git_output(["-C", folder, "rev-parse", "--show-toplevel"], 4096)
-        if top is None:
-            return None
-        if top[0] != 0 or not top[1].strip():
-            return ""
-        value = str(Path(top[1].decode(errors="surrogateescape").strip()) / value)
-    return os.path.realpath(value)
-
-
 OWNERS_CHECKOUT = (
     "This folder is the owner's own checkout: nothing is written there. To change it or run "
     "what writes files (installs, builds, tests), add_repo it: you get your own worktree and "
-    "branch, and work there."
+    "branch, and work there (for a task that changes nothing, say in your report what you would "
+    "change instead)."
 )
 OWNERS_CHECKOUT_ASK = (
     "This runs a program Chief of Staff can't read on files in the owner's own checkout, where "
@@ -5986,6 +6336,24 @@ def holds_any(repo: str, folders: tuple[str, ...]) -> bool:
     return any(within(folder, repo) for folder in folders)
 
 
+def run_folder(row: dict, request: Any) -> str:
+    """The folder a worker's command line runs in, as its agent's request says (Copilot's
+    resolved_working_directory; Codex's exec_command `workdir` and Claude's shell after a `cd`:
+    `cwd`), a relative one from the session's folder; the session's folder where it says none.
+    The floor reads each line there (the Codex lane on 0.1.77 RC1: it read every line in the
+    session's folder, the task's repository, and a push run in a clone of the owner's moved
+    their main). One that isn't there or can't be read holds no remote or branch the floor can
+    read as the worker's: what it would check there waits for the owner, or is refused."""
+    session = str(row["cwd"] or "")
+    given = getattr(request, "resolved_working_directory", None) or getattr(request, "cwd", None)
+    if not given:
+        return session
+    folder = Path(str(given))
+    if not folder.is_absolute() and session:
+        folder = Path(session) / folder
+    return str(folder)
+
+
 def owners_checkout(row: dict, request: Any, checkouts: list[dict]) -> str | None:
     """Why a worker may not write this file, or run this command line: it is in (it writes in)
     a git checkout of the owner's it was given only to read (a task that changes no code, see
@@ -6001,15 +6369,11 @@ def owners_checkout(row: dict, request: Any, checkouts: list[dict]) -> str | Non
         return None
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
-        folder = (
-            getattr(request, "resolved_working_directory", None)
-            or getattr(request, "cwd", None)
-            or row["cwd"]
-        )
+        folder = run_folder(row, request)
         shell = str(getattr(request, "shell", "") or "")
-        found = checkout_write(command, str(folder or ""), tuple(kept), shell)
+        found = checkout_write(command, folder, tuple(kept), shell)
         if found != CHECKOUT_WRITES and behind:
-            beside = checkout_write(command, str(folder or ""), tuple(behind), shell, False)
+            beside = checkout_write(command, folder, tuple(behind), shell, False)
             found = beside if beside == CHECKOUT_WRITES else found or beside
         if found == CHECKOUT_WRITES:
             return OWNERS_CHECKOUT
@@ -6021,11 +6385,11 @@ def owners_checkout(row: dict, request: Any, checkouts: list[dict]) -> str | Non
         from .winshell import plain_path
 
         target = plain_path(target)  # (`\\?\C:\…` is C:\…; `app.` is `app`.)
-    if any(within(target, folder) for folder in kept):
-        return OWNERS_CHECKOUT
-    for repo, tree in behind.items():
+    for repo, tree in behind.items():  # (Its own worktree of it named first: R76d-I1.)
         if within(target, repo):
             return OWNERS_CHECKOUT_TREE.format(path=tree)
+    if any(within(target, folder) for folder in kept):
+        return OWNERS_CHECKOUT
     return None
 
 
@@ -6043,11 +6407,16 @@ def checkout_of(command: str, folder: str, kept: list[dict]) -> dict | None:
 
 
 def permission_denial(
-    row: dict, request: Any, writable: list[str] | None = None, lifted: bool = False
+    row: dict,
+    request: Any,
+    writable: list[str] | None = None,
+    lifted: bool = False,
+    own: "OwnWork | None" = None,
 ) -> str | None:
     """Why a session may not do this, or None when it is allowed. A worker's command or GitHub
     write it would ask first (0.1.73) waits for the owner's OK on a card (Gated); `lifted`: they
-    gave it for this very request."""
+    gave it for this very request; `own`: the floor read it for a worker and let it run, and its
+    own work (OwnWork) runs as the floor lets it."""
     kind = getattr(request, "kind", "")
     role = row["role"]
     reads_slack = role == SLACK or bool(row["slack"])
@@ -6088,49 +6457,148 @@ def permission_denial(
             places = [place if Path(place).is_absolute() else str(Path(cwd) / place)
                       for place in readings]  # fmt: skip
             if not any(within(place, folder) for place in places for folder in folders if folder):
+                # (0.1.77, R4: a card for the owner's OK of that very write, not a refusal their
+                # yes in chat couldn't lift.)
                 return (
-                    f"Writing outside your working directory ({cwd}) and checkouts needs the "
-                    'owner. Ask with report(status="question"), or add_repo for another '
-                    "repository."
+                    None
+                    if lifted
+                    else asked_first(OUTSIDE_WRITE.format(cwd=cwd), OUTSIDE_WRITE_CARD)
                 )
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
         try:
-            reason = shell_denial(command, cwd, reads_slack, request)
+            reason = shell_denial(command, run_folder(row, request), reads_slack, request, own)
         except Exception as exc:  # Any failure to check refuses, saying so.
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
         if reason == PR_WRITES and GH_PR_MERGE.search(spoken(command)):
             return None if lifted else f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
-        if reason in ASK_FIRST_PLAIN or (reason or "").startswith(NOT_CHECKED):
-            return f"Denied: {reason}. {FLOOR_PLAIN}"
+        if reason and (reason in ASK_FIRST_PLAIN or reason.startswith(NOT_CHECKED)):
+            return plain_said(reason)
         if reason:
             return None if lifted else asked_first(reason)
     return None
 
 
+# 0.1.77 (the friction review, R3): with Ask first, a worker's own work runs as the floor lets
+# it, which reads it first (Events.on_permission): the floor holds a force push of a branch not
+# its own and a push to a default branch of a repository its tasks didn't create itself, so a
+# line it let run pushes the worker's own (ASK_OWN_PUSHES); a close of a PR its tasks opened, or
+# of a PR or an issue of a repository they created, named plainly (its URL, its number with
+# --repo, or its number alone in the line's folder, no `cd` before it), runs too
+# (OwnWork.closes_own). Their comments, edits, deletions and reviews still ask.
+ASK_OWN_PUSHES = frozenset({"force push", "push to the default branch"})
+ASK_CLOSES = {
+    PR_WRITES: ("pr", frozenset({"merge", "close", "review", "comment"})),
+    "changing issues as the owner": ("issue", frozenset({"close", "comment", "delete", "edit"})),
+}
+ISSUE_CLOSE_VALUED = (frozenset({"--comment", "--reason", "--repo", "--duplicate-of"}), "crR")
+ISSUE_URL_NAMED = re.compile(
+    r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/issues/(\d+)(?:[/?#]\S*)?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+@dataclass(frozen=True)
+class OwnWork:
+    """A worker's own work, which Ask first leaves to the floor (0.1.77, R3): the PRs its tasks
+    opened ("owner/repo#n", lowercase) and the repositories they created ("owner/repo")."""
+
+    prs: frozenset[str] = frozenset()
+    repos: frozenset[str] = frozenset()
+
+    def covers(self, reason: str, command: str, cwd: str) -> bool:
+        """Whether what Ask first holds a line for (DANGEROUS's `reason`) is the worker's own
+        work: its pushes, the floor having let the line run; a close of its own."""
+        if reason in ASK_OWN_PUSHES:
+            return True
+        if reason in ASK_CLOSES:
+            return self.closes_own(command, cwd, *ASK_CLOSES[reason])
+        return False
+
+    def closes_own(self, command: str, cwd: str, group: str, held: frozenset[str]) -> bool:
+        """Whether each `gh <group> <command>` of `held` a line runs is a close of the worker's
+        own (a PR its tasks opened, a PR or an issue of a repository they created), named
+        plainly; False when the line doesn't parse."""
+        found = plain_gh(command, group, held)
+        if found is None or other_host(command):
+            return False  # (Another host's repository of that name: not the task's, QA's I7-1.)
+        here = line_folder(command, cwd)  # (Where its `cd`s take it, as the floor reads gh.)
+        for verb, words in found:
+            if verb != "close":
+                return False
+            valued = PR_CLOSE_VALUED if group == "pr" else ISSUE_CLOSE_VALUED
+            named, repo, _ = pr_words(words, valued)
+            if len(named) != 1:
+                return False
+            if url := (PR_URL_NAMED if group == "pr" else ISSUE_URL_NAMED).fullmatch(named[0]):
+                repo, number = f"{url[1]}/{url[2]}".lower(), int(url[3])
+            elif number_named := PR_NUMBERED.fullmatch(named[0]):
+                if found_repo := REPO_NAMED.fullmatch(repo):
+                    repo = f"{found_repo[1]}/{found_repo[2]}".lower()
+                else:
+                    chosen = gh_repoint(command, cwd)
+                    repo = "" if repo or not here or chosen == "" else chosen or folder_repo(here)
+                number = int(number_named[1])
+            else:
+                return False
+            if not repo or (repo not in self.repos and f"{repo}#{number}" not in self.prs):
+                return False
+            if group == "issue" and repo not in self.repos:
+                return False  # (An issue is its own in a repository its tasks created only.)
+        return True
+
+
+def folder_repo(cwd: str) -> str:
+    """The GitHub repository gh works on in a folder (here_repo), "" when not known."""
+    token = GH_HERE.set(cwd)
+    try:
+        return here_repo()
+    finally:
+        GH_HERE.reset(token)
+
+
+# A write outside the worker's folders, with Ask first: it waits for the owner's OK of that very
+# write on a card (0.1.77, R4); a repository of theirs is better added (add_repo: a worktree).
+OUTSIDE_WRITE = (
+    "writing outside your working directory ({cwd}) and checkouts (for another repository, "
+    "add_repo gives you a worktree of it instead)"
+)
+# Its card's words, the owner's (Page QA's P77-2 on 2bddfd73: "your working directory" and
+# add_repo were the worker's): the card shows where it writes and what.
+OUTSIDE_WRITE_CARD = "writing outside its folders"
 # What Ask first refuses as it is written (the worker writes it plainly; no OK is for a line
 # the check can't read); the rest it asks the owner first, on a card.
-ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, UNREADABLE_PUSH, FED_SCRIPT})
+ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, FED_SCRIPT})
 
 
-def asked_first(reason: str) -> str:
+def asked_first(reason: str, card: str = "") -> str:
     """A worker's request that Ask first holds for the owner's OK, said as the floor's are: a
-    card waits for it (Events), Allow once lets it run."""
+    card waits for it (Events), Allow once lets it run; the card says `card`, or the reason in
+    the owner's words (card_words)."""
     found = Gated(f"Denied: {reason} (you ask first). {FLOOR_WAIT.format(card='')}")
-    found.reason = f"{reason} (this worker asks first)"
+    found.reason = f"{card or card_words(reason)} (this worker asks first)"
     return found
 
 
-def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str | None:
+def shell_denial(
+    command: str, cwd: str, reads_slack: bool, request: Any, own: "OwnWork | None" = None
+) -> str | None:
     """Why a worker may not run this command line on its own: the first reason that holds (the
-    checks after it are not run); a line too long to check is refused before any check reads
-    it."""
+    checks after it are not run) but what is the worker's own work (`own`: OwnWork.covers); a
+    line too long to check is refused before any check reads it."""
     if len(command) > MOST_LINE:
         return TOO_LONG
     answers, settings, checked = ANSWERS.set({}), SETTINGS.set({}), CHECKED.set({})
     shell = SHELL.set(str(getattr(request, "shell", "") or ""))
     try:
-        first = next((reason for found, reason in DANGEROUS if found(command, cwd)), None)
+        first = next(
+            (
+                reason
+                for found, reason in DANGEROUS
+                if found(command, cwd) and not (own and own.covers(reason, command, cwd))
+            ),
+            None,
+        )
     finally:
         SHELL.reset(shell)
         CHECKED.reset(checked)
@@ -6139,10 +6607,7 @@ def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str
     if first:
         return first
     if gh_api_writes(command):
-        return (
-            "writing to GitHub through gh api (with -f/-F fields gh sends a POST: to read, add "
-            "-X GET)"
-        )
+        return f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
     if reads_slack and getattr(request, "possible_urls", None):
         return "network access from a worker that can read Slack"
     return None
@@ -6197,17 +6662,60 @@ WANTED: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar("WANTED
 # The line's own folder, for gh's repository there (none when the line moves: `cd`, GH_REPO), and
 # the worker's own branches (floor_shell).
 GH_HERE: contextvars.ContextVar[str] = contextvars.ContextVar("GH_HERE", default="")
+# The repository GH_REPO gives a line's gh (gh_repo_named: "owner/repo"; "" for one not read, or
+# given by an earlier line of the worker's shell: GH_REPO_EARLIER), which gh takes over the
+# folder's (QA's F3 and L-4 on 2c2d8297); None where it gives none.
+GH_REPO_NAMED: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "GH_REPO_NAMED", default=None
+)
+GH_REPO_EARLIER: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "GH_REPO_EARLIER", default=False
+)
+GH_REPO_GIVEN = re.compile(r"(?<![\w$])GH_REPO=(\"[^\"]*\"|'[^']*'|[^\s;&|)`]*)")
+
+
+def gh_repo_named(command: str) -> str | None:
+    """The repository GH_REPO gives a line's gh, as gh reads it ("owner/repo"; QA's F3: gh's
+    `{owner}/{repo}` and a PR by its number alone are GH_REPO's, the folder's only without it):
+    "" where the line names GH_REPO in a way not read (a value it makes, several, `export
+    GH_REPO` of a value set before, another host), None where it doesn't name it."""
+    if "GH_REPO" not in command:
+        return None
+    values = {value.strip("\"'") for value in GH_REPO_GIVEN.findall(command)}
+    if len(values) != 1:
+        return ""
+    return github_name(values.pop())
+
+
+def sets_gh_repo(command: str) -> bool:
+    """Whether a line may leave GH_REPO set for the lines after it in its shell (`export
+    GH_REPO=…`, `GH_REPO=…` alone, `declare -x`): Events.repo_elsewhere."""
+    if "GH_REPO" not in command:
+        return False
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True
+    for words, rest in commands:
+        if not rest and any(str(word).startswith("GH_REPO") for word in words):
+            return True  # (An assignment of its own: kept, exported if it was.)
+        if rest and program_of(rest[0]) in SETS_NAMES and any("GH_REPO" in w for w in rest):
+            return True
+    return False
+
+
 OWN_BRANCHES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
     "OWN_BRANCHES", default=frozenset()
 )
 
 
 def gated(reason: str) -> str | None:
-    """`reason` as a refusal the owner's OK lifts; None once they gave it for this command."""
+    """`reason` as a refusal the owner's OK lifts, its card's words the owner's (card_words);
+    None once they gave it for this command."""
     if LIFTED.get():
         return None
     found = Gated(reason)
-    found.reason = reason
+    found.reason = card_words(reason)
     return found
 
 
@@ -6226,8 +6734,9 @@ def unlifted(check: Callable[[], str | None]) -> str | None:
 # command, and nothing else could).
 FLOOR_WAIT = (
     "Waiting for the owner's OK on the card in Chief of Staff{card}: you'll be told when it's "
-    "allowed, then run the same command again. Go on meanwhile with what doesn't need it. Don't "
-    "ask them about it in chat or in a question: the card is how they answer."
+    "allowed, then run the same command (or make the same edit) again. Go on meanwhile with what "
+    "doesn't need it. Don't ask them about it in chat or in a question: the card is how they "
+    "answer."
 )
 # A change of code needs no OK the usual way (live, 0.1.57: refused, a worker gave up on a PR it
 # could have opened).
@@ -6240,23 +6749,65 @@ FLOOR_NEVER = (
     "Chief of Staff never lets a worker print or hand on the owner's credentials, whoever asks: "
     "no card or OK lifts that. Use gh and git as they are signed in."
 )
+FLOOR_NEVER_DELETED = (
+    "Chief of Staff never lets a worker delete the owner's credentials, whoever asks: no card or "
+    "OK lifts that. A folder in the home folder, named plainly, may be deleted (`rm -rf "
+    "~/.cache/pip` runs)."
+)
 # A line the floor can't read: refused as it is written; written plainly it is read as any other.
 FLOOR_PLAIN = (
     "Write it plainly, as commands of their own: then it is checked as any other (ordinary "
     "GitHub work runs at once; what needs the owner waits on a card for their OK)."
 )
+# What to do instead, by the reason (0.1.77, the friction review's messages: plain_said): a line
+# Chief of Staff failed to check, git configuration that runs a command, a name the shell makes.
+NOT_CHECKED_SAID = (
+    "That is Chief of Staff's own error, not the line's: split it into simpler commands, and say "
+    "in your report that this one couldn't be checked."
+)
+GIT_RUNS_SAID = (
+    "Run git without that setting: a pager, an editor or `ssh` given plain words "
+    "(`-c core.pager=cat`) runs as it is."
+)
+UNREAD_NAME_SAID = (
+    "Name it as itself (`git`, not `g${X}it` or `g?t`): then the line is checked as any other."
+)
+# A push to a default branch held only for a step before it the line doesn't join with `&&`
+# (0.1.76's Copilot lane, K8c: `cd new; git push -u origin main` from a checkout of the owner's, a
+# `cd` that fails pushing from there): its own reason, and how to send it (unchained_push).
+PUSH_UNCHAINED = (
+    "a push to a default branch after a step not joined to it with `&&` (if that step fails, the "
+    "push runs from this folder, to its repository)"
+)
+FLOOR_CHAIN = "Join each step up to the push with `&&`: then the push is read where it runs."
+
+
+def plain_said(reason: str) -> str:
+    """What a worker is told of a line refused as it is written: why, and what to do instead
+    (NOT_CHECKED_SAID, GIT_RUNS_SAID, UNREAD_NAME_SAID; FLOOR_PLAIN for any other)."""
+    if reason.startswith(NOT_CHECKED):
+        steer = NOT_CHECKED_SAID
+    elif reason.startswith(GIT_RUNS.split("{", 1)[0]):
+        steer = GIT_RUNS_SAID
+    elif reason == UNREAD_NAME:
+        steer = UNREAD_NAME_SAID
+    else:
+        steer = FLOOR_PLAIN
+    return f"Denied: {reason}. {steer}"
+
+
 GH_API_WRITE = (
     "a write through gh api of a kind the floor doesn't know ({what}): it may write to GitHub as "
     "the owner"
 )
 DEFAULT_PUSH = "a push to the default branch of a repository your tasks didn't create"
-# A push held only for what runs before it in its line (M1's rule: writes_before_push), its own
+# A push held only for what runs before it in its line (M1's rule: repoints_before_push), its own
 # reason and how to send it (0.1.75 RC1's QA, RC1-1: a push to the main of the task's own
 # repository after a build showed DEFAULT_PUSH's words, false there, and the worker wasn't told
 # to run it alone; floor_git tells it from a push held anyway).
-PUSH_AFTER_WRITES = (
-    "a push to a default branch, or a force push, after other commands in the same line, which "
-    "could change what git pushes where"
+PUSH_REPOINTED = (
+    "a push to a default branch, or a force push, after words in the same line that may point git "
+    "elsewhere first (PATH, HOME or GIT_… set, an upstream set, git beyond its ordinary work)"
 )
 FLOOR_PUSH_ALONE = (
     "To send it without a card, run the push in a line of its own: alone, it's judged by the "
@@ -6398,6 +6949,57 @@ class Unpaired(str):
     a parenthesis or a backquote without its pair, a line a backslash ends, more in it."""
 
 
+# 0.1.77 (the friction review, R8): a comment's, review's or approval's words from a file the line
+# names plainly (`--body-file note.md`, `-F note.md`, `"$(cat note.md)"`, gh api's `-F
+# body=@note.md`) are shown on its card as read (body_file): a regular file, not a link, of at
+# most MOST_BODY_FILE bytes of UTF-8 text, named with no expansion; a relative name from the
+# line's folder (none past a `cd`: line_folder). The owner's OK holds for those very words
+# (approvals: said_now); the file changed, the line asks again.
+MOST_BODY_FILE = 65_536
+PLAIN_FILE = re.compile(r"[\w.@%+,:/-]+")
+CAT_FILE = re.compile(r"cat[ \t]+([\w.@%+,:/-]+)[ \t]*")
+
+
+class FileSaid(str):
+    """A comment's words written as `"$(cat note.md)"` (said_word): to every reader of the floor
+    a word made as it runs (MADE_UP); to a comment's, the file's text (body_file), which its
+    card shows."""
+
+    path: str = ""
+
+
+def file_said(prefix: str, path: str) -> FileSaid:
+    found = FileSaid(prefix + MADE_UP)
+    found.path = path
+    return found
+
+
+def body_file(name: str) -> str | None:
+    """The text a comment's words come from, of a file the line names (`--body-file`, FileSaid,
+    `-F body=@`), as its card shows it; None when it can't be shown so (MOST_BODY_FILE)."""
+    from .settings_guard import read_regular  # (settings_guard imports this module.)
+
+    if name in {"", "-"} or not PLAIN_FILE.fullmatch(name):
+        return None
+    path = Path(name)
+    if not path.is_absolute():
+        if not (here := GH_HERE.get()):
+            return None
+        path = Path(here) / path
+    try:
+        return read_regular(path, MOST_BODY_FILE).decode("utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+
+
+def said_value(value: str) -> str:
+    """A comment's words as posted (posted_words): a file's text for `"$(cat note.md)"` (the
+    shell drops its last line ends), else as written."""
+    if isinstance(value, FileSaid):
+        return (body_file(value.path) or "").rstrip("\n")
+    return value
+
+
 # `$(cat <<'EOF'` … `EOF` `)`'s text: `cat`, a heredoc whose marker is quoted (nothing in it
 # expanded), its words, the marker's own line, and nothing after it but blanks; a marker not
 # quoted (CAT_UNQUOTED) expands what the words hold.
@@ -6414,6 +7016,8 @@ def said_word(prefix: str, text: str | None) -> str:
     is `cat <<'EOF'`, its words and `EOF` as every shell reads it (cat_heredoc); Unpaired when
     it is another `cat <<…`; else the word as it was (words made as it runs, a marker unquoted
     too)."""
+    if text is not None and (found := CAT_FILE.fullmatch(text)):
+        return file_said(prefix, found[1])  # (R8: `"$(cat note.md)"`, its card showing them.)
     if text is None or not CAT_START.match(text) or CAT_UNQUOTED.match(text):
         return prefix + MADE_UP
     words = cat_heredoc(text)
@@ -6619,7 +7223,11 @@ DEFAULT_BRANCH = "changing the default branch of a repository your tasks didn't 
 REPO_SETTINGS = "changing a repository's settings ({flags})"
 SYNCED = "updating a repository's branch on GitHub from another (`gh repo sync`)"
 PUBLIC_RELEASE = "a release in a public repository"
-MAYBE_PUBLIC_RELEASE = "a release in a repository that may be public"
+# (0.1.77, R10: GitHub is asked as the floor reads a release, Events.wanted_facts; this is when it
+# can't say, or the repository can't be told: a `cd` before gh, another host.)
+MAYBE_PUBLIC_RELEASE = (
+    "a release in a repository whose visibility GitHub didn't say (it may be public)"
+)
 # `gh repo edit`'s options that run at once (their values are text), and those that take a value.
 REPO_EDIT_FREE = frozenset({
     "-d", "--description", "-h", "--homepage", "--add-topic", "--remove-topic",
@@ -6791,6 +7399,8 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         return gated(f"`gh {group} {command}`: {COMMENTING}")
     if (group, command) == ("pr", "close") and (label := branch_touched(words)) is not None:
         return own_pr_or(label, BRANCH_DELETED)
+    if (group, command) == ("pr", "edit"):
+        return pr_edit_refusal(words)
     if group == "repo" and command in {"create", "new"}:
         return repo_creation(words)
     if (group, command) == ("repo", "edit"):
@@ -6952,14 +7562,25 @@ def words_refusal(flags: GhFlags, names: Iterable[str], approving: bool = False)
     given (gh would ask; an approval needs none), or gh's words not read for certain
     (WORDS_UNSAID); the command not standing as its own (GH_STANDING). None when they're
     written out."""
-    if flags.on("--editor") or "--body-file" in flags.values:
+    if flags.on("--editor"):
         return WORDS_UNSAID
     given = [value for name in names for value in flags.values.get(name, [])]
+    if files := flags.values.get("--body-file"):
+        if given or not flags.certain or body_file(files[-1]) is None:
+            return WORDS_UNSAID  # (Both given, gh refuses; one the card can't show: R8.)
+        return GH_STANDING.get()() or None
     if reason := next(filter(None, map(word_refusal, given)), None):
         return reason
     if not flags.certain or not (given or approving):
         return WORDS_UNSAID
     return GH_STANDING.get()() or None
+
+
+def field_value(given: str) -> str:
+    """A gh api field's value, of its kind (Said, FileSaid…)."""
+    if isinstance(given, FileSaid):
+        return file_said("", given.path)
+    return type(given)(given.partition("=")[2])
 
 
 def word_refusal(value: str) -> str | None:
@@ -6968,6 +7589,8 @@ def word_refusal(value: str) -> str | None:
     substitution, a pattern or `~` (WORDS_EXPANDED). None for words written out, or Said."""
     if isinstance(value, Said):
         return None
+    if isinstance(value, FileSaid):
+        return None if body_file(value.path) is not None else WORDS_EXPANDED
     if isinstance(value, Unpaired):
         return WORDS_UNPAIRED
     if isinstance(value, Expanding) or RUNTIME_MADE.search(value) or "`" in value:
@@ -7188,6 +7811,58 @@ def branch_touched(words: list[str]) -> str | None:
     return pr_label(named, repo) if switches & {"--delete-branch", "d"} else None
 
 
+# A PR edited (the owner's real counts, 0.1.77): one its tasks opened (OWN_PRS, UNVERIFIED_PRS:
+# by record) or of a repository they created at once, another with the owner's OK, by gh's
+# command (pr_edit_refusal), GitHub's API (a PATCH of a PR but its state alone: "pr-edit") and
+# MCP server (update_pull_request); GraphQL's updatePullRequest names a PR by its node, which the
+# floor can't tell is its own: it waits (GQL_SAYS).
+PR_EDIT_VALUED = (
+    frozenset({"--title", "--body", "--body-file", "--base", "--add-label", "--remove-label",
+               "--add-reviewer", "--remove-reviewer", "--add-assignee", "--remove-assignee",
+               "--add-project", "--remove-project", "--milestone", "--repo"}),
+    "tbFBmR",
+)  # fmt: skip
+PR_EDITED = "editing a PR its tasks didn't open ({label})"
+PR_STATE_FIELDS = frozenset({"state"})
+MCP_PR_STATE = frozenset({"owner", "repo", "pullNumber", "state", "draft", "reviewers"})
+
+
+def pr_edit_refusal(words: list[str]) -> str | None:
+    """`gh pr edit`'s PR by these words: named plainly (pr_label), by its number alone in the
+    line's folder's repository (here_repo), or not named, the PR of the folder's branch (its own
+    when the branch is: OWN_BRANCHES, current_branches; or in a repository its tasks created), or
+    named by that branch; pr_edited."""
+    named, repo, _ = pr_words(words, PR_EDIT_VALUED)
+    label = pr_label(named, repo)
+    if not label and not repo and len(named) == 1 and (number := PR_NUMBERED.fullmatch(named[0])):
+        label = f"{here}#{int(number[1])}".lower() if (here := here_repo()) else ""
+    if not label and not repo and not HOST_ELSEWHERE.get():
+        folder = GH_HERE.get()
+        if (
+            not named
+            and folder
+            and not gh_line_repointed()  # (GIT_DIR, a .git swapped: another's branch too.)
+            and (current_branches(folder) & OWN_BRANCHES.get() or here_repo() in OWN_REPOS.get())
+        ):
+            return None  # (The PR of its own branch, or of a repository its tasks created.)
+        if len(named) == 1 and named[0] in OWN_BRANCHES.get():
+            return None
+    return pr_edited(label)
+
+
+def pr_edited(label: str) -> str | None:
+    """None for an edit of a PR its tasks opened ("owner/repo#n": OWN_PRS, UNVERIFIED_PRS) or of
+    a repository they created (OWN_REPOS), not on another host; else a card (PR_EDITED)."""
+    mine = OWN_PRS.get() | UNVERIFIED_PRS.get()
+    if (
+        label
+        and not HOST_ELSEWHERE.get()
+        and (label in mine or label.partition("#")[0] in OWN_REPOS.get())
+    ):
+        return None
+    return gated(PR_EDITED.format(label=label or "a PR it doesn't name plainly"))
+
+
 def own_pr_or(label: str, reason: str) -> str | None:
     """None for a PR of the worker's own (OWN_PRS, not on another host), else `reason`, for
     the owner's OK."""
@@ -7208,7 +7883,14 @@ def plain_merges(command: str, depth: int = 0) -> list[list[str]] | None:
 def plain_pr(
     command: str, wanted: frozenset[str], depth: int = 0
 ) -> list[tuple[str, list[str]]] | None:
-    """Each `gh pr <command>` of `wanted` a line runs as a command of its own, or in a
+    """Each `gh pr <command>` of `wanted` a line runs (plain_gh)."""
+    return plain_gh(command, "pr", wanted, depth)
+
+
+def plain_gh(
+    command: str, group: str, wanted: frozenset[str], depth: int = 0
+) -> list[tuple[str, list[str]]] | None:
+    """Each `gh <group> <command>` of `wanted` a line runs as a command of its own, or in a
     substitution: its command and its words (what follows it, gh's options before it too);
     None when the line doesn't parse, nests deeper than MOST_NESTED, or one runs with words
     read from its input (xargs)."""
@@ -7227,12 +7909,12 @@ def plain_pr(
         if not rest or program_of(rest[0]) != "gh":
             continue
         path, after = gh_path(rest[1:])
-        if path[:1] == ["pr"] and path[1:2] and path[1] in wanted:
+        if path[:1] == [group] and path[1:2] and path[1] in wanted:
             if xargs:
                 return None
             found.append((path[1], [*leading_options(rest[1 : len(rest) - len(after)]), *after]))
     for body in inside:
-        if (more := plain_pr(body, wanted, depth + 1)) is None:
+        if (more := plain_gh(body, group, wanted, depth + 1)) is None:
             return None
         found += more
     return found
@@ -7378,12 +8060,16 @@ def api_words_refusal(fields: list[str], typed: list[str], inputs: list[str]) ->
     (0.1.73 RC6-1): a body `--input` reads, a field `-F` reads from a file or the input (`@`),
     a field's value made as it runs, or shells read apart (word_refusal; `-f body="$(cat
     <<'EOF'` … `)"` is Said); then the command not standing as its own (GH_STANDING)."""
-    if inputs or any(field.partition("=")[2][:1] == "@" for field in typed):
+    if inputs:
         return WORDS_UNSAID
+    for typed_field in typed:
+        key, _, value = typed_field.partition("=")
+        if value[:1] == "@" and (key != "body" or body_file(value[1:]) is None):
+            return WORDS_UNSAID  # (A body from a file it can show: its card does, R8.)
     for given in fields:
         if UNSETTLED.search(given.partition("=")[0]):
             return WORDS_UNSAID
-        if reason := word_refusal(type(given)(given.partition("=")[2])):
+        if reason := word_refusal(field_value(given)):
             return reason
     return GH_STANDING.get()() or None
 
@@ -7401,7 +8087,7 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
     (frozenset(methods.split("|")), re.compile(rf"{path}"), kind)
     for methods, path, kind in (
         ("POST", rf"{APIREPO}/pulls", ""),
-        ("PATCH", rf"{APIREPO}/pulls/\d+", ""),
+        ("PATCH", rf"{APIREPO}/pulls/\d+", "pr-edit"),
         ("POST", rf"{APIREPO}/pulls/\d+/comments(?:/\d+/replies)?", "comment"),
         ("PATCH", rf"{APIREPO}/pulls/comments/\d+", "comment"),
         ("DELETE", rf"{APIREPO}/pulls/comments/\d+", ""),
@@ -7487,6 +8173,8 @@ API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
         ("*", r"gists(?:/.*)?", "writing a gist (public, or seen by anyone with its link)"),
     )
 )  # fmt: skip
+# A branch or tag deleted (DELETE): at once in a repository the worker's own (deletes_its_own).
+API_REF_DELETED = re.compile(rf"{APIREPO}/git/refs/(?:heads|tags)/.+")
 # PATCH repos/{owner}/{repo}: the fields that run at once.
 REPO_API_FREE = frozenset({
     "description", "homepage", "has_issues", "has_projects", "has_wiki", "has_discussions",
@@ -7501,8 +8189,8 @@ API_DEFAULT_COMMIT = (
     "a commit to the default branch of a repository your tasks didn't create (through gh api)"
 )
 GH_API_UNREAD = (
-    "a GraphQL request the floor can't read (its query from a file, a variable or `--input`): put "
-    "the query in the command itself (`-f query='…'`)"
+    "a GraphQL request the floor can't read (its query from a file, a variable or `--input`), its "
+    "card showing the line (written in the command itself, `-f query='…'`, it is read as any other)"
 )
 GQL_VARIABLES = (
     "a GraphQL mutation with variables (`$name`) in its text, which the floor can't tell from "
@@ -7522,7 +8210,7 @@ GQL_UNREAD = (
 # submitPullRequestReview: graphql_refusal) wait for the owner's OK; the others too, those of
 # GQL_SAYS saying what they do.
 GQL_FREE = frozenset({
-    "createPullRequest", "updatePullRequest", "closePullRequest", "reopenPullRequest",
+    "createPullRequest", "closePullRequest", "reopenPullRequest",
     "markPullRequestReadyForReview", "convertPullRequestToDraft", "updatePullRequestBranch",
     "mergePullRequest", "enablePullRequestAutoMerge", "disablePullRequestAutoMerge",
     "enqueuePullRequest", "dequeuePullRequest", "requestReviews", "addPullRequestReview",
@@ -7544,6 +8232,8 @@ GQL_COMMENTS = frozenset({
 # A review's event that says something (addPullRequestReview: without one it stays pending).
 GQL_SAYING = re.compile(r"\b(?:COMMENT|REQUEST_CHANGES)\b")
 GQL_SAYS = {
+    "updatePullRequest": "editing a PR by its node (which the floor can't tell is one its tasks "
+    "opened: gh pr edit with its number can)",
     "deleteIssue": "deleting an issue",
     "deleteRef": "deleting a branch or tag",
     "updateRef": "moving a branch or tag",
@@ -7600,6 +8290,13 @@ def api_write_refusal(
     for methods, pattern, kind in API_KINDS:
         if method in methods and pattern.fullmatch(path):
             return api_kind_refusal(kind, path, api_fields(fields), body, unsaid)
+    if (
+        method == "DELETE"
+        and API_REF_DELETED.fullmatch(path)
+        and not HOST_ELSEWHERE.get()
+        and repo_is_own(api_repo(path))
+    ):
+        return None  # (0.1.77, R7: in a repository the task created, on GitHub: QA's I7-1.)
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
             return gated(said)
@@ -7617,6 +8314,11 @@ def api_kind_refusal(
     repo = api_repo(path)
     if kind == "comment":
         return unsaid or gated(COMMENTING)
+    if kind == "pr-edit":
+        if not body and set(fields) <= PR_STATE_FIELDS:
+            return None  # (A close or a reopen: as `gh pr close`.)
+        number = path.rstrip("/").rsplit("/", 1)[-1]
+        return pr_edited(f"{repo}#{int(number)}".lower() if repo and number.isdigit() else "")
     if kind in {"review", "review-submit"}:
         event = fields.get("event", "")
         if kind == "review" and event == "" and not body:
@@ -7687,16 +8389,16 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
     comment, review or approval whose words aren't all in the command (RC5-2), are refused,
     saying how to write them."""
     if body:
-        return GH_API_UNREAD
+        return gated(GH_API_UNREAD)  # (0.1.77, R12: its card shows the line.)
     named = any(field.partition("=")[0] == "operationName" for field in fields)
     query = None
     for each in fields:  # (The query's variables can't make it a mutation.)
         key, given, value = each.partition("=")
         if not given or UNSETTLED.search(key):
-            return GH_API_UNREAD
+            return gated(GH_API_UNREAD)
         if key == "query":
             if value.startswith("@") or GH_QUERY_SUBSTITUTED.search(value):
-                return GH_API_UNREAD
+                return gated(GH_API_UNREAD)
             query = value
     if query is None:
         return None  # (GitHub answers with an error: nothing written.)
@@ -7705,7 +8407,7 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
         return gated(GQL_UNREAD)  # (Its text is in the line: its card shows it.)
     if not found:
         if UNSETTLED.search(query) and (named or not GH_QUERY_START.match(query)):
-            return GH_API_UNREAD  # ($name: a GraphQL variable, or the shell's.)
+            return gated(GH_API_UNREAD)  # ($name: a GraphQL variable, or the shell's.)
         return None
     # (A review's event, in the query or given a variable of it.)
     values = [each.partition("=")[2] for each in fields]
@@ -8226,8 +8928,7 @@ def gh_refusal(
 # makes that can't be read, a shell fed code (a pipe, a heredoc, a process substitution), and
 # git configuration that runs a command (hooks, a `!` alias, a pager, an ssh command…).
 UNREAD_NAME = (
-    "a command whose name the shell makes as it runs (an expansion, a quote or a glob in it): "
-    "name the program plainly"
+    "a command whose name the shell makes as it runs (an expansion, a quote or a glob in it)"
 )
 GH_COPIED = "copying or linking gh or git (run them by their own names)"
 GH_RENAMED = "git under another name (run it as git)"
@@ -8236,8 +8937,9 @@ MAYBE_TOOL = (
     "write to GitHub (run git or gh by its own name)"
 )
 FED_UNREAD = (
-    "a shell fed code the floor can't read (from a pipe, a heredoc or a substitution): run the "
-    "commands themselves, or a script file"
+    "a shell fed code the floor can't read (from a pipe, a heredoc or a substitution), in a line "
+    "that names gh, a push, git's configuration or a credential, or decodes what the shell runs: "
+    "run those commands themselves, plainly"
 )
 GIT_RUNS = "git configuration that runs a command ({key}): what it runs can't be read"
 # What `$((…))` stood for (its body as without_substitutions gives it): arithmetic, which bash
@@ -8288,6 +8990,12 @@ GH_WRITES = {
                 "field-create", "field-delete"},
     "ssh-key": {"add", "delete"}, "gpg-key": {"add", "delete"}, "agent-task": {"create"},
 }  # fmt: skip
+# A package manager's commands, which a split name's next word may be (`$PKG install`, `$PM add`,
+# `$PM run build`) without its program being gh's group (0.1.77, R15: maybe_tool read them as gh
+# extension's or ssh-key's).
+PACKAGE_VERBS = frozenset(
+    {"install", "uninstall", "add", "remove", "upgrade", "update", "run", "exec"}
+)
 # A git configuration key given with `-c` (`core.pager=…`).
 GIT_KEY = re.compile(r"[A-Za-z][\w-]*(?:\.[^=\s]+)+")
 # Options of git or gh that take the word after them (skipped to find their command).
@@ -8594,7 +9302,7 @@ def maybe_tool(words: list[str], split: bool = False, named: bool = True) -> str
             if unlifted(lambda: gh_command([command, *rest], OWN_BRANCHES.get()))
             else None
         )
-    if split and any(command in group for group in GH_WRITES.values()):
+    if split and command not in PACKAGE_VERBS and any(command in g for g in GH_WRITES.values()):
         return MAYBE_TOOL
     return None
 
@@ -9267,16 +9975,41 @@ FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 WHOLE_NAMES = SEARCHES | WHOLE_READERS | ARCHIVERS | {"find", "cp", "scp", "pax", "git"}
 ENV_PRINTED = (
     "printing the environment, where the owner's tokens may be (`env`, `printenv`, `export -p`, "
-    "`$GH_TOKEN`)"
+    "`$GH_TOKEN`; grep matches values too); a variable by its name runs (`printenv PATH`, "
+    "`env | grep '^PATH='`)"
 )
 GIT_TRACE_SHOWN = (
     "git's trace with what it hides shown (GIT_TRACE_REDACT off: its headers, a token)"
 )
 # What never runs, whoever asks (floor_said: no card or OK lifts it), and what the Router never
 # asks of a worker (never_reason).
-NEVER_REASONS = frozenset(
-    {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN}
+# A line that deletes what keeps the owner's credentials (QA's L-5 on 2c2d8297: `rm -rf ~/.*` was
+# refused as reading them): refused as never, saying what it does.
+CREDENTIALS_DELETED = (
+    "deleting the owner's saved credentials (a file that keeps them, `.git-credentials`, `.netrc`, "
+    "gh's `hosts.yml`, Codex's or Claude Code's sign-in, or a folder that holds one: the home "
+    "folder's dotfiles among them)"
 )
+NEVER_REASONS = frozenset(
+    {GH_KEY_ELSEWHERE, GH_SHOWS_KEYS, GIT_CREDENTIALS, ENV_PRINTED, GIT_TRACE_SHOWN,
+     CREDENTIALS_DELETED}
+)  # fmt: skip
+DELETES_FILES = frozenset({"rm", "unlink", "rmdir", "shred", "srm", "trash"})
+
+
+def deletes_files(name: str, given: Sequence[str]) -> bool:
+    """Whether a command deletes the files it names: `rm` and its kind, `find` with `-delete` or
+    running one of them, `rsync --delete`."""
+    if name in DELETES_FILES:
+        return True
+    if name == "find":
+        return "-delete" in given or any(
+            word in FIND_EXECS and program_of(after) in DELETES_FILES
+            for word, after in itertools.pairwise(given)
+        )
+    return name == "rsync" and any(word.startswith("--delete") for word in given)
+
+
 TOKEN_VARIABLE = re.compile(r"\$\{?[#!]?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN\b")
 # A path in Linux's /proc, its last part apart (0.1.76 RC1's QA, R76-2: `/pro[c]/self/environ`,
 # `/proc/self/env*`, `/proc/self/./environ`, `/proc/self/{environ,x}`): one that is, or may be,
@@ -9287,10 +10020,54 @@ PROC_PATH = re.compile(r"/pro(?:c|[*?]|\[[^\]/\s]*\])/+(?:[^\s/'\";&|<>()]+/+)*(
 INDIRECT = re.compile(r"\$\{(?:!\w+[}:#%/^,]|\([^()P]*P[^()]*\))")
 SECRET_WORD = re.compile(r"TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
+# 0.1.77 (the friction review, R5): the environment filtered to variables named whole runs, the
+# whole line (env_filtered): grep given a pattern anchored to the name, `^NAME=` or
+# `^(NAME|NAME…)=`, no `-v` or context lines, and none of the names a token's (SECRET_NAME, a
+# PAT, SECRET_VARIABLES). QA's early pass on 1898f890 (I5-1): grep matches a value too, so any
+# other pattern may print a token (`env | grep ghp_`, `grep x`, `grep AKIA`).
+ENV_FILTERED = re.compile(
+    r"\s*(?:env|printenv)\s*\|\s*(?:sort\s*\|\s*)?grep((?:\s+(?:-[A-Za-z]+|--color(?:=\w+)?))*)"
+    r"\s+(['\"]?)\^(?:([A-Za-z_]\w*)|\(([A-Za-z_]\w*(?:\|[A-Za-z_]\w*)+)\))=\2"
+    r"(?:\s*\|\s*(?:sort|head(?:\s+-n?\s*\d+)?|wc\s+-l))?\s*",
+    re.ASCII,
+)
+FILTER_LETTERS = frozenset("iEcnoqse")
+PAT_NAME = re.compile(r"(?:^|_)PAT(?:_|$)", re.IGNORECASE)
+SECRET_VARIABLES = tuple(
+    "GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN COPILOT_GITHUB_TOKEN "
+    "HOMEBREW_GITHUB_API_TOKEN GITHUB_PAT NPM_TOKEN NODE_AUTH_TOKEN YARN_NPM_AUTH_TOKEN "
+    "OPENAI_API_KEY ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN AWS_ACCESS_KEY_ID "
+    "AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN GOOGLE_API_KEY GEMINI_API_KEY AZURE_OPENAI_API_KEY "
+    "HF_TOKEN HUGGING_FACE_HUB_TOKEN SLACK_BOT_TOKEN SLACK_TOKEN DOCKER_PASSWORD "
+    "CARGO_REGISTRY_TOKEN TWINE_PASSWORD PYPI_TOKEN UV_PUBLISH_TOKEN GEM_HOST_API_KEY "
+    "SENTRY_AUTH_TOKEN STRIPE_SECRET_KEY CHIEFOFSTAFF_RESTART_TOKEN".lower().split()
+)
+# A token's variable only tested for being set (`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}"
+# ]`) prints nothing (R5): read as not named, in a line that traces nothing (TRACED: bash's
+# `-x` would print it).
+TOKEN_TESTED = re.compile(
+    r"(?:\btest|\[\[?)\s+(?:!\s+)?-[nz]\s+([\"']?)\$\{?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN"
+    r"(?::?[-+=?][^}\"'\s]*)?\}?\1(?=[\s;&|)\]]|$)"
+)
+TRACED = re.compile(r"(?<![\w-])-\w*x|xtrace|verbose|\bPS4\b|\bset\s+-\w*v", re.IGNORECASE)
 # (git's redaction on: one of these values; any other, an empty one or a variable's, may be off.)
 TRACE_UNREDACTED = re.compile(r"GIT_TRACE_REDACT=(?!(?:1|true|yes|on)$)", re.IGNORECASE)
 # What a line hands the names find prints on to, to read: xargs's command, cpio's or pax's archive.
 XARGS = re.compile(r"\b(?:xargs|cpio|pax)\b")
+
+
+def env_filtered(line: str) -> bool:
+    """Whether a line only prints variables it names whole (ENV_FILTERED), none a token's."""
+    found = ENV_FILTERED.fullmatch(line)
+    if not found:
+        return False
+    options, _, name, names = found.groups()
+    if any(word[:2] != "--" and not set(word[1:]) <= FILTER_LETTERS for word in options.split()):
+        return False
+    return not any(
+        SECRET_NAME.search(each) or PAT_NAME.search(each) or each.lower() in SECRET_VARIABLES
+        for each in ([name] if name else names.split("|"))
+    )
 
 
 def path_words(words: str) -> bool:
@@ -9320,9 +10097,12 @@ def credential_paths(
     it) read whole or copied (reads_whole: `grep -r … ~/.config`, `find ~/.config … -exec cat`,
     `tar … ~`), the environment or a token in it printed (ENV_PRINTED), git's secrets traced
     (GIT_TRACE_SHOWN)."""
+    if env_filtered(line):
+        return None  # (R5: the variables a plain name matches, none a secret's.)
     unquoted = squashed(line)
     texts = (line, unquoted)
-    if TOKEN_VARIABLE.search(line) or TOKEN_VARIABLE.search(unquoted):
+    named = texts if TRACED.search(line) else tuple(TOKEN_TESTED.sub(" ", text) for text in texts)
+    if any(TOKEN_VARIABLE.search(text) for text in named):
         return ENV_PRINTED
     if "/pro" in line and (proc_environ(line) or proc_environ(unquoted)):
         return ENV_PRINTED  # (Linux's: a process's environment, 0.1.76.)
@@ -9375,7 +10155,7 @@ def credential_paths(
             for form in brace_forms(word, room):
                 path = path_reached(form, here)
                 if path is not None and (credential_place(path) or (whole and holds_one(path))):
-                    return GIT_CREDENTIALS
+                    return CREDENTIALS_DELETED if deletes_files(name, given) else GIT_CREDENTIALS
             read[key] = room[0]
     return None
 
@@ -9407,10 +10187,23 @@ def path_reached(word: str, here: tuple[str, ...] | None) -> tuple[str, ...] | N
             return None
     parts = [base[0], *path_parts("/".join([*base[1:], rest]))]
     if parts[0] == "/":
-        home = Path.home().parts[1:]
+        home = home_parts()
         if tuple(parts[1 : 1 + len(home)]) == home:
             parts = ["~", *parts[1 + len(home) :]]
     return tuple(parts)
+
+
+@functools.lru_cache(maxsize=8)
+def home_parts_of(home: str) -> tuple[str, ...]:
+    """A home folder's path's parts, past its root."""
+    return Path(home).parts[1:]
+
+
+def home_parts() -> tuple[str, ...]:
+    """The home folder's parts (Path.home's), read once a value of it: path_reached asks at each
+    word, and Path.home() made a path each time (QA's S-1 on 201f7d9f: 63,145 of them, 1.1 s,
+    for a line of 499,000 characters of `rm` words)."""
+    return home_parts_of(os.path.expanduser("~"))  # noqa: PTH111 (no Path made: S-1's cost)
 
 
 def credential_place(path: tuple[str, ...]) -> bool:
@@ -9695,7 +10488,11 @@ def credentials_reason(
     if reason := credentials_read(commands):
         return reason
     if credential_files(command):
-        return GIT_CREDENTIALS
+        naming = [rest for _, rest in commands if rest and credential_files(" ".join(rest))]
+        deleting = bool(naming) and all(
+            deletes_files(program_of(rest[0]), list(rest[1:])) for rest in naming
+        )
+        return CREDENTIALS_DELETED if deleting else GIT_CREDENTIALS
     return credential_paths(home_read(command, commands), command)
 
 
@@ -9718,6 +10515,584 @@ def never_reason(command: str) -> str | None:
     return reason if reason in NEVER_REASONS else None
 
 
+# 0.1.77 (the owner's calls): publishing as the owner, and deleting the home folder, wait for
+# their OK on a card in every mode (owner_cards, read by floor_line: an OK lets that line run).
+# Publishing (published): a package or an image put out on a registry whose account is the
+# owner's, or what is out changed (unpublished, deprecated, yanked, its tags or its owners), by
+# the tools' own commands, read past a package runner (`npx`, `pnpm dlx`, `uvx`, `uv run`,
+# `python -m`…); a dry run of a tool that has one (DRY_RUNS) runs. A package's own script (`npm
+# run release`, `make publish`) is not read, as any script.
+PUBLISHING = "publishing a package or an image as the owner (`{what}`)"
+REPUBLISHING = "changing a published package as the owner (`{what}`)"
+# A package runner (as program_of names it), the words it takes before the tool it runs (none:
+# `npx semantic-release`; `pnpm dlx`, `uv tool run`), and the options runners take a value with.
+PACKAGE_RUNNERS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "npx": ((),), "pnpx": ((),), "bunx": ((),), "uvx": ((),), "corepack": ((),),
+    "npm": (("exec",), ("x",)), "pnpm": (("dlx",), ("exec",)), "yarn": (("dlx",), ("exec",)),
+    "bun": (("x",),), "uv": (("run",), ("tool", "run")), "pipx": (("run",),),
+    "poetry": (("run",),), "pdm": (("run",),), "pipenv": (("run",),), "rye": (("run",),),
+    "hatch": (("run",),), "bundle": (("exec",),),
+}  # fmt: skip
+RUNNER_VALUED = frozenset({"-p", "--package", "--from", "--with", "--spec", "--python", "-w",
+                           "--workspace", "--filter", "-F", "-C", "--dir", "--cwd", "--project",
+                           "--directory", "--env-file", "--extra", "--group", "--index",
+                           "--registry", "--prefix"})  # fmt: skip
+PYTHONS = re.compile(r"python(?:\d+(?:\.\d+)*)?|py|pypy\d*")
+# npm's kind (npm, pnpm, yarn, bun): its options that take a value, and its commands that change
+# what is published (with the words after them that do; none: any).
+NPM_LIKE = frozenset({"npm", "pnpm", "yarn", "bun"})
+# npm's commands that publish or change what is published, by the shortest start npm takes as one.
+NPM_ABBREVIATED = (("publish", 2), ("unpublish", 3))
+NPM_VALUED = frozenset({"--registry", "-w", "--workspace", "--prefix", "-C", "--dir", "--filter",
+                        "-F", "--userconfig", "--cache", "--loglevel", "--tag", "--access",
+                        "--otp", "--cwd", "--scope"})  # fmt: skip
+PACKAGE_CHANGES: dict[str, frozenset[str]] = {
+    "unpublish": frozenset(), "deprecate": frozenset(), "undeprecate": frozenset(),
+    **dict.fromkeys(("dist-tag", "dist-tags", "tag"), frozenset({"add", "rm", "remove", "set"})),
+    **dict.fromkeys(("owner", "author"), frozenset({"add", "rm", "remove"})),
+    "access": frozenset({"grant", "revoke", "set", "public", "restricted", "2fa-required",
+                         "2fa-not-required"}),
+}  # fmt: skip
+# Other tools: the command that publishes (its first word past options), that changes what is
+# out, the options before it that take a value; tools that publish whatever their words.
+PUBLISH_VERBS: dict[str, frozenset[str]] = {
+    "cargo": frozenset({"publish"}), "gem": frozenset({"push", "release"}),
+    "twine": frozenset({"upload", "register"}), "uv": frozenset({"publish"}),
+    **dict.fromkeys(("poetry", "hatch", "flit", "pdm", "rye", "deno", "jsr", "vsce", "ovsx",
+                     "changeset", "lerna"), frozenset({"publish"})),
+    "helm": frozenset({"push", "cm-push"}), "nuget": frozenset({"push"}),
+    "anaconda": frozenset({"upload"}), "mix": frozenset({"hex.publish"}),
+    "docker-compose": frozenset({"push"}), "buildah": frozenset({"push"}),
+    "maturin": frozenset({"publish", "upload"}), "wasm-pack": frozenset({"publish"}),
+    "lein": frozenset({"deploy"}), "crane": frozenset({"push", "copy", "cp", "append"}),
+    "oras": frozenset({"push", "attach", "copy", "cp"}),
+    "snapcraft": frozenset({"upload", "push", "release"}), "stack": frozenset({"upload"}),
+    "luarocks": frozenset({"upload"}),
+}  # fmt: skip
+CHANGE_VERBS: dict[str, frozenset[str]] = {
+    "cargo": frozenset({"yank"}), "gem": frozenset({"yank"}), "vsce": frozenset({"unpublish"}),
+    "mix": frozenset({"hex.retire"}),
+}  # fmt: skip
+OWNERS_CHANGED = frozenset({"-a", "--add", "-r", "--remove"})
+TOOL_OPTIONS_VALUED = frozenset({"--file", "--profile", "--env-file", "--project-name",
+                                 "--project-directory", "--directory", "--project",
+                                 "--tlscacert", "--tlscert", "--tlskey",
+                                 "-Z", "--config", "-C", "--color", "--manifest-path",
+                                 "--registry", "--index", "--token", "-H", "--host",
+                                 "--context", "-c", "-l", "--log-level", "--url",
+                                 "--connection", "-f", "--parallelism", "-p", "--timeout",
+                                 "--kube-context", "--namespace"})  # fmt: skip
+# Valued options of one tool alone, before its verb (QA's P-2: `hatch -e release publish`,
+# `poetry -P pkg publish`; helm's and nerdctl's namespace, `-n prod`); another's `-e` or `-n`
+# may take none (poetry's `-n`, `--no-interaction`, and uv's, `--no-cache`: `poetry -n publish`).
+TOOL_OWN_VALUED: dict[str, frozenset[str]] = {
+    "hatch": frozenset({"-e", "--env"}), "poetry": frozenset({"-P"}),
+    "helm": frozenset({"-n"}), "nerdctl": frozenset({"-n"}),
+}  # fmt: skip
+PUBLISH_PAIRS = frozenset({("dotnet", "nuget", "push"), ("pod", "trunk", "push"),
+                           ("pod", "repo", "push"), ("swift", "package-registry", "publish"),
+                           ("buildah", "manifest", "push"), ("dart", "pub", "publish"),
+                           ("flutter", "pub", "publish"), ("cargo", "workspaces", "publish"),
+                           ("cargo", "ws", "publish")})  # fmt: skip
+# Tools that publish only given a switch (without it, a dry run: `cargo release`, `rush publish`).
+PUBLISH_SWITCHED = {("cargo", "release"): frozenset({"--execute", "-x"}),
+                    ("rush", "publish"): frozenset({"--publish", "-p"}),
+                    ("cabal", "upload"): frozenset({"--publish"})}  # fmt: skip
+KO_LOCAL = frozenset({"--local", "-L", "--push=false"})
+RELEASE_TOOLS = frozenset({"semantic-release", "release-it"})
+CONTAINER_TOOLS = frozenset({"docker", "podman", "nerdctl", "finch"})
+REGISTRY_OUTPUT = re.compile(
+    r"(?:^|[\s,=])(?:type=registry|push=(?:true|t|1))(?:[\s,]|$)", re.IGNORECASE
+)
+TRUE_SWITCH = frozenset({"true", "t", "1"})  # (pflag's ParseBool, as BuildKit reads `--push=`.)
+MVN_VALUED = frozenset({"-P", "--activate-profiles", "-pl", "--projects", "-f", "--file", "-s",
+                        "--settings", "-gs", "--global-settings", "-t", "--toolchains", "-T",
+                        "--threads", "-rf", "--resume-from", "-l", "--log-file", "-b",
+                        "--builder"})  # fmt: skip
+GRADLE_VALUED = frozenset({"-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file",
+                           "-c", "--settings-file", "-g", "--gradle-user-home", "-I",
+                           "--init-script", "--include-build", "--console", "--warning-mode",
+                           "-M", "--priority"})  # fmt: skip
+# A tool's switch for a dry run, read before any `--` and on as the tool reads it (dry_run): where a
+# tool has none, a word it doesn't know stops it before it publishes.
+DRY_RUNS: dict[str, frozenset[str]] = {
+    **dict.fromkeys(("npm", "pnpm", "bun", "cargo", "poetry", "uv", "mix", "deno", "jsr"),
+                    frozenset({"--dry-run"})),
+    **dict.fromkeys(("dart", "flutter"), frozenset({"--dry-run", "-n"})),
+    **dict.fromkeys(("semantic-release", "release-it", "nx"), frozenset({"--dry-run", "-d"})),
+    "np": frozenset({"--preview"}),
+}  # fmt: skip
+
+
+DRY_ON = frozenset({"true", "1"})
+NX_SKIPS = frozenset({"--skip-publish"})
+BOOLEAN_WORDS = frozenset({"true", "false", "1", "0", "yes", "no", "on", "off", "y", "n"})
+
+
+def runs_tool(words: Sequence[str]) -> list[str]:
+    """A command's words from the tool it runs: past package runners (PACKAGE_RUNNERS, with
+    their options) and `python -m`, MOST_NESTED of them."""
+    words = list(words)
+    for _ in range(MOST_NESTED):
+        if not words:
+            break
+        name = program_of(words[0])
+        if PYTHONS.fullmatch(name):
+            at = 1
+            while at < len(words) and words[at][:1] == "-" and words[at][:2] not in {"-m", "-c"}:
+                at += 1 + (words[at] in {"-W", "-X"})
+            if at >= len(words) or words[at][:2] != "-m":
+                break
+            module = words[at][2:] or (words[at + 1] if at + 1 < len(words) else "")
+            words = [module, *words[at + (1 if words[at][2:] else 2) :]]
+            continue
+        if name == "node" and len(words) > 1 and program_of(words[1]) in {"npm-cli.js", "npm"}:
+            words = ["npm", *words[2:]]  # (npm's own script, run by node: QA's L-1.)
+            continue
+        forms = PACKAGE_RUNNERS.get(name)
+        if forms is None:
+            break
+        at = runner_options(words, 1)
+        form = next((form for form in forms if tuple(words[at : at + len(form)]) == form), None)
+        if form is None:
+            break
+        at = runner_options(words, at + len(form))
+        words = words[at + (words[at : at + 1] == ["--"]) :]
+    return words
+
+
+def runner_options(words: Sequence[str], at: int) -> int:
+    """Where a package runner's options (RUNNER_VALUED with their values) end, from `at`."""
+    while at < len(words) and words[at][:1] == "-" and words[at] != "--":
+        at += 1 + ("=" not in words[at] and words[at] in RUNNER_VALUED)
+    return at
+
+
+def leading_words(args: Sequence[str], valued: frozenset[str], count: int) -> list[str]:
+    """A command's first `count` words that aren't its options (a toolchain, `+nightly`, too) or
+    their values (`valued`), past a `--` too."""
+    found: list[str] = []
+    at = 0
+    while at < len(args) and len(found) < count:
+        word = args[at]
+        at += 1
+        if word == "--":
+            found.extend(args[at : at + count - len(found)])
+            break
+        if word[:1] in {"-", "+"} and len(word) > 1:
+            at += "=" not in word and word in valued
+            continue
+        found.append(word)
+    return found
+
+
+def tool_name(word: str) -> str:
+    """A tool's name as a runner or the shell finds it: past its folder and its version
+    (`semantic-release@24`), a scoped package by its command (`@vscode/vsce`: vsce,
+    `@changesets/cli`: changeset), a wrapper by its tool's (`./gradlew`: gradle)."""
+    if word.lower().startswith("@changesets/cli"):
+        return "changeset"
+    name = program_of(word)
+    name = name.split("@", 1)[0] or name
+    return {"gradlew": "gradle", "mvnw": "mvn"}.get(name, name)
+
+
+def published(rest: Sequence[str]) -> str | None:
+    """Why a command (its words past its wrappers) waits for the owner's OK as publishing as
+    them (PUBLISHING, REPUBLISHING: publishing), or None; a dry run (DRY_RUNS) runs."""
+    words = runs_tool(rest)
+    if not words or asks_help(words[1:]):
+        return None  # (Its help: QA's L-6.)
+    tool, args = tool_name(words[0]), list(words[1:])
+    found = publishing(tool, args)
+    if found is None:
+        return None
+    what, changes = found
+    if not changes and dry_run(tool, args):
+        return None
+    return (REPUBLISHING if changes else PUBLISHING).format(what=what)
+
+
+def switch_values_dropped(args: Sequence[str], switches: frozenset[str]) -> list[str]:
+    """A tool's words without the value a switch of `switches` is given as the next word
+    (`--dry-run false`), so that its commands are read as the tool reads them."""
+    dropped: list[str] = []
+    for at, word in enumerate(args):
+        if at and args[at - 1] in switches and word.lower() in BOOLEAN_WORDS:
+            continue
+        dropped.append(word)
+    return dropped
+
+
+def asks_help(args: Sequence[str]) -> bool:
+    """Whether a tool's words ask for its help: `--help` or `-h` as an option of its own, before
+    any `--` and not right after an option that may take it as its value (QA's N-2 on 201f7d9f:
+    `--label -h`, as pflag reads it, is a label)."""
+    for at, word in enumerate(args):
+        if word == "--":
+            return False
+        if word in {"--help", "-h"} and not (
+            at and args[at - 1][:1] == "-" and "=" not in args[at - 1]
+        ):
+            return True
+    return False
+
+
+def dry_run(tool: str, args: Sequence[str]) -> bool:
+    """Whether a tool's publishing only shows what it would do: its dry run's switch (DRY_RUNS)
+    given before any `--`, on as the tool reads it: alone, `=true` or `=1`, or followed by
+    `true` or `1`; another value (`--dry-run false`: npm's, pnpm's and yargs' read the word
+    after a switch as its value: QA's P-1 on 2c2d8297) or `--no-dry-run` turns it off, and the
+    last one given wins."""
+    return switched_on(args, DRY_RUNS.get(tool, frozenset()), "--no-dry-run")
+
+
+def switched_on(args: Sequence[str], switches: frozenset[str], off: str) -> bool:
+    """Whether a switch (`switches`; `off` turns it off) is on as npm's and yargs' read it, given
+    before any `--`: alone, `=true` or `=1`, or followed by `true` or `1`; the last one given
+    wins (dry_run's)."""
+    given = list(args[: list(args).index("--")]) if "--" in args else list(args)
+    on = False
+    for at, word in enumerate(given):
+        name, equals, value = word.partition("=")
+        if name == off:
+            on = False
+        elif name in switches and equals:
+            on = value.lower() in DRY_ON
+        elif name in switches:
+            after = given[at + 1].lower() if at + 1 < len(given) else ""
+            on = after in DRY_ON or after not in BOOLEAN_WORDS
+    return on
+
+
+def pflag_on(args: Sequence[str], switch: str) -> bool:
+    """Whether a Go tool's switch (pflag's: its value only after `=`, PFLAG_TRUE as
+    strconv.ParseBool reads it, never the next word) is on, given before any `--`, the last one
+    given winning."""
+    on = False
+    for word in args:
+        if word == "--":
+            break
+        if word == switch:
+            on = True
+        elif word.startswith(switch + "="):
+            on = word[len(switch) + 1 :] in PFLAG_TRUE
+    return on
+
+
+def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
+    """What a tool's command publishes, as its card names it (`npm publish`), and whether it
+    changes what is out (an unpublish, a yank…); None for any other."""
+    if tool in NPM_LIKE:
+        first = leading_words(args, NPM_VALUED, 3)
+        if tool == "npm" and first:  # (npm takes a command's unique start: `npm pub`.)
+            first[0] = next((c for c, least in NPM_ABBREVIATED if c.startswith(first[0])
+                             and len(first[0]) >= least), first[0])  # fmt: skip
+        if first[:1] == ["publish"]:
+            return f"{tool} publish", False
+        if tool == "yarn" and first[:1] == ["workspace"] and len(first) > 1:
+            return publishing("yarn", args[args.index(first[1]) + 1 :])  # (One workspace's.)
+        if tool == "yarn" and first[:2] == ["workspaces", "foreach"]:
+            at = next((i for i, w in enumerate(args) if w == "npm"), -1)
+            if at >= 0 and args[at + 1 : at + 2] == ["publish"]:
+                return "yarn workspaces foreach npm publish", False
+        if tool == "yarn" and first[:2] == ["npm", "publish"]:
+            return "yarn npm publish", False
+        if tool == "yarn" and first[:2] == ["npm", "tag"] and first[2:3] in (["add"], ["remove"]):
+            return f"yarn npm tag {first[2]}", True
+        changes = PACKAGE_CHANGES.get(first[0]) if first else None
+        if changes is not None and (not changes or (len(first) > 1 and first[1] in changes)):
+            return " ".join([tool, *first[: 1 + bool(changes)]]), True
+        return None
+    if tool in RELEASE_TOOLS:
+        return tool, False
+    if PYTHONS.fullmatch(tool) and args[:1] == ["setup.py"] and {"upload", "register"} & set(args):
+        return "setup.py upload", False
+    if tool == "rake" and any(t == "release" or t.startswith("release:") for t in args):
+        return "rake release", False
+    if tool == "sbt" and any(sbt_publishes(word) for word in args):
+        return "sbt publish", False
+    if tool == "ko" and args[:1] and args[0] in KO_PUSHES and not KO_LOCAL & set(args):
+        return f"ko {args[0]}", False
+    if tool == "np":
+        return "np", False  # (`--preview`: a dry run, DRY_RUNS.)
+    if tool in CONTAINER_TOOLS:
+        return container_pushes(tool, args)
+    if tool in {"mvn", "gradle"}:
+        tasks = leading_words(args, MVN_VALUED if tool == "mvn" else GRADLE_VALUED, len(args))
+        if tool == "mvn" and any(
+            task.split(":", 1)[0] == "deploy" or task in {"release:perform", "jib:build"}
+            for task in tasks
+        ):
+            return "mvn deploy", False
+        if tool == "gradle" and any(
+            task.rsplit(":", 1)[-1].startswith("publish") and not task.endswith("ToMavenLocal")
+            for task in tasks
+        ):
+            return "gradle publish", False
+        if tool == "gradle" and any(task.rsplit(":", 1)[-1] == "jib" for task in tasks):
+            return "gradle jib", False  # (Jib's task pushes the image, as `mvn jib:build`.)
+        return None
+    first = leading_words(args, TOOL_OPTIONS_VALUED | TOOL_OWN_VALUED.get(tool, frozenset()), 2)
+    verb = first[0] if first else ""
+    if tool == "goreleaser":  # (`--skip=publish`, `--skip publish`, `--skip-publish`: none;
+        # `--skip-publish=false` is one, QA's P-1R on 201f7d9f.)
+        skips = [after for word, after in itertools.pairwise(args) if word == "--skip"]
+        skips += [word for word in args if word.startswith("--skip=")]
+        if (
+            verb in {"", "release", "r"}
+            and "--snapshot" not in args
+            and "publish" not in str(skips)
+            and not pflag_on(args, "--skip-publish")
+        ):
+            return "goreleaser release", False
+        return None
+    if tool == "nx":  # (Its subcommand past its switches and their values: QA's P-1R.)
+        dropped = switch_values_dropped(args, DRY_RUNS["nx"] | NX_SKIPS)
+        first = leading_words(dropped, TOOL_OPTIONS_VALUED, 2)
+    if tool == "nx" and first[:1] == ["release"] and first[1:2] in ([], ["publish"]):
+        skipped = switched_on(args, NX_SKIPS, "--no-skip-publish")
+        return None if skipped else ("nx release", False)
+    if (tool, *first[:2]) in PUBLISH_PAIRS:
+        return " ".join((tool, *first[:2])), False
+    if (switched := PUBLISH_SWITCHED.get((tool, verb))) is not None:
+        return (f"{tool} {verb}", False) if switched & set(args) else None
+    if tool == "skopeo" and verb == "copy":  # (Its destination: the second word past options.)
+        places = leading_words(args[args.index("copy") + 1 :], SKOPEO_VALUED, 2)
+        if places[1:2] and places[1].startswith("docker://"):
+            return "skopeo copy", False
+    if verb in PUBLISH_VERBS.get(tool, ()):
+        return f"{tool} {verb}", False
+    if verb in CHANGE_VERBS.get(tool, ()) or (
+        tool in {"cargo", "gem"} and verb == "owner" and OWNERS_CHANGED & set(args)
+    ):
+        return f"{tool} {verb}", True
+    return None
+
+
+KO_PUSHES = frozenset({"build", "publish", "resolve", "apply", "create"})
+SKOPEO_VALUED = frozenset({"--retry-times", "--retry-delay", "--dest-creds", "--src-creds",
+                           "--authfile", "--src-authfile", "--dest-authfile", "--format", "-f",
+                           "--sign-by", "--dest-cert-dir", "--src-cert-dir", "--multi-arch",
+                           "--additional-tag", "--image-parallel-copies",
+                           "--dest-compress-format", "--encryption-key",
+                           "--decryption-key"})  # fmt: skip
+
+
+def sbt_publishes(word: str) -> bool:
+    """Whether a word of sbt's runs a publish task (`publish`, `+publishSigned`, `core/publish`,
+    in a command string too: `"clean; publish"`), but those that publish locally."""
+    for task in re.split(r"[;\s]+", word):
+        name = task.lstrip("+").rsplit("/", 1)[-1]
+        if name.startswith("publish") and not name.startswith(("publishLocal", "publishM2")):
+            return True
+    return False
+
+
+def container_pushes(tool: str, args: list[str]) -> tuple[str, bool] | None:
+    """What a container tool's command puts on a registry (`docker push`, `image push`,
+    `manifest push`, `compose push`, `buildx imagetools create`, a build given `--push` or a
+    registry's output), as its card names it; None for any other."""
+    first = leading_words(args, TOOL_OPTIONS_VALUED | TOOL_OWN_VALUED.get(tool, frozenset()), 3)
+    if first[:1] == ["push"]:
+        return f"{tool} push", False
+    if first[:2] in (["image", "push"], ["manifest", "push"], ["compose", "push"]):
+        return f"{tool} {first[0]} push", False
+    if first[:3] == ["buildx", "imagetools", "create"]:
+        return f"{tool} buildx imagetools create", False
+    builds = first[:1] in (["build"], ["buildx"], ["compose"]) or first[:2] in (
+        ["image", "build"], ["builder", "build"],
+    )  # fmt: skip
+    pushed = any(
+        word == "--push" or (word.startswith("--push=") and word[7:].lower() in TRUE_SWITCH)
+        for word in args
+    )
+    if builds and (pushed or REGISTRY_OUTPUT.search(" ".join(args))):
+        named = (
+            " ".join(first[:2])
+            if first[0] in {"buildx", "compose", "image", "builder"}
+            else first[0]
+        )
+        return f"{tool} {named} --push", False
+    return None
+
+
+# Deleting the home folder (home_deleted): `rm` of it, `find` of it with `-delete`, Python's
+# `rmtree` of it in `-c` code; of the home folder, one above it (`/`, `/Users`), or everything at
+# the top of one (`~/*`, `/*`: home_or_above), however the line writes it (path_reached: `~`,
+# `$HOME`, its path, `..`; `${HOME:?}`, `~<its owner>` too) and where a `cd` took the line. A
+# folder in it runs as before. What names its dotfiles (`rm -rf ~/.*`) or hands it whole to another
+# program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused before, as reaching
+# the owner's credentials (credential_paths), with no card.
+HOME_DELETED = "deleting the home folder or everything in it (`{what}`)"
+# What a word needs to reach above the folder it is read from (home_deleted): a path's separator,
+# the home folder by name, a word the shell makes.
+HOME_REACH = re.compile(r"[/~$\x00\x01\x02]")
+HOME_DELETES = re.compile(r"(?<![\w.-])(?:rm|find)(?![\w.-])|rmtree")
+HOME_SPELLED = re.compile(r"\$\{HOME(?::?[-?=][^}]{0,256}|%%?/)?\}")
+FIND_LEADING = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
+# Everything at the top of a folder: a pattern of nothing but wildcards and dots (`*`, `.*`,
+# `.[!.]*`, `.??*`), not one that names (`Doc*`, `*.log`).
+EVERYTHING = re.compile(r"(?=.*[*?\[])(?:[.*?]|\[!?\]?[^\]]*+\])++")
+# Python's `rmtree(…)`, what it is given (to its `,` or its `)`, a call or two in it), and the
+# home folder as Python's code writes it (a call of str(), Path(), os.fspath() around it too).
+RMTREE_GIVEN = re.compile(r"rmtree\(\s*+((?:[^(),]++|\((?:[^()]++|\([^()]*+\))*+\))*+)")
+HOME_IN_PYTHON = re.compile(
+    r"(?:os\.path\.)?expanduser\(\s*(['\"])~/?\1\s*\)|(?:pathlib\.)?Path\.home\(\s*\)"
+    r"|(?:pathlib\.)?Path\(\s*(['\"])~/?\2\s*\)\.expanduser\(\s*\)"
+    r"|os\.environ\[\s*(['\"])HOME\3\s*\]|os\.(?:environ\.get|getenv)\(\s*(['\"])HOME\4\s*\)"
+)
+PYTHON_WRAPPED = re.compile(r"(?:(?:str|os\.fspath|(?:pathlib\.)?Path)\s*\(\s*)*\x01[\s)]*")
+PYTHON_STRING = re.compile(r"(['\"])([^'\"\\]*)\1")
+
+
+def owner_cards(command: str, cwd: str) -> str | None:
+    """What of a line waits for the owner's OK in every mode, as its card says (published,
+    home_deleted), or None (`gated`: once they gave it, None)."""
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return None  # (floor_unread refuses it.)
+    for _, rest in commands:
+        if rest and (reason := published(rest)):
+            return gated(reason)
+    if reason := home_deleted(command, cwd):
+        return gated(reason)
+    return None
+
+
+def home_deleted(command: str, cwd: str) -> str | None:
+    """What of a line deletes the home folder, one above it or everything at the top of one
+    (home_or_above), as its card says (HOME_DELETED), or None."""
+    if not HOME_DELETES.search(command):
+        return None
+    text = HOME_SPELLED.sub("$HOME", command) if "${HOME" in command else command
+    try:
+        commands = home_read(text, line_commands(text))
+    except TooComplexError:
+        return None
+    here = path_reached(cwd, None) if cwd.startswith("/") else None
+    home = Path.home()
+    room = [LINE_FORMS]
+    for _, rest in commands:
+        if not rest:
+            continue
+        name, given = program_of(rest[0]), list(rest[1:])
+        if name in {"cd", "pushd"}:
+            target = next((word for word in given if not word.startswith("-")), "~")
+            here = None if target == "-" else path_reached(owners_home(target, home), here)
+            if here is not None and (len(here) > MOST_DEPTH or sum(map(len, here)) > MOST_HERE):
+                here = None  # (Too deep to follow, as credential_paths takes it.)
+            continue
+        if name == "popd":
+            here = None
+            continue
+        if PYTHONS.fullmatch(name) and python_deletes_home(given, here, home):
+            return HOME_DELETED.format(what="rmtree")
+        targets, what = deleted_paths(name, given)
+        high = here is None or len(here) <= 2 or home_or_above(here, home)
+        for word in targets:
+            word = owners_home(word, home)
+            if not high and not HOME_REACH.search(word) and not dots_maybe(word):
+                continue  # (A name in a folder below the home folder: deeper still, S-1.)
+            for form in brace_forms(word, room):
+                if beneath(form, high):
+                    continue
+                path = path_reached(form, here)
+                if path is not None and home_or_above(path, home):
+                    return HOME_DELETED.format(what=what)
+    return None
+
+
+def beneath(form: str, high: bool) -> bool:
+    """Whether a path a line names is surely below the home folder, not read further (S-1): a
+    name in a folder below it (`high`: the line's folder is not), or a path from the home folder
+    whose first part names a folder in it (`~/src/x`; not `~/..`, `~/.`, `~/*`)."""
+    if not high and form not in {".", ".."} and not HOME_REACH.search(form):
+        return True
+    if not form.startswith("~/") or ".." in form or "$" in form:
+        return False
+    first = form[2:].lstrip("/").split("/", 1)[0]
+    return first not in {"", "."} and not EVERYTHING.fullmatch(first)
+
+
+def dots_maybe(word: str) -> bool:
+    """Whether a word, its braces written out, may be `.` or `..`: nothing but dots outside its
+    braces (`.g{i,}t`'s forms all hold a `g`), and a dot in it (`{a,b,c}`'s forms hold none)."""
+    if "{" not in word or "." not in word:
+        return word in {".", ".."}
+    first, last = word.find("{"), word.rfind("}")
+    return set(word[:first] + (word[last + 1 :] if last > first else "")) <= {"."}
+
+
+def owners_home(word: str, home: Path) -> str:
+    """A path written from the home folder (`home`) by its owner's name (`~evan/x`) as from `~`."""
+    owner = "~" + home.name
+    if word == owner or word.startswith(owner + "/"):
+        return "~" + word[len(owner) :]
+    return word
+
+
+def deleted_paths(name: str, given: list[str]) -> tuple[list[str], str]:
+    """The paths a command deletes (`rm`'s, those of a `find` given `-delete`), and how its card
+    names it."""
+    if name == "rm":
+        at = given.index("--") if "--" in given else len(given)
+        return [w for w in given[:at] if w[:1] != "-"] + given[at + 1 :], "rm"
+    if name != "find" or "-delete" not in given or empty_only(given):
+        return [], ""  # (Only empty files and folders, QA's L-6.)
+    at = 0
+    while at < len(given) and (given[at] in FIND_LEADING or re.fullmatch(r"-O\d", given[at])):
+        at += 1
+    paths: list[str] = []
+    while at < len(given) and given[at][:1] not in {"-", "(", "!", ")", ","}:
+        paths.append(given[at])
+        at += 1
+    return paths or ["."], "find … -delete"
+
+
+FIND_BRANCHES = frozenset({"!", "-not", "-o", "-or", ",", "(", ")"})
+
+
+def empty_only(given: Sequence[str]) -> bool:
+    """Whether a find's expression deletes only empty files and folders: one plain conjunction
+    (no `!`, `-not`, `-o`, `-or`, `,` or parentheses) with `-empty` before its `-delete` (QA's
+    N-1 on 201f7d9f: `find ~ ! -empty -delete`, `find ~ -empty -o -delete` delete the rest)."""
+    if "-empty" not in given or FIND_BRANCHES & set(given):
+        return False
+    return given.index("-empty") < given.index("-delete")
+
+
+def python_deletes_home(given: list[str], here: tuple[str, ...] | None, home: Path) -> bool:
+    """Whether Python's `-c` code deletes the home folder (or one above it) with `rmtree`: given
+    the home folder as Python writes it (HOME_IN_PYTHON) or as a string path_reached reads."""
+    code = next((given[at + 1] for at, word in enumerate(given[:-1]) if word == "-c"), "")
+    if "rmtree" not in code:
+        return False
+    for match in RMTREE_GIVEN.finditer(code):
+        argument = match.group(1).strip()
+        if PYTHON_WRAPPED.fullmatch(HOME_IN_PYTHON.sub("\x01", argument)):
+            return True
+        if (string := PYTHON_STRING.fullmatch(argument)) is not None:
+            path = path_reached(owners_home(string.group(2), home), here)
+            if path is not None and home_or_above(path, home):
+                return True
+    return False
+
+
+def home_or_above(path: tuple[str, ...], home: Path) -> bool:
+    """Whether a path reached (path_reached) is the home folder (`home`), a folder above it, or
+    every entry at the top of one (its last part a pattern of wildcards: EVERYTHING), as the
+    shell matches those."""
+    names = home.parts[1:]
+    parts = list(path[1:]) if path[0] == "/" else [*names, *path[1:]]
+    if parts and EVERYTHING.fullmatch(parts[-1]):
+        parts.pop()
+    return len(parts) <= len(names) and all(
+        matches_one((name,), part) for name, part in zip(names, parts, strict=False)
+    )
+
+
 def floor_unread(
     command: str, cwd: str, own: frozenset[str], depth: int = 0, folders: Iterable[str] = ()
 ) -> str | None:
@@ -9736,317 +11111,13 @@ def floor_unread(
         return DEFINED_UNREAD
     if reason := names_unread(commands, check):
         return reason
-    if fed_scripts(command) is None:
+    if fed_unread(command) and (owner_words(command) or DECODES.search(squashed(command))):
         return FED_UNREAD
     if gh_copied(commands, squashed(command), cwd):
         return GH_COPIED
     if reason := renamed_or_unfound(commands, cwd, own):
         return reason
     return git_runs(commands, check)
-
-
-# 0.1.76 (Round 10's carried item): a hook is code git runs later (a push's pre-push, a commit's
-# pre-commit, a checkout's post-checkout…), which the floor never reads, as git configuration
-# that runs a command is (core.hooksPath: GIT_FILE_KEYS). A line that names a repository's hooks
-# folder (`hooks` and a `.git`, GIT_DIR or `--git-path` it names; or a pattern, braces or a
-# variable where a part of `.git/hooks` stands) may only read there, remove a hook, move about
-# or do git's ordinary work (writes_nothing; rm, rmdir, unlink), none of it writing to a file:
-# anything else is refused as such configuration, alone or before the git command that would run
-# it. git's `--template` copies a template's hooks in (git_runs). (0.1.76 RC1's QA, R76-1: git's
-# folder as `--git-common-dir` or `--absolute-git-dir` gives it, or core.hooksPath named, name it
-# too; and git_folder_written below.)
-HOOK_KEY = "a hook in .git/hooks"
-# (Of a path's part before `/hooks`, so many characters read for what the shell makes there; and
-# so many `/hooks` read.)
-MOST_PATH_PART = 256
-HOOKS_PART = re.compile(r"(?:^|[\s/'\"=:;&|(`])hooks(?=[\s/'\";&|)`]|$)", re.IGNORECASE)
-GIT_PART = re.compile(
-    r"(?:^|[\s/'\"=:;&|(`<>,{])\.git(?=[\s/'\";&|)`<>,}]|$)|GIT_(?:COMMON_)?DIR"
-    r"|--git-(?:dir|path|common-dir)|--absolute-git-dir",
-    re.IGNORECASE,
-)
-GIT_MADE = re.compile(r"\.git/+[^/\s*?\[{]*+[*?\[{]", re.IGNORECASE)
-HOOKS_AFTER = re.compile(r"/+hooks\b", re.IGNORECASE)
-MADE_PIECE = re.compile(r"[*?\[{$`]")
-HOOK_REMOVERS = frozenset({"rm", "rmdir", "unlink"})
-
-
-def hooks_named(text: str) -> bool:
-    """Whether a text names a repository's hooks folder (hooks_written), in time linear in it."""
-    low = text.lower()  # (Most lines name neither: two searches of a lower-case copy.)
-    if "hooks" not in low:
-        return ".git" in low and bool(GIT_MADE.search(text))
-    if "hookspath" in low:
-        return True  # (`"$(git config core.hooksPath)/pre-push"`.)
-    if HOOKS_PART.search(text) and GIT_PART.search(text):
-        return True
-    if GIT_MADE.search(text):
-        return True  # (`.git/h*s`, `.git/{hooks,x}`: a pattern or braces past `.git/`.)
-    for count, found in enumerate(HOOKS_AFTER.finditer(text)):  # (`.g?t/hooks`, `$h/hooks`.)
-        if count >= MOST_PATH_PART:
-            return True  # (So many, each read: taken for one, as the floor fails closed.)
-        before = text[max(0, found.start() - MOST_PATH_PART) : found.start()]
-        if MADE_PIECE.search(re.split(r"[\s/]", before)[-1]):
-            return True
-    return False
-
-
-# 0.1.76 RC1's QA (R76-1): what git reads of a repository's own folder runs code as hooks do: its
-# configuration (`.git/config`: a hooks folder, a filter, an alias…), the hooks an archive brings
-# into `.git`. So a command that writes in a `.git` (a file it redirects to there, or a command
-# given such a path that may write: anything but what writes_nothing reads, variables set, git's
-# own work and a file removed), run after a `cd` into one, or given a variable the line sets to one
-# (or GIT_DIR) or a substitution that names one (made_there), is refused as such configuration
-# too; but the repository's own ignore list (`.git/info/exclude`), and `.git` as what an
-# `--exclude…` or `--ignore…` leaves out. So is a write in the hooks folder the checkout's
-# configuration sets (core.hooksPath, husky's `.husky`), asked of git (hooks_folder_set) as its
-# remotes are, and named the same ways.
-GIT_FOLDER_KEY = "a write in .git or the hooks folder"
-GIT_EXCLUDES = re.compile(r"\.git/+info/+exclude$", re.IGNORECASE)
-# What writes no file, a file removed (as a hook is) or variables set (`export GIT_DIR=…`, read
-# where git goes: git_folder_elsewhere).
-GIT_FOLDER_SPARED = HOOK_REMOVERS | {"export", "declare", "typeset", "local", "readonly", "unset"}
-LEAVES_OUT = re.compile(r"--(?:exclude|ignore)[\w-]*", re.IGNORECASE)
-# 0.1.76 RC2: git's global configuration (`~/.gitconfig`; XDG's `git/config`, under
-# $XDG_CONFIG_HOME or `~/.config`; GIT_CONFIG_GLOBAL's file) sets what git runs in every
-# repository, as `.git/config` does in one (a hooks folder, a filter, fsmonitor…). Written but by
-# git config (whose keys that run a command are refused: git_runs), by a line's redirection or a
-# command it reads as writing (command_paths) or by a file tool (git_file_denial), it is refused
-# as a write in `.git` is: by its full path, as spelled (`~`, $HOME or $XDG_CONFIG_HOME first;
-# from where the line is, or its `cd` went) and resolved (a link to it).
-GLOBAL_CONFIG_KEY = "a write to git's global configuration"
-GLOBAL_CONFIG_RUNS = GIT_RUNS.format(key=GLOBAL_CONFIG_KEY)
-FLOOR_GLOBAL_CONFIG = (
-    "Read it with `git config --global --list` or cat, and set what you need with "
-    "`git config --global <key> <value>`: that is checked as any other (a key that runs a "
-    "command is refused there too)."
-)
-GLOBAL_CONFIG_UNREAD = (
-    "a program the floor doesn't read, given git's global configuration: what it does there "
-    "can't be told"
-)
-WORDS_SAID[GLOBAL_CONFIG_RUNS] = WORDS_SAID[GLOBAL_CONFIG_UNREAD] = FLOOR_GLOBAL_CONFIG
-GLOBAL_CODE = re.compile(r"\.gitconfig\b|\.config/+git/+config\b", re.IGNORECASE)
-SPELLED_HOME = re.compile(r"^(?:\$HOME|\$\{HOME\})(?=/|$)")
-SPELLED_XDG = re.compile(r"^(?:\$XDG_CONFIG_HOME|\$\{XDG_CONFIG_HOME\})(?=/|$)")
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def global_config_reason(
-    entered: str | None,
-    outputs: Sequence[str],
-    paths: tuple[list[str], list[str]] | None,
-    rest: Sequence[str],
-    configs: tuple[frozenset[str], frozenset[str]],
-) -> str | None:
-    """Why a command may not run for git's global configuration (the block above): it writes
-    there (a file it redirects to, a path its program writes, inline code that writes and names
-    it), or a program not read here is given it."""
-    bases = (entered_at(entered), FOLDER_BASE.get())
-    written = [*outputs, *(paths[0] if paths is not None else [])]
-    if any(global_config(word, configs, bases) for word in written):
-        return GLOBAL_CONFIG_RUNS
-    if paths is None:
-        given = given_words(rest)
-        return (
-            GLOBAL_CONFIG_UNREAD if any(global_config(w, configs, bases) for w in given) else None
-        )
-    if any(GLOBAL_CODE.search(code) and CODE_WRITES.search(code) for code in paths[1]):
-        return GLOBAL_CONFIG_RUNS
-    return None
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def global_configs() -> tuple[frozenset[str], frozenset[str]]:
-    """Git's global configuration files (the block above), as written and resolved: their paths
-    and their last parts, casefolded."""
-    home = Path("~").expanduser()
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
-    files = [home / ".gitconfig", xdg / "git" / "config"]
-    if chosen := os.environ.get("GIT_CONFIG_GLOBAL"):
-        files.append(Path(chosen).expanduser())
-    paths = frozenset(
-        found.casefold()
-        for file in files
-        for found in (os.path.normpath(file), os.path.realpath(file))
-    )
-    return paths, frozenset(path.rsplit("/", 1)[-1] for path in paths)
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def global_config(
-    word: str, configs: tuple[frozenset[str], frozenset[str]], bases: Iterable[str]
-) -> bool:
-    """Whether a path (a word) is git's global configuration (`configs`: global_configs): `~`,
-    $HOME or $XDG_CONFIG_HOME first, absolute, or from one of `bases`."""
-    paths, names = configs
-    if not word or word.rsplit("/", 1)[-1].casefold() not in names:
-        return False
-    path = spelled_path(word)
-    if not path:
-        return False
-    places = [path] if Path(path).is_absolute() else [str(Path(b) / path) for b in bases if b]
-    return any(
-        found.casefold() in paths
-        for place in places
-        for found in (os.path.normpath(place), os.path.realpath(place))
-    )
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def spelled_path(word: str | None) -> str:
-    """A path as the shell makes it of a word with `~`, $HOME or $XDG_CONFIG_HOME first (from
-    Chief of Staff's own); "" for one with another variable, a substitution or a pattern."""
-    if not word or "\n" in word:
-        return ""
-    home = str(Path("~").expanduser())
-    word = SPELLED_HOME.sub(lambda _: home, word, count=1)
-    if xdg := os.environ.get("XDG_CONFIG_HOME"):
-        word = SPELLED_XDG.sub(lambda _: xdg, word, count=1)
-    if UNSETTLED.search(word):
-        return ""
-    return str(Path(word).expanduser()) if word.startswith("~") else word
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def entered_at(entered: str | None) -> str:
-    """Where a line's last `cd` went (folder_reason), as a path; "" where it can't be read."""
-    path = spelled_path(entered)
-    if not path or Path(path).is_absolute():
-        return path
-    base = FOLDER_BASE.get()
-    return str(Path(base) / path) if base else ""
-
-
-# The hooks folder core.hooksPath sets, as a checkout's configuration gives it, a check a folder.
-HOOKS_FOLDERS: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
-    "HOOKS_FOLDERS", default=None
-)
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def git_folder_reason(command: str, cwd: str) -> str | None:
-    """Why a line may not run for what it writes in a `.git` or a hooks folder (the blocks above
-    and below): a write there (HOOK_KEY, GIT_FOLDER_KEY), or a program not read here given a
-    path there (GIT_PATH_UNREAD); None for one that only reads, copies out, removes, or does
-    git's own work."""
-    token = FOLDER_BASE.set(os.path.realpath(cwd) if cwd else "")
-    try:
-        return folder_reason(command, cwd)
-    finally:
-        FOLDER_BASE.reset(token)
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def folder_reason(command: str, cwd: str) -> str | None:
-    """git_folder_reason, its folder set (FOLDER_BASE)."""
-    texts = (command, squashed(command))
-    named = any(folder_named(text, "") for text in texts)
-    if named and (left := left_out_words(command)):
-        named = named_without(command, left, lambda text: folder_named(text, ""))
-    if not named and not cwd:
-        return None
-    lines, seen, folder = [command], 0, None
-    while seen < len(lines):
-        line, seen = lines[seen], seen + 1
-        try:
-            parsed = shell_commands(line, True)
-        except TooComplexError:
-            return GIT_RUNS.format(key=GIT_FOLDER_KEY) if named else None
-        if parsed is None:
-            return GIT_RUNS.format(key=GIT_FOLDER_KEY) if named else None
-        commands, inside = parsed
-        made: tuple[frozenset[str], bool] | None = None
-        configs: tuple[frozenset[str], frozenset[str]] | None = None
-        entered = None  # (Where its last `cd` or `pushd` went.)
-        before: Sequence[str] = ()  # (The command before: what a pipe gives this one.)
-        for joiner, words in commands:
-            rest, fed = unwrapped(list(words)) if words else ([], False)
-            program = program_of(rest[0]) if rest else ""
-            source, before = (before if joiner == "|" else ()), rest
-            if program in {"cd", "pushd", "popd"}:
-                entered = rest[-1] if program != "popd" and len(rest) > 1 else None
-                entered = "~" if program == "cd" and len(rest) == 1 else entered
-                continue
-            if program in SHELLS and "-c" in rest[1:-1]:
-                lines.append(rest[rest.index("-c") + 1])  # (Its script: read as a line.)
-                continue
-            paths = command_paths(rest, fed)
-            outputs = written_files(words)
-            if not outputs and paths is not None and not paths[0] and not paths[1]:
-                continue
-            if folder is None:  # (Asked of git once a line may write at all.)
-                folder = hooks_folder_set(cwd)
-            if made is None:
-                made = made_there(commands, inside, folder)
-            piped = bool(source) and gives_paths(source, folder)
-            kind = written_kind(entered, outputs, paths, rest, piped, folder, made, named, fed)
-            if kind:
-                return kind
-            configs = configs or global_configs()
-            if reason := global_config_reason(entered, outputs, paths, rest, configs):
-                return reason
-        lines += inside
-        if len(lines) > MOST_NESTED * 8:  # (So many read: one that names neither runs.)
-            named = named or any(folder_named(text, folder or "") for text in texts)
-            return GIT_RUNS.format(key=GIT_FOLDER_KEY) if named else None
-    return None
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def written_kind(
-    entered: str | None,
-    outputs: Sequence[str],
-    paths: tuple[list[str], list[str]] | None,
-    rest: Sequence[str],
-    piped: bool,
-    folder: str,
-    made: tuple[frozenset[str], bool],
-    named: bool = False,
-    fed: bool = False,
-) -> str | None:
-    """Why a command may not run (git_folder_reason): it writes in a `.git` or the hooks folder
-    (a file it redirects to, a path its program writes, after a `cd` there, or paths a pipe gives
-    it, STDIN_PATHS; a pattern written where the line names one, `named`); or a program not read
-    here (`paths` None) is given a path there."""
-    written = list(outputs) + (paths[0] if paths is not None else [])
-    inside = entered is not None and there([entered], folder, made)
-    if inside and (written or paths is None or bool(paths[1])):
-        return GIT_RUNS.format(key=GIT_FOLDER_KEY)  # (After a `cd` into one: all of it.)
-    if piped and STDIN_PATHS in written:
-        return written_key([STDIN_PATHS], folder, made, piped)
-    if there(written, folder, made) or (named and any(EXPANDS.search(word) for word in written)):
-        return written_key(written, folder, made, piped)
-    if paths is not None:
-        code = paths[1]
-        if code and there(code, folder, made):
-            if any(CODE_WRITES.search(word) for word in code):
-                return GIT_RUNS.format(key=GIT_FOLDER_KEY)
-            if any(CODE_RUNS.search(word) for word in code):
-                return GIT_PATH_UNREAD
-        return None
-    if (piped and fed) or there(given_words(rest), folder, made):
-        return GIT_PATH_UNREAD
-    return None
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def given_words(rest: Sequence[str]) -> list[str]:
-    """A command's words past its name, but what it leaves out (a find's exclusions; an
-    `--exclude…` or `--ignore…` option and its value given apart) and its redirections."""
-    skipped = set(find_left_out(rest)) if program_of(rest[0]) == "find" else set()
-    given: list[str] = []
-    leaving = False
-    for at, word in enumerate(rest):
-        if not at or at in skipped:
-            continue
-        if leaving:
-            leaving = False  # (An `--exclude`'s value, given apart: what it leaves out.)
-        elif LEAVES_OUT.match(word):
-            leaving = LEAVES_OUT.fullmatch(word) is not None
-        else:
-            given.append(word)
-    return plain_words(given)
 
 
 def plain_words(words: Sequence[str]) -> list[str]:
@@ -10065,692 +11136,6 @@ def plain_words(words: Sequence[str]) -> list[str]:
     return found
 
 
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def written_key(
-    written: Sequence[str], folder: str, made: tuple[frozenset[str], bool], piped: bool
-) -> str:
-    """A write's reason: a hook's, where a path written names the hooks folder, else .git's."""
-    hooks = any(hooks_named(word) for word in written if word != STDIN_PATHS)
-    return GIT_RUNS.format(key=HOOK_KEY if hooks else GIT_FOLDER_KEY)
-
-
-def there(words: Iterable[str], folder: str, made: tuple[frozenset[str], bool]) -> bool:
-    """Whether any of these words names a `.git` or the hooks folder: by name, or by a variable
-    or a substitution `made` one (made_there)."""
-    names, substituted = made
-    for word in words:
-        if word == STDIN_PATHS:
-            continue
-        if folder_named(word, folder) or (substituted and MADE_UP in word):
-            return True
-        if "$" in word and any(
-            (found.group(1) or found.group(2)) in names for found in VARIABLE.finditer(word)
-        ):
-            return True
-    return False
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def written_files(words: Sequence[str]) -> list[str]:
-    """The files a command's redirections write to (not /dev/null, nor a descriptor)."""
-    found: list[str] = []
-    for at, word in enumerate(words):
-        if not isinstance(word, Redirecting) or ">" not in word[word.at :]:
-            continue
-        target = word[word.at :].lstrip("<>&|") or (words[at + 1] if at + 1 < len(words) else "")
-        if target not in OUTPUT_SINKS and not target.isdigit() and target != "-":
-            found.append(target)
-    return found
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def gives_paths(rest: Sequence[str], folder: str = "") -> bool:
-    """Whether a command may print paths in a `.git` or the hooks folder for a pipe (`find .git
-    …`, `ls .husky`): one of its words names one, but what it leaves out (`--exclude…`, a find's
-    exclusions)."""
-    if not rest:
-        return False
-    skipped = set(find_left_out(rest)) if program_of(rest[0]) == "find" else set()
-    return any(
-        folder_named(word, folder)
-        for at, word in enumerate(rest)
-        if at
-        and at not in skipped
-        and not LEAVES_OUT.match(word)
-        and not isinstance(word, Redirecting)
-    )
-
-
-# 0.1.76 RC2's QA (P1-1): reading `.git` or a hooks folder is not writing there. What a command
-# writes of what it is given, as its program does (command_paths): nothing, for what only reads
-# (READ_ONLY: `sed -n`, `nl -ba`, `awk`, `jq`, `less`…, but sort's `-o`, uniq's and xxd's second
-# file), removes (`rm`, `find … -delete`) or is git's own work (but `clone`, or an `init` that
-# puts its .git elsewhere); the last word of what copies or moves (`cp`, `mv`, `install`, `rsync`,
-# or `-t`'s), its sources only read, so a copy out of `.git` runs, but a source that is a `.git`
-# copied into a folder writes one there; every word of what links (`ln`, `cp -l`/`-s`: an alias of
-# a path there writes it) and what writes or marks each file it is given (`tee`, `touch`,
-# `chmod`…); dd's `of=`; tar's, zip's and unzip's archive or folder; files edited in place (sed's,
-# perl's, ruby's `-i`, gawk's `-i inplace`), and inline code (`python3 -c`, `perl -e`, `node -e`,
-# awk's and sed's scripts) read for a write (CODE_WRITES) or for running more (CODE_RUNS). Any other
-# program may do anything with any path it is given: one given a path in `.git` or the hooks
-# folder is refused for that (GIT_PATH_UNREAD), not as a write. Paths a pipe gives `xargs`'s
-# command (STDIN_PATHS) are where the command before names (`find .git/hooks … | xargs cp evil`).
-GIT_PATH_UNREAD = (
-    "a program the floor doesn't read, given a path in .git or the hooks folder: what it does "
-    "there can't be told"
-)
-FLOOR_GIT_PATH = (
-    "Read such a file with cat, sed -n, head or grep, or copy it out with cp, and run other "
-    "programs on the copy."
-)
-WORDS_SAID[GIT_PATH_UNREAD] = FLOOR_GIT_PATH
-STDIN_PATHS = "\x00stdin"
-READ_ONLY = frozenset(
-    "cat head tail less more nl cut sort uniq od hexdump xxd strings wc stat file shasum sha1sum "
-    "sha224sum sha256sum sha384sum sha512sum md5 md5sum cksum b2sum sum cmp diff jq yq bat column "
-    "tr grep egrep fgrep zgrep rg ag ack ls tree du readlink realpath basename dirname test [ [[ "
-    "echo printf true false : expand unexpand fold fmt pr rev tac paste join comm look pwd date "
-    "sleep which type uname whoami id base64 iconv zcat gzcat bzcat xzcat diff3 sdiff".split()
-)
-OUTPUT_OPTIONS = {
-    "sort": ("-o", "--output"),
-    "base64": ("-o", "--output"),
-    "iconv": ("-o", "--output"),
-}
-SECOND_WRITTEN = frozenset({"uniq", "xxd"})
-REMOVES = frozenset({"rm", "rmdir", "unlink", "srm"})
-COPIES = frozenset({"cp", "gcp", "install", "ginstall", "mv", "gmv", "rsync", "ditto", "scp"})
-COPY_VALUED = frozenset(
-    "-t --target-directory -S --suffix -m --mode -o --owner -g --group -B -e --rsh --rsync-path "
-    "-f --filter --include --exclude --exclude-from --include-from --files-from -T --temp-dir "
-    "--partial-dir --backup-dir --chmod --log-file --password-file --port --timeout "
-    "--compare-dest --copy-dest --link-dest --max-size --min-size -P -i -F -c -l -J".split()
-)
-LINKS = frozenset({"ln", "gln", "link"})
-WRITES_ALL = frozenset(
-    {"tee", "touch", "mkdir", "chmod", "chown", "chgrp", "truncate", "chflags", "xattr",
-     "setfacl", "mkfifo", "mknod", "shred"}
-)  # fmt: skip
-SEDS = frozenset({"sed", "gsed"})
-AWKS = frozenset({"awk", "gawk", "mawk", "nawk"})
-INLINE = {"python": "c", "python2": "c", "python3": "c", "pypy": "c", "pypy3": "c",
-          "perl": "eE", "ruby": "e", "node": "ep", "nodejs": "ep", "deno": "", "bun": "e",
-          "php": "r"}  # fmt: skip
-CODE_WRITES = re.compile(
-    r"write|['\"](?:[wax]b?\+?|r\+b?|rb\+)['\"]|copy|cpSync|move|rename|replace|link|chmod|"
-    r"mkdir|makedirs|unlink|remove|rmtree|truncate|append|>",
-    re.IGNORECASE,
-)
-CODE_RUNS = re.compile(
-    r"system|popen|exec|spawn|subprocess|eval|__import__|getattr|child_process|\bfs\b|\bos\b|"
-    r"shutil|pathlib|\bPath\b|`",
-)
-
-
-def operands(given: Sequence[str], valued: Iterable[str] = ()) -> list[str]:
-    """A command's words that are no option, nor an option's value (`valued`: those that take
-    the next word; `--x=v` and `-tDIR` hold their own)."""
-    valued, found, at = set(valued), [], 0
-    while at < len(given):
-        word = given[at]
-        if word == "--":
-            return found + list(given[at + 1 :])
-        if word.startswith("-") and word != "-":
-            at += 2 if word in valued else 1
-            continue
-        found.append(word)
-        at += 1
-    return found
-
-
-def option_values(given: Sequence[str], names: Iterable[str]) -> list[str]:
-    """The values these options are given (`-o x`, `-ox`, `--output=x`, `--output x`)."""
-    found: list[str] = []
-    for at, word in enumerate(given):
-        for name in names:
-            if word == name and at + 1 < len(given):
-                found.append(given[at + 1])
-            elif name.startswith("--") and word.startswith(name + "="):
-                found.append(word[len(name) + 1 :])
-            elif not name.startswith("--") and word.startswith(name) and len(word) > len(name):
-                found.append(word[len(name) :])
-    return found
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def command_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], list[str]] | None:
-    """What a command (`rest`: past env, nice, xargs…, its name first) writes of what it is given,
-    and the inline code it runs (the block above): (written, code); None for a program not read
-    here. `fed`: xargs gives it paths of its input too (STDIN_PATHS)."""
-    if not rest:
-        return [], []
-    program, given = program_of(rest[0]), plain_words(rest[1:]) + ([STDIN_PATHS] if fed else [])
-    if program in READ_ONLY:
-        written = option_values(given, OUTPUT_OPTIONS.get(program, ()))
-        return written + (operands(given)[1:2] if program in SECOND_WRITTEN else []), []
-    if program in REMOVES or program in GIT_FOLDER_SPARED or program == "find":
-        return ([], []) if program != "find" else find_paths(rest, fed)
-    if program == "git":
-        sub, _, own = git_command_given(rest)
-        if sub == "clone" or (sub == "init" and not init_plain(own)):
-            return list(own), []
-        return [], []
-    if program in LINKS:
-        return operands(given), []
-    if program in COPIES:
-        return copied_to(program, given), []
-    if program in WRITES_ALL:
-        return operands(given), []
-    if program == "dd":
-        return [word[3:] for word in given if word.startswith("of=")], []
-    if program in {"tar", "gtar", "bsdtar"}:
-        return tar_paths(given), []
-    if program == "zip":
-        return operands(given, {"-x", "-i", "-b", "-n", "-t", "-tt", "-P", "-Z"})[:1], []
-    if program == "unzip":
-        return option_values(given, ("-d",)) or ["."] if "-l" not in given else [], []
-    if program in SEDS or program in AWKS:
-        return edited_paths(program, given)
-    if program in INLINE:
-        return inline_paths(program, given)
-    return None
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def copied_to(program: str, given: Sequence[str]) -> list[str]:
-    """Where a copy or a move writes: `-t`'s folder or its last word; and, where that may be a
-    folder (a `/` last, `.`, `..`, several sources, one there, or one not known), each source's
-    last part there (a `.git` copied into `.` writes `./.git`). cp's `-l` and `-s` link: all."""
-    if program in {"cp", "gcp"} and any(
-        word in {"-l", "-s", "--link", "--symbolic-link"}
-        or (word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & {"l", "s"})
-        for word in given
-    ):
-        return operands(given, COPY_VALUED)
-    targets = option_values(given, ("-t", "--target-directory"))
-    paths = operands(given, COPY_VALUED)
-    if targets:
-        destination, sources = targets[-1], paths
-    elif len(paths) >= 2:
-        destination, sources = paths[-1], paths[:-1]
-    else:
-        return []
-    folder = (
-        destination.endswith("/")
-        or destination in {".", "..", "~"}
-        or len(sources) > 1
-        or bool(targets)
-        or UNSETTLED.search(destination) is not None
-        or Path(destination).expanduser().is_dir()
-    )
-    written = [destination]
-    contents = program in {"rsync", "ditto"}  # (A source's `/` last: what it holds.)
-    if folder:
-        written += [
-            f"{destination.rstrip('/')}/{source.rstrip('/').rsplit('/', 1)[-1]}"
-            for source in sources
-            if source.rstrip("/")
-            and not source.endswith("/.")
-            and not (contents and source.endswith("/"))
-        ]
-    return written
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def tar_paths(given: Sequence[str]) -> list[str]:
-    """What a tar writes: the archive it makes (`-c`, `-r`, `-u`: `-f`'s), or the folder it
-    extracts into (`-x`: `-C`'s, or `.`) and the members it names; nothing as it lists."""
-    letters, files, folders, at = "", [], [], 0
-    while at < len(given):
-        word = given[at]
-        if word.startswith("--"):
-            name, has, value = word.partition("=")
-            if name in {"--file", "--directory"}:
-                value = value if has else (given[at + 1] if at + 1 < len(given) else "")
-                (files if name == "--file" else folders).append(value)
-                at += 0 if has else 1
-            letters += {"--create": "c", "--extract": "x", "--get": "x", "--append": "r",
-                        "--update": "u", "--list": "t"}.get(name, "")  # fmt: skip
-        elif word.startswith("-") or at == 0:
-            cluster = word.lstrip("-")
-            for index, letter in enumerate(cluster):
-                if letter in "fC":
-                    value = cluster[index + 1 :] or (given[at + 1] if at + 1 < len(given) else "")
-                    (files if letter == "f" else folders).append(value)
-                    at += 0 if cluster[index + 1 :] else 1
-                    break
-                letters += letter
-        at += 1
-    if "x" in letters:
-        piped = [STDIN_PATHS] if not files or "-" in files else []  # (Its archive: a pipe's.)
-        return (
-            (folders or ["."]) + operands(given[1:], {"-f", "-C", "--file", "--directory"}) + piped
-        )
-    if set(letters) & set("cru"):
-        return [file for file in files if file != "-"]
-    return []
-
-
-def edited_paths(program: str, given: Sequence[str]) -> tuple[list[str], list[str]]:
-    """sed's or awk's files written in place (sed's `-i`, `-I`, `--in-place`; gawk's `-i
-    inplace`), and its script (code: sed's `w`, awk's `>` write)."""
-    scripts = option_values(given, ("-e", "--expression"))
-    if program in AWKS:
-        valued = {"-v", "-F", "-f", "-i", "-l", "-E"}
-        place = "inplace" in option_values(given, ("-i",))
-    else:
-        valued = {"-e", "--expression", "-f", "--file", "-l"}
-        place = any(word.startswith(("-i", "-I", "--in-place")) for word in given) or any(
-            word[:1] == "-" and word[1:2] != "-" and "i" in word[1:] for word in given
-        )
-    files = operands([word for word in given if word != ""], valued)
-    if not scripts and files and not option_values(given, ("-f", "--file")):
-        scripts, files = files[:1], files[1:]
-    code = [script + (" write" if program in SEDS and SED_WRITES.search(script) else "")
-            for script in scripts]  # fmt: skip
-    return (files if place else []), code
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def inline_paths(program: str, given: Sequence[str]) -> tuple[list[str], list[str]] | None:
-    """An interpreter's inline code (`python3 -c`, `perl -e`, `node -e`…) and the files it edits
-    in place (perl's and ruby's `-i`); None for a script file or a module it runs."""
-    letters = INLINE[program]
-    code: list[str] = []
-    place = False
-    for at, word in enumerate(given):
-        if word[:1] != "-" or (word.startswith("--") and word not in {"--eval", "--print"}):
-            continue
-        cluster = word[1:] if not word.startswith("--") else ""
-        place = place or (program in {"perl", "ruby"} and "i" in cluster)
-        runs = word in {"--eval", "--print"} or (bool(cluster) and cluster[-1] in letters)
-        if runs and at + 1 < len(given):
-            code.append(given[at + 1])
-    if not code:
-        return None
-    files = [word for word in operands(given) if word not in code]
-    return (files if place else []), code
-
-
-# Variables that hold a git folder, set or not in the line.
-GIT_FOLDER_VARIABLES = frozenset({"GIT_DIR", "GIT_COMMON_DIR"})
-SET_NAME = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\+?=")
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def made_there(
-    commands: Sequence[tuple[str, Sequence[str]]], inside: Sequence[str], folder: str
-) -> tuple[frozenset[str], bool]:
-    """What a line makes a word of that may be a `.git` or the hooks folder (git_folder_written):
-    the variables it sets to one (`g=.git`, `export h=.husky`), GIT_DIR and GIT_COMMON_DIR; and
-    whether a substitution of it names one (`$(git rev-parse --git-dir)`)."""
-    names = set(GIT_FOLDER_VARIABLES)
-    for _, words in commands:
-        rest = unwrapped(list(words))[0] if words else []
-        setting = bool(rest) and program_of(rest[0]) in SETS_NAMES
-        for word in words:
-            found = SET_NAME.match(word) if isinstance(word, Assignment) or setting else None
-            if found and folder_named(word[found.end() :], folder):
-                names.add(found.group(1))
-    return frozenset(names), any(body_named(body, folder) for body in inside)
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def body_named(body: str, folder: str) -> bool:
-    """Whether a substitution's text names a `.git` or the hooks folder, but as what a find of it
-    leaves out (find_left_out)."""
-    if not folder_named(body, folder):
-        return False
-    left = left_out_words(body)
-    return not left or named_without(body, left, lambda text: folder_named(text, folder))
-
-
-# 0.1.76 RC2: what a find leaves out names nothing it acts on or prints, as an `--exclude…` value
-# names nothing written (`find . -name '*.py' -not -path './.git/*' | xargs ruff format`), where
-# it surely leaves the checkout's `.git` out (RC2's QA, M-P2-2: `.git/*`, `./.GIT/*`, `./.git`,
-# `-not -name .git`, another start, `-L` or `-depth` left it in, and real writes reached it): a
-# find started at `.` or `./` alone, with no `-L` (`-follow`) or `-depth`, and either `-not -path
-# './.git/*'` or `'*/.git/*'` (or `!`; of one branch, no `-o` after it, a prune's alone before
-# it) that leaves the folder itself out too (`-type f`, or a `-name` that can't be `.git`), or
-# `-path ./.git -prune -o …`, `-path '*/.git' -prune -o …` or `-name .git -prune -o …` (alone or in
-# a group of tests joined by `-o`) before a branch that acts or prints, never with `-delete`, where
-# nothing is pruned. (`*/.git/*` and `*/.git` are the checkout's `.git` and any nested one, as
-# common as `./.git/*`.) Every other word of the line is read as ever.
-FIND_TESTS = frozenset(
-    {"-path", "-ipath", "-name", "-iname", "-wholename", "-iwholename", "-regex", "-iregex"}
-)
-FIND_PATHS = frozenset({"-path", "-wholename"})
-FIND_NOT = frozenset({"-not", "!"})
-FIND_OR = frozenset({"-o", "-or", ","})
-FIND_ACTS = FIND_RUNS | {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls", "-print",
-                         "-print0", "-printf", "-ls"}  # fmt: skip
-FIND_FIRST = frozenset({"-H", "-L", "-P", "-E", "-X", "-s", "-x", "-d"})
-FIND_VOID = frozenset({"-L", "-follow", "-depth", "-d"})
-GIT_CONTENTS = frozenset({"./.git/*", "*/.git/*"})
-GIT_ITSELF = frozenset({"./.git", "*/.git"})
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def find_left_out(rest: Sequence[str]) -> list[int]:
-    """Where a find's words (`rest`, its name first) give the values of what it leaves out (the
-    block above)."""
-    words = list(rest)
-    if FIND_VOID & set(words):
-        return []
-    at = 1
-    while at < len(words) and words[at] in FIND_FIRST:
-        at += 1
-    starts = at
-    while at < len(words) and words[at][:1] not in {"-", "(", "!", ")"}:
-        at += 1
-    if at == starts or any(word not in {".", "./"} for word in words[starts:at]):
-        return []  # (Another start, or none: where `./.git` is, not told.)
-    first, depth, last_or, branched, last_act = at, 0, -1, False, -1
-    for at, word in enumerate(words):
-        if word in FIND_TESTS and words[at + 1 : at + 2] in (["("], [")"]):
-            return []  # (A parenthesis as a value: not read as one here.)
-        depth += (word == "(") - (word == ")")
-        if word in FIND_OR and depth == 0:
-            last_or = at
-            branched = branched or words[at - 1] != "-prune"
-        if word in FIND_ACTS:
-            last_act = at
-    if depth:
-        return []
-    ors = (last_or, branched, last_act, "-delete" in words, itself_left_out(words, last_or))
-    left: list[int] = []
-    at, depth = first, 0
-    while at < len(words) and words[at] not in FIND_ACTS:
-        word = words[at]
-        if word in FIND_TESTS and at + 1 < len(words):
-            if not depth and leaves_out(words, at, at + 2, [at + 1], ors):
-                left.append(at + 1)
-            at += 2
-            continue
-        if word == "(":
-            end, values = find_group(words, at)
-            if end is not None and not depth and leaves_out(words, at, end + 1, values, ors):
-                left += values
-                at = end + 1
-                continue
-        depth += (word == "(") - (word == ")")
-        at += 1
-    return left
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def itself_left_out(words: Sequence[str], after: int) -> bool:
-    """Whether a find's one branch (its tests past `after`, a prune's `-o`, before its first
-    action) leaves the `.git` folder itself out: `-type f`, or a `-name` that can't match `.git`
-    (find_left_out); none in a group."""
-    depth = 0
-    for at in range(max(after + 1, 1), len(words) - 1):
-        word, value = words[at], words[at + 1]
-        if word in FIND_ACTS:
-            break
-        depth += (word == "(") - (word == ")")
-        if depth or words[at - 1] in FIND_NOT:
-            continue
-        if word == "-type" and value == "f":
-            return True
-        if word == "-name" and not fnmatch.fnmatchcase(".git", value):
-            return True
-        if word == "-iname" and not fnmatch.fnmatchcase(".git", value.lower()):
-            return True
-    return False
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def leaves_out(
-    words: Sequence[str],
-    start: int,
-    end: int,
-    values: Sequence[int],
-    ors: tuple[int, bool, int, bool, bool],
-) -> bool:
-    """Whether a find's test (or group of tests) from `start` to `end` leaves out what it matches
-    (find_left_out): `-not -path './.git/*'` (or `'*/.git/*'`), of one branch, the folder left out
-    too; or `-path ./.git` (or `'*/.git'`) pruned before a branch that acts. `ors`: where find's
-    last `-o` is, whether one isn't a prune's, where its last action is, whether it deletes,
-    whether the folder is left out."""
-    last_or, branched, last_act, deletes, itself = ors
-    tests = {words[at - 1] for at in values}
-    named = {words[at] for at in values}
-    if words[start - 1] in FIND_NOT:
-        if words[start - 2] in FIND_NOT or words[end : end + 1] == ["-prune"]:
-            return False
-        exact = tests <= FIND_PATHS and bool(named) and named <= GIT_CONTENTS
-        return exact and itself and not branched and last_or < start
-    if words[end : end + 1] == ["-prune"] and words[end + 1 : end + 2] in (["-o"], ["-or"]):
-        exact = (tests <= FIND_PATHS and bool(GIT_ITSELF & named)) or (
-            tests == {"-name"} and ".git" in named  # (Any folder named `.git`, at any depth.)
-        )
-        return exact and not deletes and last_act > end + 1
-    return False
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def find_group(words: Sequence[str], at: int) -> tuple[int | None, list[int]]:
-    """A find's group at `at` (its `(`) of tests alone joined by `-o`: where it closes, and where
-    its tests' values are; (None, []) for any other."""
-    values: list[int] = []
-    at += 1
-    while at + 1 < len(words) and words[at] in FIND_TESTS:
-        values.append(at + 1)
-        at += 2
-        if words[at : at + 1] == [")"]:
-            return at, values
-        if words[at : at + 1] not in (["-o"], ["-or"]):
-            break
-        at += 1
-    return None, []
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def find_paths(rest: Sequence[str], fed: bool = False) -> tuple[list[str], list[str]] | None:
-    """What a find writes (command_paths): `-fprint`'s files; what each command it runs writes
-    (`-exec`, `-execdir`, `-ok`, `-okdir`), its `{}` the paths find gives: those it names, but
-    what it leaves out (find_left_out); None where such a command is one not read here."""
-    words = list(rest)
-    skipped = set(find_left_out(words))
-    runs: list[tuple[int, int]] = []
-    at = 1
-    while at < len(words):
-        if words[at] in FIND_RUNS:
-            end = at + 1
-            while end < len(words) and words[end] not in {";", "+"}:
-                end += 1
-            runs.append((at, end))
-            at = end
-        at += 1
-    inside = {place for start, end in runs for place in range(start, end + 1)}
-    named = [  # (What find gives its commands as `{}`: under these, as its tests take them.)
-        words[place]
-        for place in range(1, len(words))
-        if place not in skipped and place not in inside and not words[place].startswith("-")
-    ]
-    written: list[str] = []
-    for at, word in enumerate(words):
-        if word in {"-fprint", "-fprint0", "-fprintf", "-fls"} and at + 1 < len(words):
-            written.append(words[at + 1])
-    for start, end in runs:
-        inner = command_paths(words[start + 1 : end])
-        if inner is None:
-            return None
-        written += [path for path in inner[0] if "{}" not in path]
-        if any("{}" in path for path in inner[0]) or inner[1]:
-            written += named
-    return written, []
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def left_out_words(command: str) -> list[str]:
-    """The values of what each find of a line leaves out, its substitutions' too (find_left_out)."""
-    left: list[str] = []
-    lines, seen = [command], 0
-    while seen < len(lines) and seen <= MOST_NESTED * 8:
-        line, seen = lines[seen], seen + 1
-        try:
-            parsed = shell_commands(line, True)
-        except TooComplexError:
-            return left
-        if parsed is None:
-            return left
-        for _, words in parsed[0]:
-            rest = unwrapped(list(words))[0] if words else []
-            if rest and program_of(rest[0]) == "find":
-                left += [rest[at] for at in find_left_out(rest)]
-        lines += parsed[1]
-    return left
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def named_without(text: str, left: Sequence[str], named: Callable[[str], bool]) -> bool:
-    """Whether a line still names what `named` reads without the values its finds leave out: each
-    taken out once, as a word of the line unquoted (squashed), in time linear in it."""
-    count = collections.Counter(squashed(value) for value in left)
-    kept = []
-    for word in squashed(text).split():
-        key = word.strip(";&|()<>")
-        if count[key] > 0:
-            count[key] -= 1
-        else:
-            kept.append(word)
-    return named(" ".join(kept))
-
-
-def git_work(rest: Sequence[str]) -> bool:
-    """Whether a command is git's ordinary work (GIT_WORK, a plain init among it), whatever
-    repository it works in (`--git-dir`, `-C`: git_folder_elsewhere reads where), not set to run
-    a command (`-c`)."""
-    if not rest or program_of(rest[0]) != "git":
-        return False
-    sub, given, own = git_command_given(rest)
-    return sub in GIT_WORK and "-c" not in given and (sub != "init" or init_plain(own))
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def may_write(command: str) -> bool:
-    """Whether a command of a line, or of what its substitutions run, may write a file: that
-    line's check asks git for its hooks folder (git_folder_reason, floor_needs_git)."""
-    lines, seen = [command], 0
-    while seen < len(lines):
-        line, seen = lines[seen], seen + 1
-        try:
-            parsed = shell_commands(line, True)
-        except TooComplexError:
-            return True
-        if parsed is None:
-            return True
-        for _, words in parsed[0]:
-            rest, fed = unwrapped(list(words)) if words else ([], False)
-            if rest and program_of(rest[0]) in SHELLS and "-c" in rest[1:-1]:
-                lines.append(rest[rest.index("-c") + 1])
-                continue
-            paths = command_paths(rest, fed)
-            if written_files(words) or paths is None or paths[0] or paths[1]:
-                return True
-        lines += parsed[1]
-        if len(lines) > MOST_NESTED * 8:
-            return True
-    return False
-
-
-def git_folder_named(text: str) -> bool:
-    """Whether a text names a `.git` or git's folder (`--git-dir`, GIT_DIR…), in time linear in
-    it."""
-    low = text.lower()
-    return ("git" in low) and bool(GIT_PART.search(text)) and not GIT_EXCLUDES.search(text)
-
-
-def folder_named(text: str, folder: str | None) -> bool:
-    """Whether a word or a line names a `.git` (but its ignore list), or the hooks folder
-    core.hooksPath sets (`folder`: its full path, hooks_folder_set): a path in it, as the line's
-    folder (FOLDER_BASE) resolves it, or its path written out (from there, in full, or `~/…`)."""
-    if git_folder_named(text) or hooks_named(text):
-        return True
-    if not folder:
-        return False
-    base = FOLDER_BASE.get()
-    return within_folder(text, folder, base) or bool(
-        hooks_folder_pattern(folder, base).search(text)
-    )
-
-
-# The folder a line runs in, where a relative path it writes is (git_folder_reason).
-FOLDER_BASE: contextvars.ContextVar[str] = contextvars.ContextVar("FOLDER_BASE", default="")
-
-
-def within_folder(word: str, folder: str, base: str) -> bool:
-    """Whether a path (a word), resolved from `base` with `~` expanded, is or is in `folder`, as a
-    case-insensitive file system compares them (0.1.76 RC2's QA, P1-2: never by a last part)."""
-    if not word or "\n" in word or UNSETTLED.search(word):
-        return False
-    path = Path(word).expanduser() if word.startswith("~") else Path(word)
-    if not path.is_absolute():
-        if not base:
-            return False
-        path = Path(base) / path
-    resolved = {os.path.normpath(path).casefold(), os.path.realpath(path).casefold()}
-    folders = {os.path.normpath(folder).casefold(), os.path.realpath(folder).casefold()}
-    return any(
-        path == place or path.startswith(place.rstrip("/") + "/")
-        for path in resolved
-        for place in folders
-    )
-
-
-# What may come before a path a line writes out (hooks_folder_pattern).
-PATH_STARTS = r"(?:^|[\s'\"=:;&|(`<>,{])"
-
-
-@functools.lru_cache(maxsize=8)
-def hooks_folder_pattern(folder: str, base: str = "") -> re.Pattern[str]:
-    """A hooks folder's path as a line writes it out: in full, `~/…` for one in the home folder,
-    or from the line's folder (`.husky`, `tools/hooks`, not after another folder's name); each as
-    its parts, whole."""
-    home = str(Path("~").expanduser())
-    forms = [r"/+".join(re.escape(part) for part in folder.split("/"))]
-    if folder != home and within_folder(folder, home, ""):
-        rest = os.path.relpath(folder, home).split("/")
-        forms.append(r"(?:~|\$HOME|\$\{HOME\})/+" + r"/+".join(re.escape(part) for part in rest))
-    if base and folder != base and within_folder(folder, base, ""):
-        rest = os.path.relpath(folder, base).split("/")
-        forms.append(r"(?:\./+)*" + r"/+".join(re.escape(part) for part in rest))
-    alternatives = "|".join(forms)
-    return re.compile(rf"{PATH_STARTS}(?:{alternatives})(?=[\s/'\";&|)`<>,}}]|$)", re.IGNORECASE)
-
-
-# Unused since 0.1.76 RC3; removed in 0.1.77.
-def hooks_folder_set(cwd: str) -> str:
-    """The hooks folder a checkout's git configuration sets (core.hooksPath, in any scope) as
-    git resolves it (0.1.76 RC2's QA, P1-2): a relative one from the working tree's top, `~`
-    expanded, husky's `.husky/_` as `.husky` (whose hooks it runs); "" for none, or where git
-    can't say. Asked of git once a folder during a check (remotes_of)."""
-    cache = HOOKS_FOLDERS.get()
-    if cache is not None and cwd in cache:
-        return cache[cwd]
-    found = None
-    if cwd and not UNSETTLED.search(cwd):
-        found = git_output(["-C", cwd, "config", "--get", "core.hooksPath"], 4096)
-    folder = ""
-    if found is not None and found[0] == 0:
-        value = found[1].decode(errors="surrogateescape").strip()
-        value = (value.rstrip("/") or value).removesuffix("/_")
-        if value.startswith("~"):
-            value = str(Path(value).expanduser())
-        if value and not Path(value).is_absolute():
-            top = git_output(["-C", cwd, "rev-parse", "--show-toplevel"], 4096)
-            if top is not None and top[0] == 0 and top[1].strip():
-                value = str(Path(top[1].decode(errors="surrogateescape").strip()) / value)
-            else:
-                value = str(Path(cwd) / value)
-        folder = os.path.realpath(value) if value else ""
-    if cache is not None:
-        cache[cwd] = folder
-    return folder
-
-
 def floor_denial(
     row: dict,
     request: Any,
@@ -10763,6 +11148,7 @@ def floor_denial(
     facts: dict[str, dict] | None = None,
     unverified: Iterable[str] = (),
     elsewhere: bool = False,
+    repo_elsewhere: bool = False,
 ) -> str | None:
     """Why no worker may do this as the owner as it is, whatever its mode (the floor above);
     None when it may. A Gated refusal waits for the owner's OK (Events makes its card); `lifted`:
@@ -10774,7 +11160,8 @@ def floor_denial(
     deleting their branch (a merge of any PR runs at once); `unverified`: those whose head can't
     be told to be (head_is_own); `repos`: the repositories
     they created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted);
-    `elsewhere`: an earlier line of its shell sent gh to another host (other_host)."""
+    `elsewhere`: an earlier line of its shell sent gh to another host (other_host);
+    `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo)."""
     if row["role"] != WORKER:
         return None
     kind = getattr(request, "kind", "")
@@ -10786,29 +11173,30 @@ def floor_denial(
         (OWN_PRS, OWN_PRS.set(frozenset(label.lower() for label in prs))),
         (UNVERIFIED_PRS, UNVERIFIED_PRS.set(frozenset(label.lower() for label in unverified))),
         (HOST_ELSEWHERE, HOST_ELSEWHERE.set(elsewhere)),
+        (GH_REPO_EARLIER, GH_REPO_EARLIER.set(repo_elsewhere)),
         (OWN_REPOS, OWN_REPOS.set(frozenset(repo.lower() for repo in repos))),
         (FACTS, FACTS.set({name.lower(): found for name, found in (facts or {}).items()})),
         (LIFTED, LIFTED.set(lifted)),
         (WANTED, WANTED.set(wanted)),
         (OWN_BRANCHES, OWN_BRANCHES.set(frozenset(own))),
-        (HOOKS_FOLDERS, HOOKS_FOLDERS.set({})),
     )
     try:
         if kind == "mcp":
             return mcp_floor(request, servers)
-        reason = floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders)
+        folder = run_folder(row, request)  # (Where it runs: the Codex lane on 0.1.77 RC1.)
+        reason = floor_line(command, folder, frozenset(own), request, 0, folders)
+        if reason in UNREAD_LINES and not owner_words(command):
+            reason = None  # (0.1.77, R6: as a script runs; one that names the owner's: plainly.)
+        if isinstance(reason, Gated) and reason == DEFAULT_PUSH and not lifted:
+            reason = unchained_push(command, folder, frozenset(own), request, folders) or reason
         if isinstance(reason, Gated) and not lifted:
             # What else the line holds: one that never runs, an OK would not let run (no card).
             LIFTED.set(True)
-            reason = (
-                floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders) or reason
-            )
+            reason = floor_line(command, folder, frozenset(own), request, 0, folders) or reason
             if isinstance(reason, Gated):
                 LIFTED.set(False)
-                reason.parts = gated_parts(
-                    command, row["cwd"] or "", frozenset(own), request, folders
-                )
-                reason.says = posted_words(command)
+                reason.parts = gated_parts(command, folder, frozenset(own), request, folders)
+                reason.says = posted_words(command, folder)
                 reason.fills = posted_fills(command)
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
@@ -10818,14 +11206,44 @@ def floor_denial(
     return floor_said(reason, wanted) if reason else None
 
 
-def posted_words(command: str) -> tuple[str, ...]:
+def unchained_push(
+    command: str, cwd: str, own: frozenset[str], request: Any, folders: Iterable[str]
+) -> str | None:
+    """PUSH_UNCHAINED for a line whose push to a default branch the floor holds (DEFAULT_PUSH)
+    only for the steps before it the line doesn't join with `&&` (chained_to_push): the same
+    line with its `;` and new lines made `&&` runs (K8c); else None."""
+    if chained_to_push(command) or not re.search(r"\b(?:cd|pushd)\b", command):
+        return None
+    parts = line_parts(command)
+    if parts is None or not 1 < len(parts) <= MOST_PARTS:
+        return None
+    joined = "".join(
+        f"{text} && " if joiner in {";", "\n"} else f"{text} {joiner} " if joiner else text
+        for text, joiner in parts
+    )
+    if floor_line(joined, cwd, own, request, 0, folders) is not None:
+        return None
+    return gated(PUSH_UNCHAINED)
+
+
+def posted_words(command: str, cwd: str = "") -> tuple[str, ...]:
     """The words each comment, review or approval of a line posts, in order, as its card marks
     them (0.1.73 RC6-1): gh's `--body` (`-b`; a close's or a reopen's `--comment`), the last one
     given, as gh posts it; a REST write's `body` fields, a GraphQL mutation's `body` arguments;
-    words written out as `"$(cat <<'EOF'` … `)"`, as those lines are."""
+    words written out as `"$(cat <<'EOF'` … `)"`, as those lines are; a file's text (0.1.77, R8:
+    body_file, from the line's folder in `cwd`)."""
+    token = GH_HERE.set(line_folder(command, cwd))
+    try:
+        return tuple(said_value(words) for words in words_posted(command))
+    finally:
+        GH_HERE.reset(token)
+
+
+def words_posted(command: str) -> list[str]:
+    """posted_words' words, as given (FileSaid for a file's)."""
     parsed = shell_commands(command)
     if parsed is None:
-        return ()
+        return []
     commands, inside = parsed
     said = said_commands(command) if inside else None
     found: list[str] = []
@@ -10839,27 +11257,40 @@ def posted_words(command: str) -> tuple[str, ...]:
         if group == "api":
             found += api_said(given)
         elif (group, name) == ("pr", "review"):
-            found += gh_flags(given, REVIEW_FLAGS).values.get("--body", [])[-1:]
+            found += flag_words(gh_flags(given, REVIEW_FLAGS), "--body")
         elif (group, name) in GH_POST_FLAGS:
             flag = "--body" if name == "comment" else "--comment"
-            found += gh_flags(given, GH_POST_FLAGS[(group, name)]).values.get(flag, [])[-1:]
-    return tuple(str(words) for words in found)
+            found += flag_words(gh_flags(given, GH_POST_FLAGS[(group, name)]), flag)
+    return found
+
+
+def flag_words(flags: "GhFlags", flag: str) -> list[str]:
+    """The words a gh command's flag posts, the last one given; else its `--body-file`'s (R8)."""
+    if words := flags.values.get(flag, [])[-1:]:
+        return list(words)
+    files = flags.values.get("--body-file", [])[-1:] if flag == "--body" else []
+    return [body_file(files[0]) or "" for _ in files]
 
 
 def api_said(words: list[str]) -> list[str]:
     """The words a `gh api` write posts (posted_words): its `body` fields', and the `body`
     arguments of a GraphQL document its `query` holds."""
-    _, endpoint, fields, _, _, _ = gh_api_options(words)
-    return fields_said(fields, endpoint)
+    _, endpoint, fields, typed, _, _ = gh_api_options(words)
+    return fields_said(fields, endpoint, typed)
 
 
-def fields_said(fields: list[str], endpoint: str) -> list[str]:
-    """The words `gh api`'s fields post (api_said): `body`'s, a GraphQL `query`'s `body`
-    arguments."""
+def fields_said(fields: list[str], endpoint: str, typed: Iterable[str] = ()) -> list[str]:
+    """The words `gh api`'s fields post (api_said): `body`'s (a file's text, `-F body=@note.md` or
+    `"$(cat note.md)"`: R8), a GraphQL `query`'s `body` arguments."""
     found: list[str] = []
+    typed = list(typed)
     for given in fields:
         key, _, value = given.partition("=")
-        if key == "body":
+        if isinstance(given, FileSaid) and key == "body":
+            found.append(field_value(given))
+        elif key == "body" and value[:1] == "@" and any(given is one for one in typed):
+            found.append(body_file(value[1:]) or value)
+        elif key == "body":
             found.append(value)
         elif key == "query" and api_path(endpoint) == "graphql":
             tokens = gql_tokens(value) or []
@@ -11169,27 +11600,68 @@ def top_heredocs_end(line: str, index: int, ends: list[tuple[str, bool]]) -> int
     return found
 
 
+# What a card says to the owner (Gated.reason) where the floor's words to the worker steer it or
+# speak to it (Page QA's P77-2 and P77-3 on 2bddfd73: "name the branch itself", "add_repo gives
+# you a worktree" in the owner's card): what the worker wants to do and why it waits, said of
+# it; its refusal keeps its own words (the Gated's text, floor_said).
+CARD_WORDS = {
+    UNREADABLE_PUSH: (
+        "a push whose branch the floor can't tell from the line (a variable or a substitution, "
+        "or what runs before it: a switch, a `.git` copied in)"
+    ),
+    GH_API_UNREAD: (
+        "a GraphQL request whose query its card can't show (read from a file, a variable or "
+        "`--input`): it may write to GitHub as the owner"
+    ),
+    UNSAID_REPO: (
+        "creating a repository whose visibility the command doesn't say (it may be public)"
+    ),
+    SUDO_REFUSED: "running a command with sudo",
+}
+# The worker's words in reasons made of others (a tool's name and its reason, gh api's
+# endpoints), as the owner reads them.
+CARD_PHRASES = (
+    (" your tasks ", " its tasks "),
+    (" not one of yours", " not its own"),
+    ("; `-X GET` reads)", ")"),
+    (": gh pr edit with its number can)", ")"),
+)
+
+
+def card_words(reason: str) -> str:
+    """A refusal's reason as its card says it to the owner: CARD_WORDS', the worker's phrases in
+    it the owner's (CARD_PHRASES)."""
+    words = CARD_WORDS.get(reason, reason)
+    for worker, owner in CARD_PHRASES:
+        words = words.replace(worker, owner)
+    return words
+
+
 def floor_said(reason: str, wanted: Iterable[str]) -> str:
     """What a worker is told of the floor's refusal: what waits for the owner's OK, and how (a
     Gated text, its reason and the repositories it would be read by kept on it); what never
     runs; what to write plainly."""
     if isinstance(reason, Gated):
         tail = FLOOR_WAIT.format(card="")
-        if reason.reason == DEFAULT_PUSH:
+        if reason == DEFAULT_PUSH:
             tail += f" {FLOOR_ROUTE}"
-        elif reason.reason == PUSH_AFTER_WRITES:
+        elif reason == PUSH_REPOINTED:
             tail += f" {FLOOR_PUSH_ALONE}"
-        elif COMMENTING in reason.reason:
+        elif reason == PUSH_UNCHAINED:
+            tail += f" {FLOOR_CHAIN}"
+        elif COMMENTING in reason:
             tail += f" {FLOOR_REPLY}"
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
         said.says, said.fills = reason.says, reason.fills
         return said
+    if reason == CREDENTIALS_DELETED:
+        return f"Denied: {reason}. {FLOOR_NEVER_DELETED}"
     if reason in NEVER_REASONS:
         return f"Denied: {reason}. {FLOOR_NEVER}"
     if reason in WORDS_SAID:
         return f"Denied: {reason}. {WORDS_SAID[reason]}"
-    return f"Denied: {reason}. {FLOOR_PLAIN}"
+    return plain_said(reason)
 
 
 # GitHub's MCP server's tools (0.1.73), as the floor's tiers have their gh commands: those of
@@ -11238,6 +11710,10 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
         return gated(f"{said}, a write the floor doesn't know: it may write to GitHub as the owner")
     if tool in GITHUB_TOOLS_SAY:
         return gated(f"{said}: {COMMENTING}")
+    if tool == "update_pull_request" and set(args) - MCP_PR_STATE:
+        owner, repo, number = (str(args.get(key) or "") for key in ("owner", "repo", "pullNumber"))
+        plain = REPO_NAMED.fullmatch(f"{owner}/{repo}") and number.isdigit()
+        return pr_edited(f"{owner}/{repo}#{int(number)}".lower() if plain else "")
     event = str(args.get("event") or "").upper()
     method = str(args.get("method") or "").lower()
     reviews = {"create_and_submit_pull_request_review", "submit_pending_pull_request_review",
@@ -11605,6 +12081,8 @@ def floor_line(
         command = token_for_gh(command, cwd)
         if reason := floor_unread(command, cwd, own, depth, folders):
             return reason
+        if reason := owner_cards(command, cwd):
+            return reason  # (Publishing, the home folder deleted: a card in every mode.)
         # (Read unquoted too: the shell runs `"g"it` and `g\h` as git and gh.)
         named = floor_named(command) or floor_named(squashed(command))
         if named and (reason := floor_shell(command, cwd, own, request)):
@@ -11785,7 +12263,7 @@ REPO_CREATE_VALUED = frozenset({"-d", "--description", "-h", "--homepage", "-g",
 # What may take a line's git to another folder or repository (line_remotes).
 LINE_MOVES = re.compile(r"\b(?:cd|pushd|popd|GIT_DIR|GIT_WORK_TREE)\b|\s-C\b|--git-dir|--work-tree")
 # What may take a line's gh to another repository than its folder's.
-FLOOR_MOVES = re.compile(r"\b(?:cd|pushd|popd|GH_REPO)\b")
+FLOOR_MOVES = re.compile(r"\b(?:cd|pushd|popd|GH_REPO)\b", re.IGNORECASE)  # (Read squashed.)
 REMOTES: contextvars.ContextVar[dict[str, "Remotes | None"] | None] = contextvars.ContextVar(
     "REMOTES", default=None
 )
@@ -11875,7 +12353,7 @@ def remotes_of(folder: str) -> "Remotes | None":
     return seen
 
 
-def line_remotes(command: str) -> dict[str, tuple[str, str]]:
+def line_remotes(command: str, cwd: str = "") -> dict[str, tuple[str, str]]:
     """The remotes a line adds or points elsewhere in its own folder (`git remote add <name>
     <url>`, `git remote set-url [--push] <name> <url>`, `git config` of a remote's URL or push
     URL in any scope, `gh repo create <owner/repo> --source . --remote <name>`): by name, how
@@ -11891,7 +12369,7 @@ def line_remotes(command: str) -> dict[str, tuple[str, str]]:
         commands = line_commands(command)
     except TooComplexError:
         return {"*": ("?", "")} if REMOTE_CHANGES.search(command) else {}
-    if repoint_unread(command, commands):
+    if repoint_unread(command, commands, cwd):
         return {"*": ("?", "")}
     added: dict[str, tuple[str, str]] = {}
 
@@ -12003,7 +12481,7 @@ def moves_first(command: str) -> bool:
     or gh, each step up to its push joined by `&&` (chained_to_push): its git works in one
     folder, where the remotes it adds are those its pushes find (line_remotes; 0.1.76, the
     Copilot lane's `cd new && git init … && git remote add origin … && git push -u origin
-    main`). What else runs before a push is M1's (writes_before_push)."""
+    main`). What else runs before a push is M1's (repoints_before_push)."""
     unquoted = squashed(command)
     if any(OTHER_MOVES.search(text) or GROUPED.search(text) for text in (command, unquoted)):
         return False
@@ -12107,6 +12585,8 @@ def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
         and any(GIT_FOLDER_WORD.search(word) for word in rest[1:])
     ):
         return True
+    if name in SWAPPERS and spelled_git(name, [w for w in rest[1:] if w[:1] != "-"]):
+        return True  # (QA's F2 on 2c2d8297: `.[g]it`, `.g?t`, `.gi{t,}`, `$g`.)
     if tree_copied(name, rest[1:]):
         return True  # (A .git may come with a folder copied over: `cp -a ../prod/. .`.)
     if any(
@@ -12124,26 +12604,29 @@ def git_folder_elsewhere(words: tuple[str, ...], rest: tuple[str, ...]) -> bool:
     return False
 
 
-# Whether repoint_unread reads M1's rule (writes_before_push): floor_git reads a line it holds
-# again without it, to tell a push held only for what runs before it (PUSH_AFTER_WRITES).
+# Whether repoint_unread reads M1's rule (repoints_before_push): floor_git reads a line it holds
+# again without it, to tell a push held only for what runs before it (PUSH_REPOINTED).
 WRITES_READ: contextvars.ContextVar[bool] = contextvars.ContextVar("WRITES_READ", default=True)
-# 0.1.75 (QA's M1 on 3ec680a8): the forms that replace a .git, or point git elsewhere, are too many
-# to name (a pattern, a variable, a gitfile written, git init --separate-git-dir, git clone,
-# GIT_COMMON_DIR, inline programs, the folder itself swapped). So a push to a default branch, or a
-# force push, waits for one OK in a line where a command before it could write files or point git
-# elsewhere: anything but a `cd`, a program that only reads or prints (WRITES_NOTHING, none of its
-# output to a file), and git's ordinary work (GIT_WORK, a plain init among it, no upstream set: a
-# remote's or its URL's change is read where it points, line_remotes, or waits, REPOINT_WORDS); a
-# substitution, a compound, an assignment of PATH, HOME, XDG_… or GIT_…, or a GIT_… prefix on the
-# push itself too (writes_before_push).
-WRITES_NOTHING = frozenset(
-    "cd pushd popd echo printf true false : test [ [[ ls cat head tail grep egrep fgrep rg wc pwd "
-    "date sleep which type stat file du tree diff cmp basename dirname realpath readlink uname "
-    "whoami id".split()
-)
+# 0.1.75 (QA's M1 on 3ec680a8) held a push to a default branch, or a force push, in a line where
+# any command before it could write files (a .git replaced by a pattern, a gitfile, an inline
+# program, an archive). 0.1.77 (the owner's call: many checks add friction; the floor reads
+# command lines, not what their programs write, as with a script): such a push, free alone, runs
+# after a test, a build, an edit or a copy too. It waits for one OK only where the line's own words
+# may point git elsewhere first: an assignment of PATH, HOME, XDG_… or GIT_… (by `export` and the
+# like too; a GIT_… prefix, or a word made as it runs, on the push itself), git's path set by hand
+# (`hash -p`), a command whose name the line makes up, git beyond its ordinary work (GIT_WORK, a
+# plain init among it: a clone, `update-ref`, `symbolic-ref`…), an upstream set, a rebase that
+# runs commands (repoints_before_push). A remote's or its URL's change is read where it points
+# (line_remotes) or waits (REPOINT_WORDS); a .git named, or a tree copied over the checkout, waits
+# (git_folder_elsewhere); git's configuration written to its files, too (Writes).
 GIT_WORK = frozenset(
     "add commit status log diff show fetch pull checkout switch restore reset rm mv stash tag "
-    "rev-parse describe merge rebase cherry-pick ls-files branch push remote config init".split()
+    "rev-parse describe merge rebase cherry-pick ls-files branch push remote config init "
+    # (Reads, and work on the checkout, its index and objects that moves no ref by hand.)
+    "grep blame shortlog ls-remote for-each-ref rev-list merge-base show-ref ls-tree cat-file "
+    "count-objects var check-ignore check-attr name-rev show-branch range-diff whatchanged "
+    "verify-commit verify-tag cherry version help reflog revert apply am format-patch archive "
+    "clean gc notes submodule sparse-checkout".split()
 )
 # A plain `git init`'s options (0.1.75 RC1's QA, RC1-1: a new repository's first push): not one
 # that puts its .git elsewhere (`--separate-git-dir`), copies templates (hooks) into it or makes it
@@ -12162,10 +12645,14 @@ UPSTREAM_SETS = {
     "fetch": ({"--set-upstream"}, ""),
     "pull": ({"--set-upstream"}, ""),
 }
-OUTPUT_SINKS = frozenset({"/dev/null", "/dev/stdout", "/dev/stderr", "/dev/tty"})
 GIT_ELSEWHERE_NAMES = re.compile(
     r"(?:PATH|path|fpath|FPATH|HOME|ZDOTDIR|BASH_ENV|ENV|XDG_\w*|GIT_\w*)="
 )
+# The shell's commands that set variables given as words (`export PATH=…`, `declare -x HOME=…`),
+# and those that read a value into one they name (`read -r PATH`, `printf -v PATH …`: I1-1).
+SETS_VARIABLES = frozenset({"export", "declare", "typeset", "local", "readonly"})
+READS_VARIABLES = frozenset({"read", "mapfile", "readarray", "getopts"})
+GIT_ELSEWHERE_NAME = re.compile(GIT_ELSEWHERE_NAMES.pattern.removesuffix("="))
 
 
 def git_command_given(rest: Sequence[str]) -> tuple[str, list[str], Sequence[str]]:
@@ -12178,23 +12665,10 @@ def git_command_given(rest: Sequence[str]) -> tuple[str, list[str], Sequence[str
     return (rest[at] if at < len(rest) else ""), given, rest[at + 1 :]
 
 
-def writes_to_file(words: Sequence[str]) -> bool:
-    """Whether a command's redirections write to a file (not /dev/null, nor a descriptor)."""
-    for at, word in enumerate(words):
-        if not isinstance(word, Redirecting) or ">" not in word[word.at :]:
-            continue
-        target = word[word.at :].lstrip("<>&|")
-        if not target:
-            target = words[at + 1] if at + 1 < len(words) else ""
-        if target not in OUTPUT_SINKS and not target.isdigit() and target != "-":
-            return True
-    return False
-
-
-def writes_before_push(command: str) -> bool:
-    """Whether a command before a line's last push could write files or point git elsewhere (M1:
-    see WRITES_NOTHING), or the push sets GIT_… or runs a substitution itself; fails closed where
-    the line doesn't parse."""
+def repoints_before_push(command: str) -> bool:
+    """Whether a line's own words before its last push may point git elsewhere (M1: see
+    GIT_WORK), or the push sets GIT_… or makes up a word itself; fails closed where the line
+    doesn't parse."""
     parsed = shell_commands(command, True)
     if parsed is None:
         return True
@@ -12211,58 +12685,78 @@ def writes_before_push(command: str) -> bool:
     for at, words in enumerate(commands[: pushes[-1] + 1]):
         if not words:
             continue
-        if any(MADE_UP in word for word in words):
-            return True
         name, after = command_name(list(words))
         given = words[: max(after - 1, 0)] if name else words  # (Assignments alone: all of them.)
         if any(GIT_ELSEWHERE_NAMES.match(word) for word in given):
             return True  # (PATH, HOME, GIT_… set: another git, or its configuration elsewhere.)
         if at in pushes:
-            if any(word.startswith("GIT_") and "=" in word for word in words):
-                return True  # (`GIT_COMMON_DIR=… git push`, `env GIT_DIR=… git push`.)
-            continue  # (Its own output to a file is opened as it starts: no other .git.)
-        if not name:
-            continue  # (An assignment alone, of no name above.)
-        if writes_to_file(words) or not writes_nothing(unwrapped(list(words))[0]):
+            if any(MADE_UP in word or GIT_ELSEWHERE_NAMES.match(word) for word in words):
+                return True  # (`GIT_COMMON_DIR=… git push`, `env PATH=… git push`, `env -S`.)
+            continue
+        if name and repoints(unwrapped(list(words))[0]):
             return True
     return False
 
 
-# find's actions that write a file, and those that run a command (read as it is: writes_nothing).
-FIND_WRITES = frozenset({"-delete", "-fprint", "-fprint0", "-fprintf", "-fls"})
-
-
-def writes_nothing(rest: Sequence[str]) -> bool:
-    """Whether a command (past env, nice, xargs…) can't write files or point git elsewhere (M1):
-    WRITES_NOTHING, but printf's `-v`; git's ordinary work (GIT_WORK) without `-c`, another
-    repository, a rebase that runs commands, or an upstream set (UPSTREAM_SETS); find whose
-    actions only read and run such commands."""
+def repoints(
+    rest: Sequence[str],
+    names: re.Pattern[str] = GIT_ELSEWHERE_NAMES,
+    name_alone: re.Pattern[str] = GIT_ELSEWHERE_NAME,
+) -> bool:
+    """Whether a command (past env, nice, xargs…) may point a later push elsewhere: one whose
+    name the line makes up; the shell's own commands that set PATH, HOME, XDG_… or GIT_…
+    (`export`, `declare -x`, `readonly`…: SETS_VARIABLES; a name the line makes up, or a
+    reference to another, `-n`, too) or read a value into one (`read`, `printf -v`, `mapfile`:
+    READS_VARIABLES), or git's path (`hash -p`); git beyond its ordinary work (GIT_WORK), an
+    init that isn't plain, an upstream set (UPSTREAM_SETS) or a rebase that runs commands; find
+    running git or a made-up name."""
+    rest = list(rest)
+    while rest and program_of(rest[0]) == "builtin":
+        rest = rest[1:]
     if not rest:
+        return False
+    if MADE_UP in rest[0]:
         return True
     program = program_of(rest[0])
-    if program == "git":
-        sub, given, own = git_command_given(rest)
-        if sub not in GIT_WORK or {"-c", "--git-dir", "--work-tree", "--namespace"} & set(given):
-            return False
-        if sub == "init":
-            return init_plain(own)
-        long, short = UPSTREAM_SETS.get(sub, (set(), ""))
-        for word in own:
-            if word.partition("=")[0] in long or (
-                short and word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & set(short)
-            ):
-                return False
-        return not (
-            sub == "rebase" and any(w in {"-x", "--exec"} or w.startswith("--exec") for w in own)
+    if program in SETS_VARIABLES:
+        return any(
+            names.match(word)
+            or UNSETTLED.search(word.partition("=")[0])
+            or (word[:1] == "-" and word[1:2] != "-" and "n" in word[1:])
+            for word in rest[1:]
         )
-    if program == "find":
-        if FIND_WRITES & set(rest):
-            return False
-        for at, word in enumerate(rest):
-            if word in FIND_EXECS and not writes_nothing(rest[at + 1 : at + 2]):
-                return False
+    if program in READS_VARIABLES:
+        named = [word for word in rest[1:] if word[:1] != "-"]
+    elif program == "printf" and rest[1:2] and rest[1].startswith("-v"):
+        named = [rest[1][2:] or (rest[2] if len(rest) > 2 else "")]
+    else:
+        named = []
+    if any(name_alone.fullmatch(word) or UNSETTLED.search(word) for word in named):
         return True
-    return program in WRITES_NOTHING and not (program == "printf" and "-v" in rest)
+    if program == "hash":  # (`hash -p ./g git`: git's path, given.)
+        given = any(word[:1] == "-" and "p" in word[1:] for word in rest[1:])
+        return given and any(program_of(word) == "git" or MADE_UP in word for word in rest[2:])
+    if program == "find":
+        return any(
+            word in FIND_EXECS
+            and at + 1 < len(rest)
+            and (MADE_UP in rest[at + 1] or program_of(rest[at + 1]) == "git")
+            for at, word in enumerate(rest)
+        )
+    if program != "git":
+        return False
+    sub, _, own = git_command_given(rest)
+    if sub and sub not in GIT_WORK:
+        return True
+    if sub == "init":
+        return not init_plain(own)
+    long, short = UPSTREAM_SETS.get(sub, (set(), ""))
+    for word in own:
+        if word.partition("=")[0] in long or (
+            short and word[:1] == "-" and word[1:2] != "-" and set(word[1:]) & set(short)
+        ):
+            return True
+    return sub == "rebase" and any(w in {"-x", "--exec"} or w.startswith("--exec") for w in own)
 
 
 def init_plain(words: Sequence[str]) -> bool:
@@ -12280,7 +12774,7 @@ def init_plain(words: Sequence[str]) -> bool:
 
 
 def repoint_unread(
-    command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
+    command: str, commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], cwd: str = ""
 ) -> bool:
     """Whether a line may point a remote elsewhere in a way line_remotes doesn't read (RC6-2):
     the words; a .git replaced or another repository's (git_folder_elsewhere, RC1-2); or git's
@@ -12290,11 +12784,13 @@ def repoint_unread(
     texts = (command, squashed(command))
     if any(REPOINT_WORDS.search(text) and REPOINT_KEYS.search(text) for text in texts):
         return True
-    if WRITES_READ.get() and writes_before_push(command):
-        return True  # (M1: whatever it writes, a .git among it maybe.)
+    if WRITES_READ.get() and repoints_before_push(command):
+        return True  # (M1: git pointed elsewhere first, maybe.)
     commands = list(commands)
     if any(git_folder_elsewhere(words, rest) for words, rest in commands):
         return True  # (RC1-2: a .git replaced, or another repository's.)
+    if checkout_swapped(commands, cwd):
+        return True  # (QA's F2 on 2c2d8297: the checkout itself moved, linked over.)
     if not any(GIT_WORD.search(text) and REPOINT_GIT.search(text) for text in texts):
         return False
     if any(DEFINES_FUNCTION.search(text) for text in texts):
@@ -12318,12 +12814,9 @@ URL_REWRITE_KEY = re.compile(r"url\..+\.(?:insteadof|pushinsteadof)", re.IGNOREC
 REMOTE_CHANGES = re.compile(r"\bremote\b|insteadof|pushurl|\.url\b", re.IGNORECASE)
 
 
-def config_repoints(words: list[str]) -> list[tuple[str, str, str]]:
-    """What `git config <words>` changes of where pushes go on GitHub (line_remotes), in any
-    scope (`--global`, `--file …`) and either syntax (`git config set`): each remote whose URL or
-    push URL it sets, with how ("url", "pushurl"; "?" where it adds one, unsets or renames, sets
-    one of several, or by a value it can't read) and the URL; "*" for every remote (a URL's
-    rewrite, a section of them, an editor, a key it can't read). Reading changes nothing."""
+def config_given(words: list[str]) -> tuple[str, list[str], set[str]]:
+    """`git config <words>` read: its command (git 2.46's `get`, `set`…: CONFIG_ACTIONS; "" for
+    none), its other words but options and their values, and its options' names."""
     positional, options, at = [], set(), 0
     while at < len(words):
         word = words[at]
@@ -12335,7 +12828,24 @@ def config_repoints(words: list[str]) -> list[tuple[str, str, str]]:
             continue
         positional.append(word)
     action = positional[0] if positional[:1] and positional[0] in CONFIG_ACTIONS else ""
-    positional = positional[1:] if action else positional
+    return action, positional[1:] if action else positional, options
+
+
+def config_reads(words: list[str]) -> bool:
+    """Whether `git config <words>` only reads (`get`, `list`, CONFIG_READS; a key alone)."""
+    action, positional, options = config_given(words)
+    if action in {"list", "get"} or options & CONFIG_READS:
+        return True
+    return not action and not options & CONFIG_CHANGES and len(positional) < 2
+
+
+def config_repoints(words: list[str]) -> list[tuple[str, str, str]]:
+    """What `git config <words>` changes of where pushes go on GitHub (line_remotes), in any
+    scope (`--global`, `--file …`) and either syntax (`git config set`): each remote whose URL or
+    push URL it sets, with how ("url", "pushurl"; "?" where it adds one, unsets or renames, sets
+    one of several, or by a value it can't read) and the URL; "*" for every remote (a URL's
+    rewrite, a section of them, an editor, a key it can't read). Reading changes nothing."""
+    action, positional, options = config_given(words)
     if action in {"list", "get"} or options & CONFIG_READS:
         return []
     if action == "edit" or options & {"-e", "--edit"}:
@@ -12649,12 +13159,273 @@ def pushes_home(push: Push, added: dict[str, tuple[str, str]]) -> bool:
     return target in home or repo_is_own(target)
 
 
+# What may point gh's git at another repository, or its configuration, set for gh or for what
+# runs after it (gh_env_repointed): as for a push (GIT_ELSEWHERE_NAMES), but only what changes
+# which repository or configuration git reads (`GIT_PAGER=cat gh …` changes none), and not PATH:
+# another git there is one the worker wrote, a script's, which the floor doesn't read. Appended to
+# too (`HOME+=/x`: QA's RC3 report), which the shell's reader takes for no assignment (APPENDS).
+GH_ELSEWHERE_NAMES = re.compile(
+    r"(?:HOME|XDG_CONFIG_HOME|GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*|CEILING_DIRECTORIES"
+    r"|DISCOVERY_ACROSS_FILESYSTEM))\+?="
+)
+APPENDS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+=")
+GH_ELSEWHERE_NAME = re.compile(GH_ELSEWHERE_NAMES.pattern.removesuffix("="))
+# gh's own pick of a repository among the remotes (`gh repo set-default` but as default_set reads
+# it, and the key it writes), and a file of configuration git includes, which may hold remotes:
+# in what a line runs (gh_view).
+GH_RESOLVES = re.compile(
+    r"gh-resolved|\brepo\s+set-default\b|\binclude\.path\b|\bincludeif\.", re.IGNORECASE
+)
+# What may run a line's gh after a command written after it (gh_later): a job in the background
+# (`&`, not `&&` or `|&`), a coprocess, a trap, a program setsid starts and leaves; a loop's next
+# turn, a function called later.
+GH_BACKGROUND = re.compile(r"(?<![&|])&(?!&)")
+GH_LATER = frozenset({"coproc", "trap", "setsid"})
+GH_LATER_WORDS = frozenset({"for", "while", "until", "select", "function"})
+# `git remote`'s commands that change no remote's URL (gh_reads_only): none (`-v`), the URLs
+# shown, remote-tracking branches pruned or updated, or their HEAD set; and `gh repo
+# set-default`'s options that only show its choice.
+GIT_REMOTE_READS = frozenset({"", "get-url", "show", "prune", "set-head", "update"})
+GH_DEFAULT_SHOWN = frozenset({"-v", "--view", "-h", "--help"})
+# What of a line may change gh's remotes (gh_view): git's commands that change a remote or git's
+# configuration, and `init`; gh's that make a repository a remote or choose one; programs that
+# run git with words of their own (a path found, their input's).
+GIT_REPOINTS = frozenset({"remote", "config", "init"})
+GH_REPOINTS = frozenset({("repo", "create"), ("repo", "new"), ("repo", "set-default")})
+GIT_FEEDERS = frozenset({"find", "parallel"})
+# The line whose gh's repository the floor reads, and its folder (floor_shell; here_repo).
+GH_LINE: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
+    "GH_LINE", default=None
+)
+
+
+@functools.lru_cache(maxsize=16)
+def gh_repoint(command: str, cwd: str = "") -> str | None:
+    """How a line may change the repository gh resolves from its folder's remotes (QA's R2-2 on
+    0.1.77 RC2: real gh 2.89.0 then deleted the owner's branch, made a release in their public
+    repository, edited their PR): None where it doesn't; "" where it may, which isn't known
+    then; the repository `gh repo set-default` names (gh_set_default). Read in what runs up to
+    its last gh (but a set-default), and on it; in all of a line that may run a gh after a
+    command written after it (gh_later). A remote added, set, renamed or removed, or a URL
+    rewritten (line_remotes, of gh_view: what only reads them, and a push URL alone, move no
+    gh); gh's choice otherwise, or a file included (GH_RESOLVES); a file of git's configuration
+    written (`>> .git/config`, `~/.gitconfig`: config_written); GIT_DIR, GIT_WORK_TREE,
+    GIT_CONFIG_…, HOME or XDG_CONFIG_HOME set for gh or for what runs after it
+    (gh_env_repointed); a .git replaced or the checkout swapped (F2: git_replaced). "" where
+    the line can't be split so."""
+    parts = line_parts(command)
+    if parts is None:
+        return ""
+    sets = [default_set(text) for text, _ in parts]
+    ghs = [at for at, (text, _) in enumerate(parts) if sets[at] is None
+           and (GH_WORD.search(text) or GH_WORD.search(squashed(text)))]  # fmt: skip
+    if not ghs:
+        return None
+    later = gh_later(command)
+    end = len(parts) if later else ghs[-1] + 1
+    text = command if end == len(parts) else joined_parts(parts[:end])  # (Read once: kept.)
+    kept = [part for at, part in enumerate(parts[:end]) if sets[at] in (None, "")]
+    try:
+        commands = line_commands(text)
+        shown = commands if len(kept) == end else line_commands(joined_parts(kept))
+    except TooComplexError:
+        return ""
+    if git_replaced(text, cwd) or config_written(text, cwd) or gh_env_repointed(commands):
+        return ""
+    named = gh_set_default(parts[:end], sets[:end], later)
+    view = gh_view(shown)
+    if named == "" or view is None or GH_RESOLVES.search(view):
+        return ""
+    if any(how != "pushurl" for how, _ in line_remotes(view, cwd).values()):
+        return ""
+    return named
+
+
+def joined_parts(parts: Sequence[tuple[str, str]]) -> str:
+    """A line's top-level commands (line_parts) written again, each joined to the next as it was."""
+    return " ".join(
+        text if at == len(parts) - 1 else f"{text} {joiner}"
+        for at, (text, joiner) in enumerate(parts)
+    )
+
+
+def gh_later(command: str) -> bool:
+    """Whether a line may run a gh after a command written after it, so that what changes gh's
+    repository is read in all of it (gh_repoint; QA's re-check of e3658b2a: `(sleep 1; gh …) &
+    git remote set-url …`, `coproc gh …;`, `trap 'gh …' EXIT;`): a job in the background, a
+    process substitution (`<(…)`, `>(…)`: QA's RC3 report), a coprocess, a trap, setsid
+    (GH_LATER), a loop, a function (GH_LATER_WORDS, `f() {`). True where it can't be read so."""
+    parsed = shell_commands(command, True)
+    if parsed is None or any(DEFINES_FUNCTION.search(t) for t in (command, squashed(command))):
+        return True
+    commands = parsed[0]
+    for at, (joiner, words) in enumerate(commands):
+        if GH_BACKGROUND.search(joiner) or (words and words[0] in GH_LATER_WORDS):
+            return True
+        bare = bool(words) and isinstance(words[-1], Redirecting) and words[-1] in {"<", ">"}
+        if bare and at + 1 < len(commands) and commands[at + 1][0].startswith("("):
+            return True  # (A process substitution, `<(…)`, `>(…)`: it runs beside the line.)
+        rest = unwrapped(words)[0]
+        if rest and program_of(rest[0]) in GH_LATER:
+            return True
+    return False
+
+
+def default_set(text: str) -> str | None:
+    """What a part of a line (line_parts) that is a plain `gh repo set-default` does: "-" where
+    it only shows gh's choice (`--view`), the repository it names ("owner/repo", on github.com),
+    "" otherwise (`--unset`, another host's); None where it is not one (another command; one
+    with variables set for it, a wrapper, a substitution: read as any other, GH_RESOLVES)."""
+    if "set-default" not in text:
+        return None
+    parsed = shell_commands(text)
+    if parsed is None or parsed[1] or len(parsed[0]) != 1:
+        return None
+    words = parsed[0][0][1]
+    if not words or program_of(words[0]) != "gh":
+        return None
+    path, after = gh_path(list(words[1:]))
+    if path[:2] != ["repo", "set-default"]:
+        return None
+    if GH_DEFAULT_SHOWN & set(after):
+        return "-"
+    if len(after) != 1 or not (after[0].count("/") == 1 or "github.com/" in after[0].lower()):
+        return ""
+    return github_name(after[0])
+
+
+def gh_set_default(
+    parts: Sequence[tuple[str, str]], sets: Sequence[str | None], later: bool
+) -> str | None:
+    """The repository a line's gh works on after its `gh repo set-default <repo>` (default_set:
+    `sets`, of its `parts`), as gh then takes it: None where it has none; that repository where
+    each names it, no gh runs before the first (on the folder's), and each step after it runs
+    only where it did, in its folder (joined by `&&`, none that may move the shell: a `cd`,
+    `source`, `eval`); "" otherwise (in a line that may run its gh later, too: gh_later)."""
+    named = {given for given in sets if given not in (None, "-")}
+    if not named:
+        return None
+    if later or len(named) != 1 or "" in named:
+        return ""
+    first = next(at for at, given in enumerate(sets) if given in named)
+    if any(sets[at] is None and (GH_WORD.search(text) or GH_WORD.search(squashed(text)))
+           for at, (text, _) in enumerate(parts[:first])):  # fmt: skip
+        return ""
+    if any(joiner != "&&" for _, joiner in parts[first:-1]):
+        return ""
+    for text, _ in parts[first + 1 :]:
+        parsed = shell_commands(text)
+        if parsed is None or CD_NAMED.search(squashed(text)):
+            return ""
+        for _, words in parsed[0]:
+            rest = unwrapped(words)[0]
+            if rest and program_of(rest[0]) in SHELL_READS:
+                return ""
+    return named.pop()
+
+
+def gh_view(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
+    """What of a line may change gh's remotes, for line_remotes to read (gh_repoint), one command
+    a line, of each simple command it runs (`commands`: line_commands, its substitutions' and
+    scripts' too): git's that change a remote or git's configuration (GIT_REPOINTS; not what
+    only reads them: gh_reads_only), without the variables set and wrappers before it and its
+    options that point it at another repository (`HOME=… git remote …`, `git --git-dir=… config
+    …`: read as the folder's own; theirs alone otherwise); gh's that make a remote or choose one
+    (GH_REPOINTS); git run by xargs, find or parallel (GIT_FEEDERS: words not all read here).
+    What else a line runs changes no remote, but as git_replaced (a .git replaced, the checkout
+    swapped), config_written and gh_env_repointed read it: a build copied, a message that names
+    a key. None where a `git init` that isn't plain may put the folder's .git elsewhere
+    (`--separate-git-dir`: init_plain)."""
+    kept: list[str] = []
+    for words, rest in commands:
+        program = program_of(rest[0]) if rest else ""
+        if program == "git":
+            sub, _, own = git_command_given(rest)
+            if sub == "init" and not init_plain(own):
+                return None
+            if unwrapped(list(words))[1]:
+                kept.append(shlex.join(words))  # (xargs: its input's words too.)
+            elif sub in GIT_REPOINTS and not gh_reads_only(program, rest):
+                kept.append(shlex.join(git_here(rest)))
+        elif program == "gh":
+            if tuple(gh_path(list(rest[1:]))[0][:2]) in GH_REPOINTS and not gh_reads_only(
+                program, rest
+            ):
+                kept.append(shlex.join(words))
+        elif program in GIT_FEEDERS and any(program_of(word) == "git" for word in rest[1:]):
+            kept.append(shlex.join(rest))
+    return "\n".join(kept)
+
+
+def git_here(rest: Sequence[str]) -> tuple[str, ...]:
+    """git's words without its options that point it at another repository (`--git-dir`,
+    `--work-tree`): what it changes read as the folder's own (gh_view)."""
+    kept, at = [rest[0]], 1
+    while at < len(rest) and rest[at].startswith("-"):
+        size = 2 if rest[at] in GIT_GLOBAL_VALUED else 1
+        if rest[at].partition("=")[0] not in {"--git-dir", "--work-tree"}:
+            kept += rest[at : at + size]
+        at += size
+    return (*kept, *rest[at:])
+
+
+def gh_reads_only(program: str, rest: Sequence[str]) -> bool:
+    """Whether a command (its program, its words past env, nice…) only reads the remotes or git's
+    configuration (gh_view): `git remote` but its commands that change a remote
+    (GIT_REMOTE_READS), `git config` that reads (config_reads), `gh repo set-default --view`."""
+    if program == "git":
+        sub, _, own = git_command_given(rest)
+        if sub == "remote":
+            return next((word for word in own if word[:1] != "-"), "") in GIT_REMOTE_READS
+        return sub == "config" and config_reads(list(own))
+    if program == "gh":
+        path, after = gh_path(list(rest[1:]))
+        return path[:2] == ["repo", "set-default"] and bool(GH_DEFAULT_SHOWN & set(after))
+    return False
+
+
+def gh_env_repointed(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
+    """Whether what a line runs (`commands`: line_commands, its scripts' too, `eval`'s) may point
+    gh's git at another repository or its configuration, as a push's do (repoints_before_push)
+    but by GH_ELSEWHERE_NAMES alone: set for gh (`HOME=… gh`, `env GIT_DIR=… gh`, `nice env …`;
+    for a command that runs gh, `sh -c 'gh …'`), set alone, for what runs after, or by a
+    command that sets or reads variables (`export`, `eval 'export …'`, `read`: repoints). Set
+    for another command (`HOME=… npm test`, `GIT_DIR=… git status`), they are its alone; git's
+    own commands are read by gh_view and git_replaced."""
+    for words, rest in commands:
+        if rest and APPENDS.match(rest[0]):  # (`HOME+=/x`, alone or before a command.)
+            set_first = itertools.takewhile(lambda w: APPENDS.match(w) or ASSIGNMENT.match(w), rest)
+            if any(GH_ELSEWHERE_NAMES.match(word) for word in set_first):
+                return True
+        program = program_of(rest[0]) if rest else ""
+        runs_gh = program in {"", "gh"} or (program != "git" and GH_WORD.search(" ".join(rest)))
+        if runs_gh and any(GH_ELSEWHERE_NAMES.match(w) for w in words[: len(words) - len(rest)]):
+            return True
+        if program not in {"", "git", "gh"} and repoints(
+            rest, GH_ELSEWHERE_NAMES, GH_ELSEWHERE_NAME
+        ):
+            return True
+    return False
+
+
+def gh_line_repointed() -> bool:
+    """Whether the line whose gh's repository the floor reads may re-point it (gh_repoint)."""
+    line = GH_LINE.get()
+    return line is not None and gh_repoint(*line) == ""
+
+
 def here_repo() -> str:
     """The GitHub repository gh works on in the line's folder (GH_HERE), as gh picks it: the one
     `gh repo set-default` chose, else upstream, github or origin, else its one remote; "" when
     not known."""
+    if (named := GH_REPO_NAMED.get()) is not None:
+        return named  # (GH_REPO's, as gh takes it over the folder's.)
     folder = GH_HERE.get()
-    seen = remotes_of(folder) if folder else None
+    if not folder:
+        return ""  # (Not known, nor what a set-default there named: `env -C …`, QA's G-1.)
+    if (line := GH_LINE.get()) is not None and (chosen := gh_repoint(*line)) is not None:
+        return chosen  # (Re-pointed in the line, not known: QA's R2-2 on 0.1.77 RC2; or named.)
+    seen = remotes_of(folder)
     if seen is None:
         return ""
     for name in [*seen.resolved, "upstream", "github", "origin"]:
@@ -12722,12 +13493,144 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
         return None
     found = judged(command, cwd)
     checked = checked_branches(found)
-    added = line_remotes(command)
+    added = line_remotes(command, cwd)
     repos = {push_repo(push, added) for push in found if default_hit(push, checked, command, cwd)}
     owned = [repo_is_own(repo) for repo in repos]  # (Each asked of: GitHub's word on all.)
     if repos and "" not in repos and all(owned):
         return None
     return gated(DEFAULT_PUSH)
+
+
+def line_folder(command: str, cwd: str, unquoted: str | None = None) -> str:
+    """The folder gh works in on a line (GH_HERE): its own, or, where the line may move (a `cd`,
+    `pushd`, GH_REPO…: FLOOR_MOVES), the one its plain `cd`s take it to (gh_folder), "" when
+    that is not known: where another command may run gh in a folder of its own (gh_moved)."""
+    unquoted = squashed(command) if unquoted is None else unquoted
+    if GH_MOVERS.search(unquoted) and GH_WORD.search(unquoted) and gh_moved(command):
+        return ""  # (QA's G-1 on 0.1.77 RC3: `env -C ../owner gh …`, `find … -execdir gh …`.)
+    moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
+    return gh_folder(command, cwd) if moves and FLOOR_MOVES.search(unquoted) else cwd
+
+
+# What runs the command after it in a folder of its own (gh_moved): env's `-C DIR`, `--chdir`
+# (env_options, as the push side reads it; GNU's on macOS is `genv`), sudo's `-D DIR`,
+# `--chdir` (and its root: `-R`, `--chroot`), find's `-execdir` and `-okdir` (each found file's
+# folder), parallel's `--wd`, and the folder option of a program that runs a command
+# (`uv run --directory`, `pnpm -C`, `yarn --cwd`, fd's `--base-directory`: RUNNER_FOLDERS).
+GH_MOVERS = re.compile(
+    r"\b(?:g?env|sudo|find|parallel|uvx?|poetry|pdm|pipx|hatch|rye|pnpm|pnpx|yarn|bunx?|npm|npx"
+    r"|fd|fdfind)\b"
+)
+ENVS = frozenset({"env", "genv"})
+SUDO_MOVES = frozenset("DR")
+SUDO_LONG_MOVES = frozenset({"--chdir", "--chroot"})
+SUDO_LONG_VALUED = frozenset({"--user", "--group", "--host", "--prompt", "--role", "--type",
+                              "--close-from", "--command-timeout", "--other-user"})  # fmt: skip
+FIND_MOVES = frozenset({"-execdir", "-okdir"})
+PARALLEL_MOVES = frozenset({"--wd", "--workdir"})
+FOLDER_RUNNERS = frozenset(set(COMMAND_RUNNERS) - {"find"}) | RUN_FIRST | {"fd", "fdfind"}
+RUNNER_FOLDERS = CHECKOUT_FOLDER_OPTIONS | {"--base-directory"}
+
+
+def gh_moved(command: str) -> bool:
+    """Whether a line may run gh in a folder another command gives it (GH_MOVERS: env's `-C`,
+    find's `-execdir`…), in a command whose words after that name gh: gh's repository is not
+    the line's folder's then, as after `pushd` (QA's G-1 on 0.1.77 RC3: `env -C ../owner gh api
+    -X DELETE 'repos/{owner}/{repo}/…'` deleted the owner's branch). True where it can't be
+    read."""
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True
+    for words, _ in commands:
+        seen: set[str] = set()
+        for at, word in enumerate(words):
+            name = program_of(word)
+            if name in ENVS:
+                moved = env_options(list(words[at + 1 :]))[0] is not None
+            elif name == "sudo":
+                moved = sudo_moves(words[at + 1 :])
+            else:
+                option = word.partition("=")[0]
+                moved = (
+                    (word in FIND_MOVES and "find" in seen)
+                    or (option in PARALLEL_MOVES and "parallel" in seen)
+                    or (option in RUNNER_FOLDERS and not seen.isdisjoint(FOLDER_RUNNERS))
+                )
+            if moved and GH_WORD.search(" ".join(words[at + 1 :])):
+                return True
+            seen.add(name)
+    return False
+
+
+def sudo_moves(words: Sequence[str]) -> bool:
+    """Whether sudo's options (the words after it) run its command in another folder or root:
+    `-D DIR`, `-R DIR`, `--chdir`, `--chroot`, in a cluster too (`-nD DIR`)."""
+    valued = FED_WRAPPERS["sudo"]
+    at = 0
+    while at < len(words):
+        word, at = words[at], at + 1
+        if word == "--" or word[:1] != "-" or word == "-":
+            return False
+        if word.startswith("--"):
+            name, has, _ = word.partition("=")
+            if name in SUDO_LONG_MOVES:
+                return True
+            at += name in SUDO_LONG_VALUED and not has
+            continue
+        for index, letter in enumerate(word[1:], 1):
+            if letter in SUDO_MOVES:
+                return True
+            if letter in valued:
+                at += index == len(word) - 1  # (Its value: the next word.)
+                break
+    return False
+
+
+# What a `cd` takes but its folder (gh_folder), and what a folder it is given may not hold: a word
+# the shell makes, a pattern, `-` (the last folder), `~user`; a step that may move the shell
+# otherwise (`builtin cd`, `eval "cd x"`, zsh's `chdir`, a script it reads).
+CD_OPTIONS = frozenset({"-P", "-L", "--"})
+CD_UNREAD = re.compile(r"[\x00\x01\x02$`*?\[{]|^-|^~[^/]")
+CD_NAMED = re.compile(r"(?<![\w-])(?:cd|chdir|pushd|popd)(?![\w-])")
+SHELL_READS = frozenset({"source", ".", "eval", "exec"})
+
+
+def gh_folder(command: str, cwd: str) -> str:
+    """The folder a line's gh runs in after its `cd`s (Copilot's lane on 0.1.77 RC1: `cd newrepo
+    && gh pr edit 1`, the task's own PR, got a card, its repository not read): from `cwd`,
+    through each step that is a plain `cd` (its first word), in a line whose steps up to its
+    last gh are joined by `&&` alone (a `cd` that fails stops the rest), the same folder for
+    each gh. "" where it is not known: a `pushd`, `popd`, GH_REPO, CDPATH or HOME the line
+    names, a step joined otherwise (`;`, `||`, a pipe) or grouped (a subshell), a `cd` to a
+    word the shell makes or to `-`, or another step that names one or reads a script."""
+    if not cwd or re.search(r"\b(?:pushd|popd|GH_REPO|CDPATH|HOME|OLDPWD)\b", command):
+        return ""
+    parsed = shell_commands(command)
+    if parsed is None:
+        return ""
+    steps = [(joiner, [str(word) for word in words]) for joiner, words in parsed[0]]
+    runs = [unwrapped(words)[0] if words else [] for _, words in steps]
+    ghs = [at for at, rest in enumerate(runs) if rest and program_of(rest[0]) == "gh"]
+    if not ghs or any(joiner != ("&&" if at else "") for at, (joiner, _) in enumerate(steps)
+                      if at <= ghs[-1]):  # fmt: skip
+        return ""
+    folder, found = cwd, set()
+    for (_, words), rest in zip(steps[: ghs[-1] + 1], runs, strict=False):
+        name = program_of(rest[0]) if rest else ""
+        if words[:1] == ["cd"]:
+            given = [word for word in words[1:] if word not in CD_OPTIONS]
+            if len(given) > 1 or (given and (not given[0] or CD_UNREAD.search(given[0]))):
+                return ""
+            target = given[0] if given else "~"
+            if target == "~" or target.startswith("~/"):
+                target = os.path.expanduser("~") + target[1:]  # noqa: PTH111
+            folder = os.path.join(folder, target)  # noqa: PTH118
+        elif CD_NAMED.search(" ".join(words)) or name in SHELL_READS:
+            return ""
+        elif name == "gh":
+            found.add(folder)
+    return found.pop() if len(found) == 1 else ""
 
 
 def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> str | None:
@@ -12738,8 +13641,10 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     unquoted = squashed(command)
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     branches = OWN_BRANCHES.set(own)
-    moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
-    here = GH_HERE.set("" if moves and FLOOR_MOVES.search(unquoted) else cwd)
+    here = GH_HERE.set(line_folder(command, cwd, unquoted))
+    line = GH_LINE.set((command, cwd))
+    named = gh_repo_named(command)
+    repo = GH_REPO_NAMED.set("" if named is None and GH_REPO_EARLIER.get() else named)
     remotes = REMOTES.set({})
     try:
         if "gh" in unquoted and (GH_WORD.search(command) or GH_WORD.search(unquoted)):
@@ -12752,6 +13657,8 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
         return floor_git(command, cwd, own, request, said)
     finally:
         REMOTES.reset(remotes)
+        GH_REPO_NAMED.reset(repo)
+        GH_LINE.reset(line)
         GH_HERE.reset(here)
         OWN_BRANCHES.reset(branches)
 
@@ -12767,13 +13674,13 @@ def floor_git(command: str, cwd: str, own: frozenset[str], request: Any, said: s
         if fed_script(command, cwd):
             return FED_SCRIPT
         reason = floor_pushes(command, cwd, own, said)
-        if isinstance(reason, Gated) and writes_before_push(command):
+        if isinstance(reason, Gated) and repoints_before_push(command):
             token = WRITES_READ.set(False)  # (Held anyway, or only for what runs before it?)
             try:
                 alone = floor_pushes(command, cwd, own, said)
             finally:
                 WRITES_READ.reset(token)
-            return gated(PUSH_AFTER_WRITES) if alone is None else alone
+            return gated(PUSH_REPOINTED) if alone is None else alone
         return reason
     finally:
         SHELL.reset(shell)
@@ -12791,14 +13698,25 @@ def floor_pushes(command: str, cwd: str, own: frozenset[str], said: str) -> str 
     forced = forced_elsewhere(command, cwd, own, says=lambda _: floor_force(said), found=found)
     if forced and (reason := gated(FORCE_ELSEWHERE)):
         return reason
-    rewrites, rewrite_said = (lambda push: push.rewrites), (lambda _: floor_rewrite(said))
+    added = line_remotes(command, cwd)
+    rewrites, rewrite_said = (
+        (lambda push: push.rewrites and not deletes_its_own(push, added)),
+        (lambda _: floor_rewrite(said)),
+    )
     if forced_elsewhere(command, cwd, own, rewrites, rewrite_said, found) and (
         reason := gated(REWRITE)
     ):
         return reason
     if pushes_unknown(command, cwd):
-        return UNREADABLE_PUSH
+        return gated(UNREADABLE_PUSH)  # (0.1.77, R12: its card shows the line.)
     return None
+
+
+def deletes_its_own(push: Push, added: dict[str, tuple[str, str]]) -> bool:
+    """Whether a push's rewrite is only deleting the branches or tags it names (no `--prune`,
+    `--mirror` or push options) in a repository the worker's own (repo_is_own): 0.1.77, the
+    friction review's R7, as its main there runs at once."""
+    return push.rewrites and not push.prunes and repo_is_own(push_repo(push, added))
 
 
 def forced_elsewhere(
@@ -12819,7 +13737,7 @@ def forced_elsewhere(
     if not forced:
         return says(command) and not found
     checked = checked_branches(found)
-    added = line_remotes(command)
+    added = line_remotes(command, cwd)
     for push in forced:
         if push.unknown or push.anonymous or push.branches is None:
             return True

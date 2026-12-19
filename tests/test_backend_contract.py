@@ -48,7 +48,7 @@ from copilot.generated.rpc import (
 )
 from pydantic import BaseModel
 
-from chiefofstaff import backend_claude, settings_guard
+from chiefofstaff import backend_claude, settings_guard, shellenv
 from chiefofstaff import runtime as runtime_module
 from chiefofstaff.backend import (
     CopilotBackend,
@@ -986,6 +986,43 @@ async def test_claude_sources_a_workers_env_file_before_each_sandboxed_command(b
         )
         await turn.wait()
         assert (folder / f"{word}.txt").read_text() == f"{tmp_path / 'tier' / 'npm'}\n", word
+
+
+@pytest.mark.parametrize("sandboxed", [False, True], ids=["unsandboxed", "sandboxed"])
+async def test_claudes_commands_see_none_of_the_tokens_its_init_script_unsets(
+    backend, tmp_path, monkeypatch, sandboxed
+):
+    """0.1.77: the owner's GitHub and Slack tokens in the environment Chief of Staff started in
+    stay Claude's own (an MCP server of the owner's may sign in with one); with the init script
+    Chief of Staff writes for each worker (Runtime.shell_script), which Claude (2.1.335) sources
+    before each command, its commands see none of them, in its sandbox or not."""
+    if not isinstance(backend, ClaudeAgent):
+        pytest.skip("Claude's (Codex's own: test_backend_codex; Copilot's: test_progress).")
+    if sandboxed and getattr(backend, "catcher", None) is not None and not sandbox_supported():
+        pytest.skip("Claude's sandbox does not run on this machine.")
+    github = "ghp_" + "a1B2" * 9
+    tokens = {
+        "GH_TOKEN": github,
+        "GITHUB_TOKEN": github,
+        "COPILOT_GITHUB_TOKEN": github,
+        "SLACK_BOT_TOKEN": "xoxb-" + "fake-" * 3,  # (Built: whole, gitleaks reads a key.)
+        "HOMEBREW_GITHUB_API_TOKEN": github,
+    }
+    for name, value in tokens.items():
+        monkeypatch.setenv(name, value)
+    folder, scripts = tmp_path / "work", tmp_path / "scripts"
+    folder.mkdir()
+    scripts.mkdir()
+    script = scripts / "init.sh"
+    script.write_text(f"{shellenv.SAID}\n{shellenv.unset(shellenv.hidden(os.environ))}\n")
+    (folder / "show.sh").write_text("".join(f'echo "{name}=${{{name}-}}"\n' for name in tokens))
+    sandbox = SandboxPolicy(readwrite=(str(folder),)) if sandboxed else None
+    session, turn = await open_session(backend, folder, sandbox=sandbox, env_file=str(script))
+    await session.send(
+        "Run the shell command `sh show.sh > seen.txt` and then reply with just: seen"
+    )
+    await turn.wait()
+    assert (folder / "seen.txt").read_text().splitlines() == [f"{name}=" for name in tokens]
 
 
 async def test_claude_starts_no_project_mcp_server_chief_of_staff_turned_off(backend, tmp_path):

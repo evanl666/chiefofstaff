@@ -285,7 +285,10 @@ async def test_the_router_may_pass_on_a_deletion_or_a_force_push_never_a_skipped
             instructions=text, project=project,
         )  # fmt: skip
         assert refused.result_type == "failure", text
-        assert "never skips the owner's card" in refused.text_result_for_llm, text
+        said = refused.text_result_for_llm
+        assert "never skips the owner's card" in said, text
+        # (0.1.76's live O-6: it told the owner to allow a card no worker had made.)
+        assert "no card exists yet" in said and "where it is" not in said, said
     for text in NEVER_ASKED:
         refused = await call_tool(runtime, "message_session", harness.router_id,
                                   session_id=worker, text=text)  # fmt: skip
