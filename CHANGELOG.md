@@ -160,6 +160,14 @@
   not `add_repo`; a move whose paths can't be read says to use `mv`; a repository's agent settings
   say to put the change in the report or the PR's description. The Router no longer tells you to
   allow a card for a request it refused: nothing reached a worker, so no card exists yet.
+- **A card says what the worker wants and why it waits, not what the worker should do.** The new
+  cards' reasons were the worker's own instructions: a write outside its folders read "your working
+  directory … add_repo gives you a worktree", a push whose branch can't be told "(name the branch
+  itself)", a GraphQL query from a file "written in the command itself…", a repository created
+  without a visibility "(add --private)". They read "writing outside its folders", "a push whose
+  branch the floor can't tell from the line", "a GraphQL request whose query its card can't show"
+  and "(it may be public)" now, and every card speaks of the worker ("its tasks", "not its own"),
+  not to it. The worker's refusal keeps what to do instead.
 
 ## 0.1.76 (2026-12-17)
 

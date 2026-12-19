@@ -132,6 +132,7 @@ MOST_VALUE = 1024
 MOST_BRANCHES = 64
 TOO_COMPLEX = "a command line too complex to check (split it into shorter commands)"
 UNREADABLE_PUSH = "can't tell which branch this push updates (name the branch itself)"
+SUDO_REFUSED = "sudo is not allowed"
 NOT_CHECKED = "this command line could not be checked"
 # Where a command substitution (`$(…)`) stood in a word: what it makes is not known here.
 MADE_UP = "\x00"
@@ -5022,7 +5023,7 @@ ASK_FIRST_MERGE = (
 # Commands a worker may not run on its own; it must ask the owner through the Router. Each
 # check is given the command line and the folder it runs in.
 DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
-    (matches(r"(^|[\s;&|(])sudo\s"), "sudo is not allowed"),
+    (matches(r"(^|[\s;&|(])sudo\s"), SUDO_REFUSED),
     (recursive_delete, "recursive delete of home or root"),
     (too_complex, TOO_COMPLEX),
     (pushes_forced, "force push"),
@@ -6438,7 +6439,11 @@ def permission_denial(
             if not any(within(place, folder) for place in places for folder in folders if folder):
                 # (0.1.77, R4: a card for the owner's OK of that very write, not a refusal their
                 # yes in chat couldn't lift.)
-                return None if lifted else asked_first(OUTSIDE_WRITE.format(cwd=cwd))
+                return (
+                    None
+                    if lifted
+                    else asked_first(OUTSIDE_WRITE.format(cwd=cwd), OUTSIDE_WRITE_CARD)
+                )
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
         try:
@@ -6537,16 +6542,20 @@ OUTSIDE_WRITE = (
     "writing outside your working directory ({cwd}) and checkouts (for another repository, "
     "add_repo gives you a worktree of it instead)"
 )
+# Its card's words, the owner's (Page QA's P77-2 on 2bddfd73: "your working directory" and
+# add_repo were the worker's): the card shows where it writes and what.
+OUTSIDE_WRITE_CARD = "writing outside its folders"
 # What Ask first refuses as it is written (the worker writes it plainly; no OK is for a line
 # the check can't read); the rest it asks the owner first, on a card.
 ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, FED_SCRIPT})
 
 
-def asked_first(reason: str) -> str:
+def asked_first(reason: str, card: str = "") -> str:
     """A worker's request that Ask first holds for the owner's OK, said as the floor's are: a
-    card waits for it (Events), Allow once lets it run."""
+    card waits for it (Events), Allow once lets it run; the card says `card`, or the reason in
+    the owner's words (card_words)."""
     found = Gated(f"Denied: {reason} (you ask first). {FLOOR_WAIT.format(card='')}")
-    found.reason = f"{reason} (this worker asks first)"
+    found.reason = f"{card or card_words(reason)} (this worker asks first)"
     return found
 
 
@@ -6680,11 +6689,12 @@ OWN_BRANCHES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
 
 
 def gated(reason: str) -> str | None:
-    """`reason` as a refusal the owner's OK lifts; None once they gave it for this command."""
+    """`reason` as a refusal the owner's OK lifts, its card's words the owner's (card_words);
+    None once they gave it for this command."""
     if LIFTED.get():
         return None
     found = Gated(reason)
-    found.reason = reason
+    found.reason = card_words(reason)
     return found
 
 
@@ -11152,7 +11162,7 @@ def floor_denial(
         reason = floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders)
         if reason in UNREAD_LINES and not owner_words(command):
             reason = None  # (0.1.77, R6: as a script runs; one that names the owner's: plainly.)
-        if isinstance(reason, Gated) and reason.reason == DEFAULT_PUSH and not lifted:
+        if isinstance(reason, Gated) and reason == DEFAULT_PUSH and not lifted:
             cwd = row["cwd"] or ""
             reason = unchained_push(command, cwd, frozenset(own), request, folders) or reason
         if isinstance(reason, Gated) and not lifted:
@@ -11570,19 +11580,56 @@ def top_heredocs_end(line: str, index: int, ends: list[tuple[str, bool]]) -> int
     return found
 
 
+# What a card says to the owner (Gated.reason) where the floor's words to the worker steer it or
+# speak to it (Page QA's P77-2 and P77-3 on 2bddfd73: "name the branch itself", "add_repo gives
+# you a worktree" in the owner's card): what the worker wants to do and why it waits, said of
+# it; its refusal keeps its own words (the Gated's text, floor_said).
+CARD_WORDS = {
+    UNREADABLE_PUSH: (
+        "a push whose branch the floor can't tell from the line (a variable or a substitution, "
+        "or what runs before it: a switch, a `.git` copied in)"
+    ),
+    GH_API_UNREAD: (
+        "a GraphQL request whose query its card can't show (read from a file, a variable or "
+        "`--input`): it may write to GitHub as the owner"
+    ),
+    UNSAID_REPO: (
+        "creating a repository whose visibility the command doesn't say (it may be public)"
+    ),
+    SUDO_REFUSED: "running a command with sudo",
+}
+# The worker's words in reasons made of others (a tool's name and its reason, gh api's
+# endpoints), as the owner reads them.
+CARD_PHRASES = (
+    (" your tasks ", " its tasks "),
+    (" not one of yours", " not its own"),
+    ("; `-X GET` reads)", ")"),
+    (": gh pr edit with its number can)", ")"),
+)
+
+
+def card_words(reason: str) -> str:
+    """A refusal's reason as its card says it to the owner: CARD_WORDS', the worker's phrases in
+    it the owner's (CARD_PHRASES)."""
+    words = CARD_WORDS.get(reason, reason)
+    for worker, owner in CARD_PHRASES:
+        words = words.replace(worker, owner)
+    return words
+
+
 def floor_said(reason: str, wanted: Iterable[str]) -> str:
     """What a worker is told of the floor's refusal: what waits for the owner's OK, and how (a
     Gated text, its reason and the repositories it would be read by kept on it); what never
     runs; what to write plainly."""
     if isinstance(reason, Gated):
         tail = FLOOR_WAIT.format(card="")
-        if reason.reason == DEFAULT_PUSH:
+        if reason == DEFAULT_PUSH:
             tail += f" {FLOOR_ROUTE}"
-        elif reason.reason == PUSH_REPOINTED:
+        elif reason == PUSH_REPOINTED:
             tail += f" {FLOOR_PUSH_ALONE}"
-        elif reason.reason == PUSH_UNCHAINED:
+        elif reason == PUSH_UNCHAINED:
             tail += f" {FLOOR_CHAIN}"
-        elif COMMENTING in reason.reason:
+        elif COMMENTING in reason:
             tail += f" {FLOOR_REPLY}"
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
