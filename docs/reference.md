@@ -2183,8 +2183,8 @@ half an hour. This tier is:
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once; GitHub is asked whether the repository is
   private as the floor reads the release, and one it can't say of waits too: GitHub not answering, a
-  `cd` before gh it doesn't follow, a line that may change the folder's remotes before gh runs,
-  another host);
+  `cd` before gh it doesn't follow, a line that may change the folder's remotes before gh runs, gh
+  run in a folder another command gives it, another host);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
   `:branch`, `--prune`, `--mirror`, push options; a branch or a tag deleted in a repository its
@@ -2862,8 +2862,10 @@ the model.
   before its gh runs (a remote added, set, renamed or removed, a URL's rewrite, `gh-resolved` or an
   include set by `git config`, a file of git's configuration written by a redirection or a copy,
   `GIT_DIR`, `HOME` or `XDG_CONFIG_HOME` set for gh or exported, a `.git` swapped; a change written
-  after a gh that runs later, in the background, a coprocess, a trap or a loop, too). Reading them
-  (`git remote get-url`, `git config --get`) or setting another key (`git config user.email`)
+  after a gh that runs later, in the background, a process substitution, a coprocess, a trap or a
+  loop, too), and none where another command runs gh in a folder of its own: env's `-C`, find's
+  `-execdir`, sudo's `-D`, parallel's `--wd`, a runner's (`uv run --directory`, `pnpm -C`). Reading
+  them (`git remote get-url`, `git config --get`) or setting another key (`git config user.email`)
   changes nothing, and a variable set for another command is its own. Only the line's own text is
   read so, its `eval`, `sh -c` and substitutions too: a file it sources
   (`source .venv/bin/activate`), as a script it runs, is not. Quotes and backslashes in a command's

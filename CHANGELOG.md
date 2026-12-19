@@ -76,7 +76,8 @@
   else the folder's, from its remotes as they are before the line runs; not known in a line that may
   change them before its gh runs (a remote added or set, a URL rewritten, a file of git's
   configuration written, `GIT_DIR` or `HOME` set for gh or exported, a `.git` swapped; written after
-  a gh that runs later, in the background or a trap, too).
+  a gh that runs later, in the background or a trap, too), nor where another command runs gh in a
+  folder of its own (`env -C`, `find -execdir`).
 - **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl …)`
   and other code a shell is fed that the floor can't read (`source <(npm completion)`) were refused
   in every mode. They run now, as a script does, unless the line names gh, a push, git's
@@ -129,8 +130,9 @@
 - **A release's card says when GitHub couldn't tell its repository's visibility.** A release in a
   private repository runs at once, GitHub asked as the floor reads the line; in a public one it
   waits for your OK. When GitHub can't say (it doesn't answer, a `cd` before gh it doesn't follow, a
-  line that may change the folder's remotes before gh runs, another host), the card read "a
-  repository that may be public"; it says now that GitHub didn't say.
+  line that may change the folder's remotes before gh runs, gh run in a folder another command gives
+  it, another host), the card read "a repository that may be public"; it says now that GitHub didn't
+  say.
 - **A push or a GraphQL request the floor can't read waits on a card.** A push whose branch the line
   doesn't say (`git push origin "$BRANCH"`, `git push origin $(cat branch.txt)`) and a GraphQL
   request whose query comes from a file, a variable or `--input` were refused in every mode, the
@@ -166,13 +168,13 @@
 - **Editing another's PR waits on a card; your own runs.** `gh pr edit` ran at once on any PR. It
   runs at once on a PR its tasks opened (named by its URL, its number with `--repo` or alone in its
   folder, the one a plain `cd … &&` takes the line to too, but not in a line that may change its
-  remotes before its gh runs, GH_REPO's when a line gives it, or the PR of its own branch) or of a
-  repository they created, and waits for your OK on any other, as does a change of another's title,
-  body or base through GitHub's API (a `PATCH` of the PR; its state alone, a close or a reopen,
-  runs) or MCP server (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by
-  its node, waits. Labels and reviewers keep running at once through the API and the MCP server. A
-  private `gh repo create` runs at once and becomes the task's own, and CI (`gh run`, `gh workflow`)
-  runs at once, in either mode, as before.
+  remotes before its gh runs or where another command runs gh in a folder of its own, GH_REPO's when
+  a line gives it, or the PR of its own branch) or of a repository they created, and waits for your
+  OK on any other, as does a change of another's title, body or base through GitHub's API (a `PATCH`
+  of the PR; its state alone, a close or a reopen, runs) or MCP server (`update_pull_request`);
+  GraphQL's `updatePullRequest`, which names a PR by its node, waits. Labels and reviewers keep
+  running at once through the API and the MCP server. A private `gh repo create` runs at once and
+  becomes the task's own, and CI (`gh run`, `gh workflow`) runs at once, in either mode, as before.
 - **A push after a `.git` copied into the checkout waits on a card.**
   `cp -r ../prod/.git . && git push` (or a folder copied over the checkout,
   `rsync -a ../template/ .`, an archive extracted there, then a push that names no branch or `HEAD`)
