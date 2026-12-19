@@ -429,6 +429,8 @@ COPILOT_RETRY = float(os.environ.get("CHIEFOFSTAFF_COPILOT_RETRY", "30"))
 # How often a plan's figures are read again where an agent says them without a model call
 # (Copilot's quota, Codex's rate limits, Claude's /usage): read_plans (seconds).
 PLANS_EVERY = float(os.environ.get("CHIEFOFSTAFF_PLANS_EVERY", "300"))
+# Desktop notifications that didn't show in a row before the owner is told on Home (notified).
+NOTIFY_TOLD_AFTER = 3
 # How long Claude's plan may take to read where none of its processes runs (one is started for
 # it: Runtime.plan_read_alone), Usage waiting for it.
 PLAN_ALONE_SECONDS = 45.0
@@ -890,7 +892,7 @@ class Runtime:
         bus: Bus,
         *,
         backend_factory: Callable[[Settings], AgentBackend] = default_backend,
-        notifier: Callable[[str, str], Awaitable[None]] = mac_notification,
+        notifier: Callable[[str, str], Awaitable[str | None]] = mac_notification,
         slack: SlackSource | None = None,
         github: GitHubSource | None = None,
         watch: WatchConfig | None = None,
@@ -899,6 +901,8 @@ class Runtime:
         self.bus = bus
         self.backend_factory = backend_factory
         self.notifier = notifier
+        # Desktop notifications that didn't show, one after another (notified).
+        self.notify_failing = 0
         self.slack = slack or SlackSource(store, self)
         self.github = github or GitHubSource(store, self)
         self.watch = watch or WatchConfig.from_env()
@@ -14223,7 +14227,37 @@ class Runtime:
             toast["draft_id"] = draft_id
         self.bus.publish("toast", {**toast, "urgent": urgent})
         if self.store.settings().mac_notifications:
-            self.background(self.notifier(title, text))
+            self.background(self.notified(title, text))
+
+    async def notified(self, title: str, text: str):
+        """A desktop notification, its outcome said once a streak (r77-notify-timeout: each one
+        that didn't show was a traceback in the log): the first that doesn't show in a line, and
+        the owner told once on Home after NOTIFY_TOLD_AFTER in a row; one that shows again, in a
+        line."""
+        why = await self.notifier(title, text)
+        if not why:
+            if self.notify_failing:
+                logger.info("macOS notifications show again.")
+            self.notify_failing = 0
+            return
+        self.notify_failing += 1
+        if self.notify_failing == 1:
+            logger.warning(
+                "macOS notifications aren't showing (%s); said once until one shows.", why
+            )
+        else:
+            logger.debug("macOS notification not shown: %s", why)
+        if self.notify_failing == NOTIFY_TOLD_AFTER:
+            self.owner_notice(
+                f"Desktop notifications aren't showing on this Mac (the last {NOTIFY_TOLD_AFTER} "
+                "didn't get through). Everything is still here on the page; you can turn them off "
+                "in Settings → General."
+            )
+
+    def owner_notice(self, text: str):
+        """A calm line for the owner on Home (the Router's chat), as a notice."""
+        if router := self.store.get("router_id"):
+            self.add_message(router, "notice", text)
 
     # Periodic jobs
 

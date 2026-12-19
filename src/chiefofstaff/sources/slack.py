@@ -96,6 +96,15 @@ CLOCK_SKEW = 120  # Seconds Slack's clock may be behind this machine's.
 # with each poll. A few reads each time (Slack's rate limits), none with a model.
 PLACES = "slack_places"
 FAST_SECONDS = 12
+# How long one call to Slack's MCP server may take, its session opened (seconds). A search
+# answers in seconds; the owner's 0.1.75 log had one past it about every 500 polls
+# (r77-slack-watch-timeout): Slack's stall, not too short a wait.
+CALL_SECONDS = 60
+# After a poll that failed the next waits twice as long as the last, up to this (seconds); one
+# that works brings back the owner's pace (Settings).
+BACKOFF_SECONDS = 30 * 60
+# How long polls fail before the owner hears once on Home that Slack isn't answering (seconds).
+DOWN_TOLD_AFTER = 30 * 60
 HOT_SECONDS = 15 * 60
 RECENT_SECONDS = 2 * 3600
 MAX_SCANS = 6
@@ -140,6 +149,13 @@ def describe(error: BaseException) -> str:
     if isinstance(error, BaseExceptionGroup):
         return "; ".join(describe(inner) for inner in error.exceptions)
     return str(error) or type(error).__name__
+
+
+def timed_out(error: BaseException) -> bool:
+    """Whether a call failed for want of an answer in its time (one of a group too)."""
+    if isinstance(error, BaseExceptionGroup):
+        return any(timed_out(inner) for inner in error.exceptions)
+    return isinstance(error, TimeoutError)
 
 
 def message_keys(text: str) -> list[str]:
@@ -273,7 +289,7 @@ class SlackMcp:
 
     async def list_tools(self) -> list:
         try:
-            async with asyncio.timeout(60), self.connect() as session:
+            async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
                 return (await session.list_tools()).tools
         except SlackError:
             raise
@@ -282,12 +298,17 @@ class SlackMcp:
 
     async def call(self, name: str, arguments: dict) -> str:
         try:
-            async with asyncio.timeout(60), self.connect() as session:
+            async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
                 result = await session.call_tool(name, arguments)
         except SlackError:
             raise
         except Exception as exc:
-            said = unreachable(exc) if refused(exc) else describe(exc)
+            if refused(exc):
+                said = unreachable(exc)
+            elif timed_out(exc):
+                said = f"no answer in {CALL_SECONDS:g} s"  # (0.1.75 said "TimeoutError".)
+            else:
+                said = describe(exc)
             raise SlackError(f"Slack MCP call {name} failed: {said}"[:500]) from exc
         text = "\n".join(item.text for item in result.content if isinstance(item, TextContent))
         if result.isError:
@@ -1418,6 +1439,12 @@ class SlackSource:
             # Whether the token reads who reacted (reactions:read); None: not known.
             "reactions_read": None,
         }
+        # Polls that failed in a row (poll_failed): since when, how many, how long the next
+        # waits at least, and whether the owner was told.
+        self.failing_since: float | None = None
+        self.failures = 0
+        self.backoff = 0.0
+        self.down_told = False
 
     def configured(self) -> bool:
         return self.store.settings().slack_enabled and bool(self.tokens.get())
@@ -1469,23 +1496,63 @@ class SlackSource:
         while True:
             self.changed.clear()
             every = self.store.settings().slack_poll_seconds
+            full = woken or clock() - polled >= self.poll_every(every) - 1
             try:
-                if woken or clock() - polled >= every - 1:
+                if full:
                     polled = clock()
                     await self.poll_once()
+                    self.poll_worked(clock())
                 else:
                     await self.poll_hot()
             except Exception as exc:
-                message = describe(exc)[:500]
-                if self.status["error"] != message:
-                    logger.warning("Slack watcher failed: %s", message)
-                self.status.update(connected=False, error=message)
+                self.poll_failed(describe(exc)[:500], clock(), full)
             # Between polls, every FAST_SECONDS: the places active lately, for a reaction.
-            wait = max(1.0, min(FAST_SECONDS, polled + every - clock()))
+            wait = max(1.0, min(FAST_SECONDS, polled + self.poll_every(every) - clock()))
             woken = False
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.changed.wait(), timeout=wait)
                 woken = True
+
+    def poll_every(self, every: float) -> float:
+        """Seconds from one poll to the next: the owner's pace (Settings), or longer while polls
+        fail (poll_failed)."""
+        return max(every, self.backoff)
+
+    def poll_failed(self, message: str, now: float, full: bool):
+        """A poll that failed (`full`: a whole one, not the places read between): said once a
+        streak in a line, the next whole one later each time (up to BACKOFF_SECONDS), and the
+        owner told once on Home when Slack fails for DOWN_TOLD_AFTER (r77-slack-watch-timeout:
+        each failure was a line, at the usual pace, for days)."""
+        self.status.update(connected=False, error=message)
+        self.failures += 1
+        if self.failing_since is None:
+            self.failing_since = now
+            logger.warning("Slack watcher failed: %s; tried again less often, said once.", message)
+        else:
+            logger.debug("Slack watcher failed again: %s", message)
+        if full:
+            every = self.store.settings().slack_poll_seconds
+            self.backoff = min(BACKOFF_SECONDS, max(every, self.backoff) * 2)
+        if self.down_told or now - self.failing_since < DOWN_TOLD_AFTER:
+            return
+        self.down_told = True
+        why = (
+            "its searches keep timing out"
+            if "no answer in" in message or "TimeoutError" in message
+            else f"the last error: {message[:160]}"
+        )
+        if callable(notice := getattr(self.host, "owner_notice", None)):
+            minutes = round((now - self.failing_since) / 60)
+            notice(
+                f"Slack hasn't answered Chief of Staff for {minutes} min ({why}). It keeps trying, "
+                "less often, and reads what came in once Slack answers."
+            )
+
+    def poll_worked(self, now: float):
+        """A whole poll that worked: the owner's pace again, said in a line after a streak."""
+        if self.failures:
+            logger.info("Slack watcher works again (after %d failed polls).", self.failures)
+        self.failing_since, self.failures, self.backoff, self.down_told = None, 0, 0.0, False
 
     async def poll_hot(self):
         """Between polls: the owner's reaction in the places active lately (scan_reactions)."""

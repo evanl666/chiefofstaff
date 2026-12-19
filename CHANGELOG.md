@@ -14,6 +14,17 @@
   by the call itself, also where Codex's request doesn't say which turn it came from, and no longer
   shows in the chat. A command your own Codex rules let run without asking can't be declined: it
   now shows as running, and Stop ends it, instead of staying out of sight until it finished.
+- **Desktop notifications never hang, and say so once when they don't show.** A banner's
+  notifier that took longer than 5 s was ended with a traceback in the log each time (ten times
+  in two days on one Mac), and nothing else noticed. Now it is ended quietly, the log says it once
+  in a line until one shows again, and after three in a row that didn't get through, Home says
+  once that desktop notifications aren't showing (everything is still on the page; they can be
+  turned off in Settings → General).
+- **The Slack watcher backs off when Slack doesn't answer.** A Slack search that gets no answer
+  within 60 s now says "no answer in 60 s" rather than "TimeoutError". After a poll that fails,
+  the next waits twice as long, up to 30 minutes, and the pace you set comes back with the first
+  one that works. The log says a streak once, and if Slack fails for 30 minutes, Home says so
+  once. 60 s stays: a search answers in seconds, and these were Slack's own stalls.
 
 ## 0.1.76 (2026-12-17)
 
