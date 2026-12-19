@@ -13162,11 +13162,13 @@ def pushes_home(push: Push, added: dict[str, tuple[str, str]]) -> bool:
 # What may point gh's git at another repository, or its configuration, set for gh or for what
 # runs after it (gh_env_repointed): as for a push (GIT_ELSEWHERE_NAMES), but only what changes
 # which repository or configuration git reads (`GIT_PAGER=cat gh …` changes none), and not PATH:
-# another git there is one the worker wrote, a script's, which the floor doesn't read.
+# another git there is one the worker wrote, a script's, which the floor doesn't read. Appended to
+# too (`HOME+=/x`: QA's RC3 report), which the shell's reader takes for no assignment (APPENDS).
 GH_ELSEWHERE_NAMES = re.compile(
     r"(?:HOME|XDG_CONFIG_HOME|GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*|CEILING_DIRECTORIES"
-    r"|DISCOVERY_ACROSS_FILESYSTEM))="
+    r"|DISCOVERY_ACROSS_FILESYSTEM))\+?="
 )
+APPENDS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+=")
 GH_ELSEWHERE_NAME = re.compile(GH_ELSEWHERE_NAMES.pattern.removesuffix("="))
 # gh's own pick of a repository among the remotes (`gh repo set-default` but as default_set reads
 # it, and the key it writes), and a file of configuration git includes, which may hold remotes:
@@ -13251,14 +13253,18 @@ def gh_later(command: str) -> bool:
     """Whether a line may run a gh after a command written after it, so that what changes gh's
     repository is read in all of it (gh_repoint; QA's re-check of e3658b2a: `(sleep 1; gh …) &
     git remote set-url …`, `coproc gh …;`, `trap 'gh …' EXIT;`): a job in the background, a
-    coprocess, a trap, setsid (GH_LATER), a loop, a function (GH_LATER_WORDS, `f() {`). True
-    where it can't be read so."""
-    parsed = shell_commands(command)
+    process substitution (`<(…)`, `>(…)`: QA's RC3 report), a coprocess, a trap, setsid
+    (GH_LATER), a loop, a function (GH_LATER_WORDS, `f() {`). True where it can't be read so."""
+    parsed = shell_commands(command, True)
     if parsed is None or any(DEFINES_FUNCTION.search(t) for t in (command, squashed(command))):
         return True
-    for joiner, words in parsed[0]:
+    commands = parsed[0]
+    for at, (joiner, words) in enumerate(commands):
         if GH_BACKGROUND.search(joiner) or (words and words[0] in GH_LATER_WORDS):
             return True
+        bare = bool(words) and isinstance(words[-1], Redirecting) and words[-1] in {"<", ">"}
+        if bare and at + 1 < len(commands) and commands[at + 1][0].startswith("("):
+            return True  # (A process substitution, `<(…)`, `>(…)`: it runs beside the line.)
         rest = unwrapped(words)[0]
         if rest and program_of(rest[0]) in GH_LATER:
             return True
@@ -13387,6 +13393,10 @@ def gh_env_repointed(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
     for another command (`HOME=… npm test`, `GIT_DIR=… git status`), they are its alone; git's
     own commands are read by gh_view and git_replaced."""
     for words, rest in commands:
+        if rest and APPENDS.match(rest[0]):  # (`HOME+=/x`, alone or before a command.)
+            set_first = itertools.takewhile(lambda w: APPENDS.match(w) or ASSIGNMENT.match(w), rest)
+            if any(GH_ELSEWHERE_NAMES.match(word) for word in set_first):
+                return True
         program = program_of(rest[0]) if rest else ""
         runs_gh = program in {"", "gh"} or (program != "git" and GH_WORD.search(" ".join(rest)))
         if runs_gh and any(GH_ELSEWHERE_NAMES.match(w) for w in words[: len(words) - len(rest)]):
@@ -13410,10 +13420,12 @@ def here_repo() -> str:
     not known."""
     if (named := GH_REPO_NAMED.get()) is not None:
         return named  # (GH_REPO's, as gh takes it over the folder's.)
+    folder = GH_HERE.get()
+    if not folder:
+        return ""  # (Not known, nor what a set-default there named: `env -C …`, QA's G-1.)
     if (line := GH_LINE.get()) is not None and (chosen := gh_repoint(*line)) is not None:
         return chosen  # (Re-pointed in the line, not known: QA's R2-2 on 0.1.77 RC2; or named.)
-    folder = GH_HERE.get()
-    seen = remotes_of(folder) if folder else None
+    seen = remotes_of(folder)
     if seen is None:
         return ""
     for name in [*seen.resolved, "upstream", "github", "origin"]:
@@ -13492,10 +13504,87 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
 def line_folder(command: str, cwd: str, unquoted: str | None = None) -> str:
     """The folder gh works in on a line (GH_HERE): its own, or, where the line may move (a `cd`,
     `pushd`, GH_REPO…: FLOOR_MOVES), the one its plain `cd`s take it to (gh_folder), "" when
-    that is not known."""
+    that is not known: where another command may run gh in a folder of its own (gh_moved)."""
     unquoted = squashed(command) if unquoted is None else unquoted
+    if GH_MOVERS.search(unquoted) and GH_WORD.search(unquoted) and gh_moved(command):
+        return ""  # (QA's G-1 on 0.1.77 RC3: `env -C ../owner gh …`, `find … -execdir gh …`.)
     moves = any(word in unquoted for word in ("cd", "pushd", "popd", "GH_REPO"))
     return gh_folder(command, cwd) if moves and FLOOR_MOVES.search(unquoted) else cwd
+
+
+# What runs the command after it in a folder of its own (gh_moved): env's `-C DIR`, `--chdir`
+# (env_options, as the push side reads it; GNU's on macOS is `genv`), sudo's `-D DIR`,
+# `--chdir` (and its root: `-R`, `--chroot`), find's `-execdir` and `-okdir` (each found file's
+# folder), parallel's `--wd`, and the folder option of a program that runs a command
+# (`uv run --directory`, `pnpm -C`, `yarn --cwd`, fd's `--base-directory`: RUNNER_FOLDERS).
+GH_MOVERS = re.compile(
+    r"\b(?:g?env|sudo|find|parallel|uvx?|poetry|pdm|pipx|hatch|rye|pnpm|pnpx|yarn|bunx?|npm|npx"
+    r"|fd|fdfind)\b"
+)
+ENVS = frozenset({"env", "genv"})
+SUDO_MOVES = frozenset("DR")
+SUDO_LONG_MOVES = frozenset({"--chdir", "--chroot"})
+SUDO_LONG_VALUED = frozenset({"--user", "--group", "--host", "--prompt", "--role", "--type",
+                              "--close-from", "--command-timeout", "--other-user"})  # fmt: skip
+FIND_MOVES = frozenset({"-execdir", "-okdir"})
+PARALLEL_MOVES = frozenset({"--wd", "--workdir"})
+FOLDER_RUNNERS = frozenset(set(COMMAND_RUNNERS) - {"find"}) | RUN_FIRST | {"fd", "fdfind"}
+RUNNER_FOLDERS = CHECKOUT_FOLDER_OPTIONS | {"--base-directory"}
+
+
+def gh_moved(command: str) -> bool:
+    """Whether a line may run gh in a folder another command gives it (GH_MOVERS: env's `-C`,
+    find's `-execdir`…), in a command whose words after that name gh: gh's repository is not
+    the line's folder's then, as after `pushd` (QA's G-1 on 0.1.77 RC3: `env -C ../owner gh api
+    -X DELETE 'repos/{owner}/{repo}/…'` deleted the owner's branch). True where it can't be
+    read."""
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True
+    for words, _ in commands:
+        seen: set[str] = set()
+        for at, word in enumerate(words):
+            name = program_of(word)
+            if name in ENVS:
+                moved = env_options(list(words[at + 1 :]))[0] is not None
+            elif name == "sudo":
+                moved = sudo_moves(words[at + 1 :])
+            else:
+                option = word.partition("=")[0]
+                moved = (
+                    (word in FIND_MOVES and "find" in seen)
+                    or (option in PARALLEL_MOVES and "parallel" in seen)
+                    or (option in RUNNER_FOLDERS and not seen.isdisjoint(FOLDER_RUNNERS))
+                )
+            if moved and GH_WORD.search(" ".join(words[at + 1 :])):
+                return True
+            seen.add(name)
+    return False
+
+
+def sudo_moves(words: Sequence[str]) -> bool:
+    """Whether sudo's options (the words after it) run its command in another folder or root:
+    `-D DIR`, `-R DIR`, `--chdir`, `--chroot`, in a cluster too (`-nD DIR`)."""
+    valued = FED_WRAPPERS["sudo"]
+    at = 0
+    while at < len(words):
+        word, at = words[at], at + 1
+        if word == "--" or word[:1] != "-" or word == "-":
+            return False
+        if word.startswith("--"):
+            name, has, _ = word.partition("=")
+            if name in SUDO_LONG_MOVES:
+                return True
+            at += name in SUDO_LONG_VALUED and not has
+            continue
+        for index, letter in enumerate(word[1:], 1):
+            if letter in SUDO_MOVES:
+                return True
+            if letter in valued:
+                at += index == len(word) - 1  # (Its value: the next word.)
+                break
+    return False
 
 
 # What a `cd` takes but its folder (gh_folder), and what a folder it is given may not hold: a word

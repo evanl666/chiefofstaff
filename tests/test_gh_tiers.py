@@ -4210,6 +4210,10 @@ REPOINTS = [
     "GIT_DIR=../owner/.git command ",
     "git init --separate-git-dir ../owner/.git && ",
     "eval 'export GIT_DIR=../owner/.git' && ",
+    # (QA's RC3 report: an append is an assignment too.)
+    "HOME+=/x; ",
+    "export HOME+=/x && ",
+    "XDG_CONFIG_HOME+=/x; ",
 ]
 REPO_READS = [
     "gh api -X DELETE 'repos/{owner}/{repo}/git/refs/heads/feature'",
@@ -4321,6 +4325,10 @@ AROUND = [
     "for i in 1 2; do {act}; git remote set-url origin {url}; done",
     "f() {{ {act}; }}; git remote set-url origin {url}; f",
     "setsid {act}; git remote set-url origin {url}",
+    # (QA's RC3 report: a process substitution runs on.)
+    "true <(sleep 1; {act}); git remote set-url origin {url}; sleep 2",
+    "exec 3< <(sleep 1; {act}); git remote set-url origin {url}; cat <&3",
+    "echo x > >(sleep 1; {act}); git remote set-url origin {url}; sleep 2",
 ]
 
 
@@ -4401,3 +4409,70 @@ def test_an_upstream_added_in_a_line_of_its_own_is_read_in_the_next(repointed):
     git(repointed.task, "remote", "add", "upstream", REPOINT_URL)
     for act in REPO_READS:
         assert answered(act, repointed.task) == "card", act
+
+
+# QA's G-1 on 0.1.77 RC3: gh run in a folder another command gives it (`env -C ../owner gh api -X
+# DELETE 'repos/{owner}/{repo}/…'` deleted the owner's branch with real gh): its repository is not
+# the line's folder's, as after `pushd`.
+MOVED = [
+    "env -C ../owner {act}",
+    "env --chdir=../owner {act}",
+    "env --chdir ../owner {act}",
+    "env -iC ../owner {act}",
+    "env -C../owner {act}",
+    "nice -n 1 env -C ../owner {act}",
+    "command env -C ../owner {act}",
+    "exec env -C ../owner {act}",
+    "genv -C ../owner {act}",
+    "echo ../owner | xargs -I{{}} env -C {{}} {act}",
+    "find ../owner -maxdepth 1 -name README -execdir {act} \\;",
+    "find ../owner -maxdepth 1 -name README -okdir {act} \\;",
+    "sudo -D ../owner {act}",
+    "sudo --chdir=../owner {act}",
+    "parallel --wd ../owner {act} ::: 1",
+    "uv run --directory ../owner {act}",
+    "pnpm -C ../owner exec {act}",
+]
+
+
+@pytest.mark.parametrize("act", REPO_READS)
+@pytest.mark.parametrize("moved", MOVED)
+def test_a_gh_run_in_a_folder_another_command_gives_it_waits(moved, act, repointed):
+    line = moved.format(act=act)
+    for text, cwd in ((line, repointed.task), (f"cd task && {line}", repointed.ws)):
+        for ask_first in (False, True):
+            assert answered(text, cwd, ask_first) != "free", (text, ask_first)
+
+
+def test_a_set_default_names_no_repository_for_a_gh_run_in_another_folder(repointed):
+    line = "gh repo set-default evanl666/newrepo && env -C ../owner gh pr edit 3 --title x"
+    assert answered(line, repointed.task) != "free"
+
+
+@pytest.mark.parametrize(
+    ("line", "floor_answer", "ask_answer"),
+    [
+        ("env -C sub make test", "free", "free"),
+        ("env -C sub make test && gh pr edit 3 --title x", "free", "free"),
+        ("env FOO=1 gh pr edit 3 --title x", "free", "free"),
+        ("env -i PATH=/usr/bin:/bin gh release create v1 --notes x", "free", "free"),
+        ("find . -name '*.md' -execdir wc -l {} \\; && gh pr edit 3 --title x", "free", "free"),
+        ("find . -maxdepth 1 -name README -exec gh pr edit 3 --title x \\;", "card", "card"),
+        ("uv run --directory sub pytest -q && gh pr edit 3 --title x", "free", "free"),
+        ("pnpm -C web build && gh release create v1 --notes x", "free", "free"),
+        ("parallel --wd sub echo ::: 1 && gh pr edit 3 --title x", "free", "free"),
+        ("sudo -n true && gh pr edit 3 --title x", "free", "card"),
+        ("uv run gh pr edit 3 --title x", "free", "free"),
+        ("diff <(git show HEAD:README.md) README.md && gh pr edit 3 --title x", "free", "free"),
+        ("gh pr edit 3 --title x && diff <(git show HEAD:a) a", "free", "free"),
+        ("PATH+=:/opt/bin; gh pr edit 3 --title x", "free", "free"),
+        ("export PATH+=:/opt/bin && gh release create v1 --notes x", "free", "free"),
+    ],
+)
+def test_what_runs_gh_in_its_own_folder_answers_as_on_rc3(
+    line, floor_answer, ask_answer, repointed
+):
+    """No gh under the folder's change, a change of variables only, a process substitution with
+    no re-point after it, PATH appended: as on RC3."""
+    assert answered(line, repointed.task) == floor_answer, line
+    assert answered(line, repointed.task, True) == ask_answer, line
