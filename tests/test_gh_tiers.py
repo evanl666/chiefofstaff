@@ -2227,13 +2227,16 @@ def test_a_new_repositorys_first_push_runs_at_once_where_it_adds_the_remote(tmp_
     assert floor(INIT_FREE[0], empty, repos=("evanl666/america-life",)) is None
 
 
-# 0.1.77 (the friction review, R6): a line too long or too deeply nested for the floor to read
-# runs, as a script does, when its text names nothing the floor holds for the owner (gh, a push,
-# git's configuration, a credential, a package published, a home folder deleted:
-# policy.owner_words); one that does stays refused, to be written plainly.
+# 0.1.77 (the friction review, R6): a line too long for the floor to read runs, as a script does,
+# when its text names nothing the floor holds for the owner (policy.owner_words: gh, a push, git's
+# configuration, the environment printed, a credential's file, a package published, the home
+# folder deleted); one that does stays refused, to be written plainly. QA's early pass on 1898f890
+# (I6-1): a line nested too deep is refused as before, whatever it names (seven `$(…)` make one in
+# 70 characters), and the scan reads the plain spellings of the owner's list.
 GENERATED = "cat <<'EOF' > big.txt\n" + "a line of generated text\n" * 25_000 + "EOF"
 NESTED = "echo " + "$(echo " * 8 + "x" + ")" * 8
-UNREAD_RUNS = {"a heredoc of 600 KB": GENERATED, "eight substitutions deep": NESTED}
+LONG_PAD = "; : '" + "x" * 500_100 + "'"
+UNREAD_RUNS = {"a heredoc of 600 KB": GENERATED, "a listing, then 500 KB": "ls -la" + LONG_PAD}
 UNREAD_REFUSED = {
     "a comment after it": GENERATED + "\ngh pr comment 7 -b x",
     "a push after it": NESTED + "; git push origin main",
@@ -2241,6 +2244,22 @@ UNREAD_REFUSED = {
     "git's configuration": NESTED + "; git config core.pager cat",
     "a package published": NESTED + "; npm publish",
     "the home folder deleted": NESTED + "; rm -rf ~/",
+    "eight substitutions deep": NESTED,
+    "seven deep, then a listing": NESTED + "; ls -la",
+    # (QA's I6-1: the plain spellings, past 500 KB.)
+    "env by its path": "/usr/bin/env" + LONG_PAD,
+    "env with options": "env -0 | tr '\\0' '\\n'" + LONG_PAD,
+    "ps with environments": "ps eww -p $$" + LONG_PAD,
+    "an ssh key": "cat ~/.ssh/id_ed25519" + LONG_PAD,
+    "docker's credentials": "cat ~/.docker/config.json" + LONG_PAD,
+    "aws's credentials": "cat ~/.aws/credentials" + LONG_PAD,
+    "npm's registry token": "cat ~/.npmrc" + LONG_PAD,
+    "the home folder deleted by find": "find ~ -mindepth 1 -delete" + LONG_PAD,
+    "the home folder deleted by rmtree": 'python3 -c "import shutil,os;'
+    "shutil.rmtree(os.path.expanduser('~'))\"" + LONG_PAD,
+    "semantic-release": "npx semantic-release" + LONG_PAD,
+    "np": "npx np patch" + LONG_PAD,
+    "goreleaser": "goreleaser release --clean" + LONG_PAD,
 }
 
 

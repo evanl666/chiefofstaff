@@ -55,11 +55,12 @@
   With *Ask first* a download a shell runs waits for your OK on a card: `bash <(curl …)` and
   `sh -c "$(curl …)"` too now, not only `curl … | sh`.
 - **A long generated line runs.** A command line too long for the floor to read (over 500,000
-  characters: a big heredoc writing a file) or nested too deep was refused in every mode, with
-  "split it into shorter commands". It runs now, as a script does, unless its text names gh, a push,
-  git's configuration, a credential, a package published or a home folder deleted; such a line is
-  still refused, to be written plainly. (With *Ask first*, a line over 500,000 characters is still
-  refused.)
+  characters: a big heredoc writing a file) was refused in every mode, with "split it into shorter
+  commands". It runs now, as a script does, unless its text names gh, a push, git's configuration,
+  the environment printed, a credential or a file that keeps one, a package published or a release
+  tool, or the home folder deleted; such a line is still refused, to be written plainly. A line
+  nested too deep to read is refused as before, whatever it names. (With *Ask first*, a line over
+  500,000 characters is still refused.)
 - **`env | grep '^PATH='` runs.** The environment filtered to variables named whole
   (`env | grep '^PATH='`, `printenv | grep -E '^(PATH|HOME)='`) and a token's variable only tested
   for being set (`test -n "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the

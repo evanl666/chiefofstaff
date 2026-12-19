@@ -3682,29 +3682,39 @@ DECODES = re.compile(
     r"(?<![\w.-])(?:base64|base32|basenc|xxd|openssl|gpg|gunzip|gzip|zcat|bzcat|bzip2|xz|unxz|"
     r"xzcat|zstd|unzstd|uudecode|rev|tr)(?![\w.-])"
 )
-# What a line the floor can't read must not name to run (0.1.77, R2 and R6: owner_words): gh;
-# a push (git's, a registry's) or a package published or uploaded; git's configuration and
-# remotes; a credential, a token, a secret, a password, the keychain, the environment printed;
-# a home folder deleted. A coarse scan of the text as written and unquoted, linear in it.
+# What a line the floor can't read must not name to run (0.1.77, R2 and R6: owner_words), in
+# their plain spellings (QA's early pass on 1898f890, I6-1): gh; a push (git's, a registry's), a
+# package published or uploaded, a release tool (semantic-release, release-it, goreleaser, np);
+# git's configuration and remotes; a credential, a token, a secret, a password, the keychain, a
+# file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.kube/config`, `.npmrc`, `.pypirc`);
+# the environment printed (`env` alone or by its path, `env -0`, `ps eww`, `printenv`, `export
+# -p`); the home folder deleted (`rm`, `find … -delete`, `rmtree`). A coarse scan of the text as
+# written and unquoted, linear in it: what a script or an obfuscated name does (`$'\x67\x68'`, a
+# printf, `eval` of base64, `$x$y`, a glob) is not read, as everywhere.
 OWNER_WORDS = re.compile(
     r"(?<![\w.-])gh(?![\w.-])|(?<![\w-])(?:push|send-pack|subtree|publish|upload)(?![\w-])"
+    r"|semantic-release|release-it|goreleaser|(?:(?:^|[;&|(\n`])[ \t]*|npx[ \t]+)np(?![\w./-])"
     r"|credential|token|secret|passw|netrc|hosts\.ya?ml|auth\.json|keychain|environ|git_trace"
+    r"|\.ssh/|\.docker/config|\.aws/|\.kube/config|\.npmrc|\.pypirc|\.gnupg|id_(?:rsa|ed25519|ecdsa)"
     r"|(?<![\w-])(?:printenv|launchctl)(?![\w-])|(?<![\w-])(?:export|declare|typeset)\s+-\w*p"
-    r"|(?:^|[;&|(\n`])\s*(?:env|set)\s*(?:$|[;&|)\n`])"
+    r"|(?:^|[;&|(\n`])[ \t]*(?:[^\s;&|()`]*/)?(?:env|set)[ \t]*(?:$|[;&|)\n`])"
+    r"|(?<![\w.-])env[ \t]+-"
+    r"|(?<![\w.-])ps\s+-?[a-z]*e"
 )
 OWNER_GIT = (
     re.compile(r"(?<![\w.-])git(?![\w.-])"),
     re.compile(r"(?<![\w.-])(?:config|remote|alias|insteadof|pushurl)(?![\w-])|\s-c\s"),
 )
 OWNER_HOME = (
-    re.compile(r"(?<![\w.-])rm(?![\w.-])"),
-    re.compile(r"~|\$\{?home\b|/users/|/home/|/root\b"),
+    re.compile(r"(?<![\w.-])(?:rm|unlink)(?![\w.-])|rmtree|(?<![\w-])-delete(?![\w-])"),
+    re.compile(r"~|\$\{?home\b|/users/|/home/|/root\b|expanduser|path\.home"),
 )
 
 
-# A line the floor can't read whole (0.1.77, R6): too long, or too deeply nested, to read in time.
-# It runs, as a script does, unless its text names what the floor holds for the owner.
-UNREAD_LINES = frozenset({TOO_LONG, TOO_COMPLEX})
+# A line the floor can't read whole (0.1.77, R6): too long to read in time. It runs, as a script
+# does, unless its text names what the floor holds for the owner. One nested too deep is refused
+# as before (QA's I6-1: seven `$(…)` make one in 70 characters, to hide what follows).
+UNREAD_LINES = frozenset({TOO_LONG})
 
 
 def owner_words(command: str) -> bool:

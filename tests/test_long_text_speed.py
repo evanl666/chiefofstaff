@@ -994,6 +994,8 @@ LINE_SHAPES = {
     "a PATH set again and again": lambda n: (
         "PATH=/x:$PATH; " * ((n - 26) // 15) + "gh pr comment 7 --body 'x'"
     ),
+    # (0.1.77: what an unread line names, read at each separator: QA's I6-1 widened its words.)
+    "a run of separators": lambda n: "echo x" + ";" * (n - 6),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
@@ -1024,6 +1026,8 @@ LINE_SCANS = {
         )
     ),
     "the command's kind": receipts.kind,
+    # (0.1.77: what a line too long to read must not name, read past MOST_LINE: QA's I6-1.)
+    "what an unread line names": policy.owner_words,
     # (A worker given the owner's checkout to read: what its line would write there, run in the
     # checkout, and from a folder of its own, where each folder a command runs in is looked up on
     # disk to tell whether it's in the checkout: 0.1.73 Round 9.)
@@ -1071,6 +1075,29 @@ def lines_read_in_time(shape: str, tier: Tier):
             if most > LINE_COST * base:
                 costly[name] = (round(most, 4), round(base, 4))
     assert not grew and not costly, (shape, grew, costly)
+
+
+# 0.1.77 (QA's I6-1): what a line too long to read must not name (policy.owner_words) is read
+# past MOST_LINE, before any reader of the floor: in time linear in the line, whatever it repeats
+# (a separator, a new line, the start of a word it looks for).
+UNREAD_UNITS = [";", "\n", "|", "`", " \n", ";a/", "ps ", "npx ", "export ", "env\t"]
+
+
+@pytest.mark.parametrize("unit", UNREAD_UNITS)
+def test_what_an_unread_line_names_is_read_in_time(unit):
+    small, large = repeated(unit, QUICK.small), repeated(unit, QUICK.size)
+    times = QUICK.size // QUICK.small
+    least = math.inf
+    for _ in range(5):
+        took = cpu_time(lambda: policy.owner_words(large))
+        assert took <= QUICK.scan_ceiling, (unit, round(took, 3))
+        if took <= QUICK.scan_floor:
+            return
+        many = cpu_time(lambda: [policy.owner_words(small) for _ in range(times)])
+        least = min(least, took * times / max(many, 1e-6))
+        if least <= RATIO:
+            return
+    assert least <= RATIO, (unit, least)
 
 
 @pytest.mark.parametrize("shape", LINE_SHAPES)

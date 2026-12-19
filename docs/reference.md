@@ -2241,9 +2241,12 @@ that names gh, a push, git's configuration or a credential, or that decodes it f
 configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
 file): the worker writes it plainly, and then it is read as any other. Other code a shell is fed
 (an installer, `curl … | sh`; `source <(npm completion)`) runs, as a script does (since 0.1.77);
-so does a line too long (over 500,000 characters: a big heredoc writing a file) or nested too deep
-to read in time, unless its text names gh, a push, git's configuration, a credential, a package
-published or a home folder deleted (then it is refused, to be split into shorter commands).
+so does a line too long to read in time (over 500,000 characters: a big heredoc writing a file),
+unless its text names gh, a push, git's configuration, the environment printed (`env` alone or by
+its path, `env -0`, `ps eww`), a credential or a file that keeps one (`.ssh/`, `.docker/config`,
+`.aws/`, `.npmrc`…), a package published or a release tool (`semantic-release`, `goreleaser`,
+`np`), or the home folder deleted (`rm`, `find … -delete`, `rmtree`): then it is refused, to be
+split into shorter commands. A line nested too deep to read is refused, whatever it names.
 The floor reads command lines, not scripts or the files they write (into `.git`, a hooks folder
 or git's global configuration too): the OS sandbox is what contains those. A function's body and
 an alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
