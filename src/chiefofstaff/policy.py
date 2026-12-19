@@ -13543,8 +13543,13 @@ FOLDER_RUNNERS = frozenset(set(COMMAND_RUNNERS) - {"find"}) | RUN_FIRST | {"fd",
 RUNNER_FOLDERS = CHECKOUT_FOLDER_OPTIONS | {"--base-directory"}
 
 
-@contextlib.contextmanager
-def gh_runs_in_own(words: Sequence[str], rest: Sequence[str], movers: bool = True):
+# Where nothing changes (gh_runs_in_own: a command that runs its gh where the line is).
+UNMOVED = contextlib.nullcontext()
+
+
+def gh_runs_in_own(
+    words: Sequence[str], rest: Sequence[str], movers: bool = True
+) -> contextlib.AbstractContextManager[None]:
     """gh's folder (GH_HERE) while the floor reads a simple command (its words; `rest`, what it
     runs past env, nice…: unwrapped): not known where the command runs the gh it runs, or its
     scripts' (`sh -c`, find's `-execdir sh -c`), in a folder of its own, as after `pushd` (QA's
@@ -13554,13 +13559,19 @@ def gh_runs_in_own(words: Sequence[str], rest: Sequence[str], movers: bool = Tru
     mkdocs gh-deploy` runs no gh, and the line's other gh run in its folder. `movers`: whether
     the line may name one at all (GH_MOVERS)."""
     gh_itself = bool(rest) and program_of(rest[0]) == "gh"
-    moved = movers and folder_given(words[: len(words) - len(rest)] if gh_itself else words)
-    token = GH_HERE.set("") if moved else None
+    if not movers or not folder_given(words[: len(words) - len(rest)] if gh_itself else words):
+        return UNMOVED
+    return folder_unknown()
+
+
+@contextlib.contextmanager
+def folder_unknown():
+    """gh's folder (GH_HERE) not known, while the floor reads what runs in one of its own."""
+    token = GH_HERE.set("")
     try:
         yield
     finally:
-        if token is not None:
-            GH_HERE.reset(token)
+        GH_HERE.reset(token)
 
 
 def folder_given(words: Sequence[str]) -> bool:
