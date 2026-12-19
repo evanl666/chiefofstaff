@@ -6041,11 +6041,16 @@ def checkout_of(command: str, folder: str, kept: list[dict]) -> dict | None:
 
 
 def permission_denial(
-    row: dict, request: Any, writable: list[str] | None = None, lifted: bool = False
+    row: dict,
+    request: Any,
+    writable: list[str] | None = None,
+    lifted: bool = False,
+    own: "OwnWork | None" = None,
 ) -> str | None:
     """Why a session may not do this, or None when it is allowed. A worker's command or GitHub
     write it would ask first (0.1.73) waits for the owner's OK on a card (Gated); `lifted`: they
-    gave it for this very request."""
+    gave it for this very request; `own`: the floor read it for a worker and let it run, and its
+    own work (OwnWork) runs as the floor lets it."""
     kind = getattr(request, "kind", "")
     role = row["role"]
     reads_slack = role == SLACK or bool(row["slack"])
@@ -6094,7 +6099,7 @@ def permission_denial(
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
         try:
-            reason = shell_denial(command, cwd, reads_slack, request)
+            reason = shell_denial(command, cwd, reads_slack, request, own)
         except Exception as exc:  # Any failure to check refuses, saying so.
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
         if reason == PR_WRITES and GH_PR_MERGE.search(spoken(command)):
@@ -6104,6 +6109,83 @@ def permission_denial(
         if reason:
             return None if lifted else asked_first(reason)
     return None
+
+
+# 0.1.77 (the friction review, R3): with Ask first, a worker's own work runs as the floor lets
+# it, which reads it first (Events.on_permission): the floor holds a force push of a branch not
+# its own and a push to a default branch of a repository its tasks didn't create itself, so a
+# line it let run pushes the worker's own (ASK_OWN_PUSHES); a close of a PR its tasks opened, or
+# of a PR or an issue of a repository they created, named plainly (its URL, its number with
+# --repo, or its number alone in the line's folder, no `cd` before it), runs too
+# (OwnWork.closes_own). Their comments, edits, deletions and reviews still ask.
+ASK_OWN_PUSHES = frozenset({"force push", "push to the default branch"})
+ASK_CLOSES = {
+    PR_WRITES: ("pr", frozenset({"merge", "close", "review", "comment"})),
+    "changing issues as the owner": ("issue", frozenset({"close", "comment", "delete", "edit"})),
+}
+ISSUE_CLOSE_VALUED = (frozenset({"--comment", "--reason", "--repo", "--duplicate-of"}), "crR")
+ISSUE_URL_NAMED = re.compile(
+    r"https?://(?:www\.)?github\.com/([\w.-]+)/([\w.-]+)/issues/(\d+)(?:[/?#]\S*)?",
+    re.IGNORECASE | re.ASCII,
+)
+
+
+@dataclass(frozen=True)
+class OwnWork:
+    """A worker's own work, which Ask first leaves to the floor (0.1.77, R3): the PRs its tasks
+    opened ("owner/repo#n", lowercase) and the repositories they created ("owner/repo")."""
+
+    prs: frozenset[str] = frozenset()
+    repos: frozenset[str] = frozenset()
+
+    def covers(self, reason: str, command: str, cwd: str) -> bool:
+        """Whether what Ask first holds a line for (DANGEROUS's `reason`) is the worker's own
+        work: its pushes, the floor having let the line run; a close of its own."""
+        if reason in ASK_OWN_PUSHES:
+            return True
+        if reason in ASK_CLOSES:
+            return self.closes_own(command, cwd, *ASK_CLOSES[reason])
+        return False
+
+    def closes_own(self, command: str, cwd: str, group: str, held: frozenset[str]) -> bool:
+        """Whether each `gh <group> <command>` of `held` a line runs is a close of the worker's
+        own (a PR its tasks opened, a PR or an issue of a repository they created), named
+        plainly; False when the line doesn't parse."""
+        found = plain_gh(command, group, held)
+        if found is None:
+            return False
+        moves = FLOOR_MOVES.search(squashed(command)) is not None
+        for verb, words in found:
+            if verb != "close":
+                return False
+            valued = PR_CLOSE_VALUED if group == "pr" else ISSUE_CLOSE_VALUED
+            named, repo, _ = pr_words(words, valued)
+            if len(named) != 1:
+                return False
+            if url := (PR_URL_NAMED if group == "pr" else ISSUE_URL_NAMED).fullmatch(named[0]):
+                repo, number = f"{url[1]}/{url[2]}".lower(), int(url[3])
+            elif number_named := PR_NUMBERED.fullmatch(named[0]):
+                if found_repo := REPO_NAMED.fullmatch(repo):
+                    repo = f"{found_repo[1]}/{found_repo[2]}".lower()
+                else:
+                    repo = "" if repo or moves else folder_repo(cwd)
+                number = int(number_named[1])
+            else:
+                return False
+            if not repo or (repo not in self.repos and f"{repo}#{number}" not in self.prs):
+                return False
+            if group == "issue" and repo not in self.repos:
+                return False  # (An issue is its own in a repository its tasks created only.)
+        return True
+
+
+def folder_repo(cwd: str) -> str:
+    """The GitHub repository gh works on in a folder (here_repo), "" when not known."""
+    token = GH_HERE.set(cwd)
+    try:
+        return here_repo()
+    finally:
+        GH_HERE.reset(token)
 
 
 # What Ask first refuses as it is written (the worker writes it plainly; no OK is for a line
@@ -6119,16 +6201,25 @@ def asked_first(reason: str) -> str:
     return found
 
 
-def shell_denial(command: str, cwd: str, reads_slack: bool, request: Any) -> str | None:
+def shell_denial(
+    command: str, cwd: str, reads_slack: bool, request: Any, own: "OwnWork | None" = None
+) -> str | None:
     """Why a worker may not run this command line on its own: the first reason that holds (the
-    checks after it are not run); a line too long to check is refused before any check reads
-    it."""
+    checks after it are not run) but what is the worker's own work (`own`: OwnWork.covers); a
+    line too long to check is refused before any check reads it."""
     if len(command) > MOST_LINE:
         return TOO_LONG
     answers, settings, checked = ANSWERS.set({}), SETTINGS.set({}), CHECKED.set({})
     shell = SHELL.set(str(getattr(request, "shell", "") or ""))
     try:
-        first = next((reason for found, reason in DANGEROUS if found(command, cwd)), None)
+        first = next(
+            (
+                reason
+                for found, reason in DANGEROUS
+                if found(command, cwd) and not (own and own.covers(reason, command, cwd))
+            ),
+            None,
+        )
     finally:
         SHELL.reset(shell)
         CHECKED.reset(checked)
@@ -7206,7 +7297,14 @@ def plain_merges(command: str, depth: int = 0) -> list[list[str]] | None:
 def plain_pr(
     command: str, wanted: frozenset[str], depth: int = 0
 ) -> list[tuple[str, list[str]]] | None:
-    """Each `gh pr <command>` of `wanted` a line runs as a command of its own, or in a
+    """Each `gh pr <command>` of `wanted` a line runs (plain_gh)."""
+    return plain_gh(command, "pr", wanted, depth)
+
+
+def plain_gh(
+    command: str, group: str, wanted: frozenset[str], depth: int = 0
+) -> list[tuple[str, list[str]]] | None:
+    """Each `gh <group> <command>` of `wanted` a line runs as a command of its own, or in a
     substitution: its command and its words (what follows it, gh's options before it too);
     None when the line doesn't parse, nests deeper than MOST_NESTED, or one runs with words
     read from its input (xargs)."""
@@ -7225,12 +7323,12 @@ def plain_pr(
         if not rest or program_of(rest[0]) != "gh":
             continue
         path, after = gh_path(rest[1:])
-        if path[:1] == ["pr"] and path[1:2] and path[1] in wanted:
+        if path[:1] == [group] and path[1:2] and path[1] in wanted:
             if xargs:
                 return None
             found.append((path[1], [*leading_options(rest[1 : len(rest) - len(after)]), *after]))
     for body in inside:
-        if (more := plain_pr(body, wanted, depth + 1)) is None:
+        if (more := plain_gh(body, group, wanted, depth + 1)) is None:
             return None
         found += more
     return found

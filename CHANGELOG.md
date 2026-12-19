@@ -33,41 +33,47 @@
   Claude and your MCP servers still sign in with them, and gh and git in a worker sign in through
   gh's own login, as before. If a `GH_TOKEN` is your only sign-in to gh, run `gh auth login` once
   so that workers' gh keeps working.
-- **A push after a test or a build runs at once again.** Since 0.1.75 a push to a default branch,
-  or a force push, waited for your OK in a line where any command before it could write files:
-  `uv run pytest -q && git push origin main` in a repository the task created, or `npm test &&
-  git push --force-with-lease origin <its branch>`, got a card though the push alone runs at
-  once. Now such a push waits only where the line's own words may point git elsewhere first:
-  `PATH`, `HOME` or `GIT_…` set, an upstream set (`git branch -u`, `checkout -t`), or git beyond
-  its ordinary work (`clone`, `symbolic-ref`, `update-ref`, an `init` that puts its `.git`
-  elsewhere). A line that names a `.git` replaced, copies a folder over the checkout or writes
-  git's configuration waits as before. What a test, a build or another program writes isn't
-  read, as with a script: the floor reads command lines, and the OS sandbox contains the rest.
+- **A push after a test or a build runs at once again.** Since 0.1.75 a push to a default branch, or
+  a force push, waited for your OK in a line where any command before it could write files:
+  `uv run pytest -q && git push origin main` in a repository the task created, or
+  `npm test && git push --force-with-lease origin <its branch>`, got a card though the push alone
+  runs at once. Now such a push waits only where the line's own words may point git elsewhere first:
+  `PATH`, `HOME` or `GIT_…` set, an upstream set (`git branch -u`, `checkout -t`), or git beyond its
+  ordinary work (`clone`, `symbolic-ref`, `update-ref`, an `init` that puts its `.git` elsewhere). A
+  line that names a `.git` replaced, copies a folder over the checkout or writes git's configuration
+  waits as before. What a test, a build or another program writes isn't read, as with a script: the
+  floor reads command lines, and the OS sandbox contains the rest.
 - **Deleting a branch or a tag in a repository the task created runs at once.** There,
-  `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or `gh api -X DELETE
-  repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a push to its `main`
-  runs at once. Pruning, mirroring and push options there, and deleting a branch that isn't the
-  worker's own anywhere else, still wait.
-- **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl
-  …)` and other code a shell is fed that the floor can't read (`source <(npm completion)`) were
-  refused in every mode. They run now, as a script does, unless the line names gh, a push, git's
-  configuration or a credential, or decodes what the shell runs (`base64 -d | sh` only hides
-  it). With *Ask first* a download a shell runs waits for your OK on a card: `bash <(curl …)`
-  and `sh -c "$(curl …)"` too now, not only `curl … | sh`.
+  `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or
+  `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a
+  push to its `main` runs at once. Pruning, mirroring and push options there, and deleting a branch
+  that isn't the worker's own anywhere else, still wait.
+- **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl …)`
+  and other code a shell is fed that the floor can't read (`source <(npm completion)`) were refused
+  in every mode. They run now, as a script does, unless the line names gh, a push, git's
+  configuration or a credential, or decodes what the shell runs (`base64 -d | sh` only hides it).
+  With *Ask first* a download a shell runs waits for your OK on a card: `bash <(curl …)` and
+  `sh -c "$(curl …)"` too now, not only `curl … | sh`.
 - **A long generated line runs.** A command line too long for the floor to read (over 500,000
   characters: a big heredoc writing a file) or nested too deep was refused in every mode, with
-  "split it into shorter commands". It runs now, as a script does, unless its text names gh, a
-  push, git's configuration, a credential, a package published or a home folder deleted; such a
-  line is still refused, to be written plainly. (With *Ask first*, a line over 500,000
-  characters is still refused.)
+  "split it into shorter commands". It runs now, as a script does, unless its text names gh, a push,
+  git's configuration, a credential, a package published or a home folder deleted; such a line is
+  still refused, to be written plainly. (With *Ask first*, a line over 500,000 characters is still
+  refused.)
 - **`env | grep PATH` runs.** The environment filtered to a plain name (`env | grep PATH`,
-  `printenv | grep -i proxy`) and a token's variable only tested for being set (`test -n
-  "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the environment. They run
-  now, when the name is part of no secret variable's name these tools keep (`grep GITHUB` would
-  print `GITHUB_TOKEN`, `grep HOME` `HOMEBREW_GITHUB_API_TOKEN`; `-w` or `NAME=` matches whole
-  names only). `env` alone, `env | sort`, `grep -v`, context lines, a pattern, and a token
-  printed or traced (`set -x`) stay refused, with no card; the refusal now says how to print one
-  variable instead.
+  `printenv | grep -i proxy`) and a token's variable only tested for being set
+  (`test -n "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the environment.
+  They run now, when the name is part of no secret variable's name these tools keep (`grep GITHUB`
+  would print `GITHUB_TOKEN`, `grep HOME` `HOMEBREW_GITHUB_API_TOKEN`; `-w` or `NAME=` matches whole
+  names only). `env` alone, `env | sort`, `grep -v`, context lines, a pattern, and a token printed
+  or traced (`set -x`) stay refused, with no card; the refusal now says how to print one variable
+  instead.
+- **With *Ask first*, a worker's own work runs as with yolo.** A force push of its own branch, a
+  push to the `main` of a repository its task created, and closing a PR its task opened (or a PR or
+  an issue of a repository it created) waited on a card, though the floor lets them run. They run
+  now. Another's branch, your repositories' `main`, another's PR or issue, and comments, edits,
+  deletions and reviews still wait for you. An issue a task opened in your repositories isn't
+  recorded as its own yet, so closing it still asks.
 
 ## 0.1.76 (2026-12-17)
 

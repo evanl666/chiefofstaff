@@ -2179,10 +2179,10 @@ half an hour. This tier is:
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
   `:branch`, `--prune`, `--mirror`, push options; a branch or a tag deleted in a repository its
-  tasks created, by a push or `gh api`, runs at once), another's PR's branch (`gh pr close
-  --delete-branch`; a merge's `--delete-branch` runs at once, its commits being merged), a push to
-  the default branch of a repository its tasks didn't create (`main`/`master`), a transfer or an
-  archive;
+  tasks created, by a push or `gh api`, runs at once), another's PR's branch
+  (`gh pr close --delete-branch`; a merge's `--delete-branch` runs at once, its commits being
+  merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a
+  transfer or an archive;
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
@@ -2207,28 +2207,28 @@ So is printing the environment (`env` or `printenv` alone, behind `nice`, `nohup
 and the like too, `printenv` of a token's name, `export -p`, `set`, `ps` showing processes'
 environments with `-E` or BSD's `e`, Linux's `/proc/<pid>/environ`, by a pattern too, macOS's
 `launchctl export`) or a token in it (`$GH_TOKEN`, `$GITHUB_TOKEN`; `declare -p`, `typeset -p` or
-`launchctl getenv` of a token's name, or `${!v}` and zsh's `${(P)v}` in a line that names one),
-and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
-`on`. Such a part in a line makes the whole line never run, with no card. Since 0.1.77 the
-environment filtered to a plain name runs, the whole line `env | grep PATH` or `printenv | grep -i
-proxy` (`grep` with no `-v`, context lines or pattern; `| sort`, `| head` after it), when the name
-is part of no secret variable's name these tools keep (`grep HOME` would print
-`HOMEBREW_GITHUB_API_TOKEN`) or matches whole names only (`-w`, `NAME=`); so does a token's
-variable only tested for being set (`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line
-that doesn't trace (`set -x`). A token can't be taken back once it is in a conversation, so no
-card or yes lifts this. It is a check on the text of the worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
-print a credential the check doesn't know runs. Chief of Staff puts no token in a worker's
-environment (gh and git sign in as gh is signed in), and the GitHub and Slack tokens in the
-environment it started with reach no worker's commands, on any agent, sandboxed or not: `GH_TOKEN`,
-`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`, `COPILOT_GITHUB_TOKEN`, a `GH_`,
-`GITHUB_` or `SLACK_` variable named as a secret (`SLACK_BOT_TOKEN`), and any variable holding a
-GitHub or Slack token (`HOMEBREW_GITHUB_API_TOKEN`). Copilot, Codex, Claude and your MCP servers
-still sign in with them: Codex leaves them out of its commands' environment, and Copilot and Claude
-unset them in the script they source before each command. A token your shell's own startup files
-export (zsh's `~/.zshenv`, which Codex's commands read) is set again there. Known gaps: a path the
-line makes as it runs (a variable, a substitution, a link it makes, `CDPATH`), a relative name after
-a `cd` it can't follow or that climbs from the worker's own folder (`cd ../../..`), a relative name
-read by a redirection after a `cd`, a tool that
+`launchctl getenv` of a token's name, or `${!v}` and zsh's `${(P)v}` in a line that names one), and
+git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or `on`. Such a part in a
+line makes the whole line never run, with no card. Since 0.1.77 the environment filtered to a plain
+name runs, the whole line `env | grep PATH` or `printenv | grep -i proxy` (`grep` with no `-v`,
+context lines or pattern; `| sort`, `| head` after it), when the name is part of no secret
+variable's name these tools keep (`grep HOME` would print `HOMEBREW_GITHUB_API_TOKEN`) or matches
+whole names only (`-w`, `NAME=`); so does a token's variable only tested for being set
+(`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line that doesn't trace (`set -x`). A
+token can't be taken back once it is in a conversation, so no card or yes lifts this. It is a check
+on the text of the worker's commands, not a wall: a worker runs as your account and can read what
+you can, and a way to print a credential the check doesn't know runs. Chief of Staff puts no token
+in a worker's environment (gh and git sign in as gh is signed in), and the GitHub and Slack tokens
+in the environment it started with reach no worker's commands, on any agent, sandboxed or not:
+`GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`, `GITHUB_ENTERPRISE_TOKEN`,
+`COPILOT_GITHUB_TOKEN`, a `GH_`, `GITHUB_` or `SLACK_` variable named as a secret
+(`SLACK_BOT_TOKEN`), and any variable holding a GitHub or Slack token (`HOMEBREW_GITHUB_API_TOKEN`).
+Copilot, Codex, Claude and your MCP servers still sign in with them: Codex leaves them out of its
+commands' environment, and Copilot and Claude unset them in the script they source before each
+command. A token your shell's own startup files export (zsh's `~/.zshenv`, which Codex's commands
+read) is set again there. Known gaps: a path the line makes as it runs (a variable, a substitution,
+a link it makes, `CDPATH`), a relative name after a `cd` it can't follow or that climbs from the
+worker's own folder (`cd ../../..`), a relative name read by a redirection after a `cd`, a tool that
 reads a folder whole that isn't listed above (`fd -x`, `ugrep -r`, a shell loop over what `find`
 prints), and a program or script that finds the file itself. For your other GitHub account, a
 worker's gh gets that account's token the way Chief of Staff tells it
@@ -2293,9 +2293,13 @@ one the line points elsewhere, or a URL, is judged where it goes. The same tiers
 (whose ChatGPT apps are off for that reason) and Claude Code.
 
 **With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
-card: any force push or push to the default branch, `sudo`, system-level destructive commands,
+card: a force push or a push to the default branch, `sudo`, system-level destructive commands,
 closing or reviewing PRs, changing issues, any write through `gh api` or GitHub's MCP server; any
-merge waits for you on the PR's *Ready to merge* card.
+merge waits for you on the PR's *Ready to merge* card. A worker's own work runs as the floor lets
+it (since 0.1.77): a force push of its own branch, a push to the default branch of a repository
+its tasks created, and closing a PR its tasks opened, or a PR or an issue of a repository they
+created, named plainly (its URL, its number with `--repo`, or its number alone in the line's
+folder).
 Writes outside its folders are refused, a file tool's move from there too, which deletes what it
 moves (the worker asks you, or adds the repository). Workers that
 read Slack can't fetch URLs without your OK, and their network reaches only GitHub when
@@ -2842,12 +2846,13 @@ the model.
   and 0.1.76 held the push for it): as with a script, the OS sandbox contains it. Its card says it
   waits for what runs before it, and the worker is told to run the push in a line of its own, where
   it's judged as any push is. A push of the worker's own branch runs as ever.
-- **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
-  workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`,
-  a download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes
-  for your OK on a card, and refuses file edits outside a worker's folders through its agent's
-  edit tool (Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by
-  default since 0.1.18, as your own agent sessions usually run.
+- **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for workers
+  that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
+  the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
+  `sudo`, a download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub
+  writes but closing its own PRs and issues for your OK on a card, and refuses file edits outside a
+  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a best
+  effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or

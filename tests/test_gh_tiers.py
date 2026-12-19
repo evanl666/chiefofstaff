@@ -2617,6 +2617,71 @@ async def test_ask_first_workers_keep_their_checks_and_get_the_card(tmp_path):
     assert await asked(runtime, worker, comment) is None
 
 
+async def test_ask_first_leaves_the_workers_own_work_to_the_floor(tmp_path):
+    """0.1.77 (the friction review, R3): with Ask first the worker's own work runs as the floor
+    lets it: a force push of its own branch (after a test too), a push to the main of a
+    repository its task created, closing a PR its task opened or an issue of such a repository.
+    Another's branch, the owner's main, another's PR or issue still wait on a card."""
+    harness, runtime, [info] = await started(tmp_path, yolo=False)
+    worker, task = info["session_id"], info["task_id"]
+    cwd = Path(harness.store.session(worker)["cwd"])
+    branch = git(cwd, "branch", "--show-current").strip()
+    runtime.task_actions.record_opened(task, ["https://github.com/acme/api/pull/7"])
+    runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
+    for command in (
+        f"git push --force-with-lease origin {branch}",
+        f"npm test && git push --force origin {branch}",
+        "gh pr close https://github.com/acme/api/pull/7",
+        "gh pr close 7 -R acme/api",
+        "gh issue close 3 -R evanl666/tool",
+        "gh issue close https://github.com/evanl666/tool/issues/3 --reason completed",
+    ):
+        assert await asked(runtime, worker, command) is None, command
+    for command in (
+        "git push --force origin main",
+        "gh pr close https://github.com/acme/api/pull/8",
+        "gh pr close 7",
+        "gh issue close 3 -R acme/api",
+        "gh pr close 7 -R acme/api && gh issue edit 3 -R evanl666/tool --title x",
+    ):
+        refused = await asked(runtime, worker, command)
+        assert refused and WAITING in refused, (command, refused)
+    git(cwd, "remote", "set-url", "origin", "https://github.com/evanl666/tool.git")
+    assert await asked(runtime, worker, "git push -u origin HEAD:main") is None
+    assert await asked(runtime, worker, "gh pr close 12") is None  # (A PR of its own repository.)
+
+
+@pytest.mark.parametrize(
+    ("command", "runs"),
+    [
+        ("gh pr close 7", True),
+        ("gh pr close 7 -R acme/api", True),
+        ("gh pr close https://github.com/acme/api/pull/7", True),
+        ("cd ../other && gh pr close 7", False),
+        ("gh pr close 8", False),
+        ("gh pr close 7 && gh pr close 8", False),
+        ("gh pr close 7; gh pr review 7 --approve", False),
+        ("gh issue close 3", False),
+        ("gh issue close 3 -R evanl666/tool", True),
+        ("gh issue close https://github.com/evanl666/tool/issues/3", True),
+        ("gh issue delete 3 -R evanl666/tool --yes", False),
+        ("git push --force origin wb/x", True),
+        ("git push origin main", True),
+        ("sudo git push --force origin wb/x", False),
+    ],
+)
+def test_what_ask_first_leaves_to_the_floor_for_a_worker(command, runs, checkout):
+    """The floor read these and let them run (permission_denial's `own`: it holds a force push
+    of another's branch and a push to the owner's main itself): Ask first adds no card for the
+    worker's own pushes, nor a close of its own PR or of an issue of its own repository."""
+    row = {"role": "worker", "slack": 0, "cwd": str(checkout)}
+    request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+    own = policy.OwnWork(prs=frozenset({"acme/api#7"}), repos=frozenset({"evanl666/tool"}))
+    reason = policy.permission_denial(row, request, own=own)
+    assert (reason is None) == runs, (command, reason)
+    assert policy.permission_denial(row, request) is not None, command  # (As before, without.)
+
+
 async def test_a_new_repository_the_owner_made_takes_its_first_push_to_main(tmp_path):
     """An empty repository the owner made on GitHub: the worker's first push to its main runs
     (GitHub's word, asked as the floor reads the push), and from then on it is the worker's own

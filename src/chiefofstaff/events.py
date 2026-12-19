@@ -39,6 +39,7 @@ from .policy import (
     TOO_COMPLEX,
     TOO_LONG,
     Gated,
+    OwnWork,
     floor_denial,
     floor_needs_git,
     head_is_own,
@@ -1835,12 +1836,19 @@ class Events:
 
     async def denial(self, row: dict, request: Any, lifted: bool = False) -> str | None:
         """Why a session may not do this (policy.permission_denial; `lifted`: the owner allowed
-        this very request). A shell command's check reads the whole line and may ask git: it
-        runs aside, never holding up the rest (every session's events, the page, Slack)."""
+        this very request). A worker's own work runs as the floor, which read the request first,
+        lets it (OwnWork: the PRs its tasks opened, the repositories they created). A shell
+        command's check reads the whole line and may ask git: it runs aside, never holding up
+        the rest (every session's events, the page, Slack)."""
         writable = self.workspaces.writes(row)
+        own = None
+        if row["role"] == WORKER:
+            repos, _ = self.runtime.task_actions.repo_claims(row["id"])
+            prs = self.runtime.task_actions.worker_prs(row["id"])
+            own = OwnWork(prs=frozenset(prs), repos=frozenset(repos))
         if getattr(request, "kind", "") == "shell":
-            return await asyncio.to_thread(permission_denial, row, request, writable, lifted)
-        return permission_denial(row, request, writable, lifted)
+            return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
+        return permission_denial(row, request, writable, lifted, own)
 
     async def floor(self, row: dict, request: Any, lifted: bool = False) -> str | None:
         """What no worker does as the owner as it is, yolo or not (policy.floor_denial; a Gated
