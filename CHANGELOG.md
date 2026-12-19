@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.78 (unreleased)
+
+- **A gh after a command that changes its own folder runs again.** In 0.1.77,
+  `uv run --directory docs mkdocs gh-deploy && gh release create v1 --notes x` or
+  `env -C docs npx gh-pages -d build && gh pr edit 3 --title x` waited for your OK: a command that
+  runs in a folder of its own (`env -C`, `find -execdir`, a runner's `--directory`) and said "gh"
+  anywhere in its words made every gh of the line read as if its repository weren't known. Only a gh
+  that command itself runs (its program, or one in its `sh -c` or `-execdir` script) is read so now;
+  the line's other gh are read in its own folder, as before 0.1.77.
+
 ## 0.1.77 (2026-12-19)
 
 - **A newer Codex or Claude Code that fails its check names the version known to work.** A

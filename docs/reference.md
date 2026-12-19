@@ -2863,19 +2863,20 @@ the model.
   include set by `git config`, a file of git's configuration written by a redirection or a copy,
   `GIT_DIR`, `HOME` or `XDG_CONFIG_HOME` set for gh or exported, a `.git` swapped; a change written
   after a gh that runs later, in the background, a process substitution, a coprocess, a trap or a
-  loop, too), and none where another command runs gh in a folder of its own: env's `-C`, find's
-  `-execdir`, sudo's `-D`, parallel's `--wd`, a runner's (`uv run --directory`, `pnpm -C`). Reading
-  them (`git remote get-url`, `git config --get`) or setting another key (`git config user.email`)
-  changes nothing, and a variable set for another command is its own. Only the line's own text is
-  read so, its `eval`, `sh -c` and substitutions too: a file it sources
-  (`source .venv/bin/activate`), as a script it runs, is not. Quotes and backslashes in a command's
-  name are read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps
-  are off and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What
-  runs without asking](#what-runs-without-asking). It reads commands as text: a line it can't read
-  is refused as it is written where it names gh, a push, git's configuration or a credential (others
-  run, as a script does), but it is a best effort, not a sandbox, and an agent determined to evade
-  it can. What a command does through another program (`curl` to GitHub's API with a token, a
-  script), or a Codex rule of yours that lets a command run unasked, is not read.
+  loop, too), and none for a gh another command runs in a folder of its own, that gh alone, unlike
+  after a `cd` (env's `-C`, find's `-execdir`, sudo's `-D`, parallel's `--wd`, a runner's:
+  `uv run --directory`, `pnpm -C`). Reading them (`git remote get-url`, `git config --get`) or
+  setting another key (`git config user.email`) changes nothing, and a variable set for another
+  command is its own. Only the line's own text is read so, its `eval`, `sh -c` and substitutions
+  too: a file it sources (`source .venv/bin/activate`), as a script it runs, is not. Quotes and
+  backslashes in a command's name are read through, and names in any case (macOS runs `GIT` as git).
+  On Codex, ChatGPT's apps are off and GitHub's MCP servers are made to ask. Its tiers (at once, one
+  OK, never) are in [What runs without asking](#what-runs-without-asking). It reads commands as
+  text: a line it can't read is refused as it is written where it names gh, a push, git's
+  configuration or a credential (others run, as a script does), but it is a best effort, not a
+  sandbox, and an agent determined to evade it can. What a command does through another program
+  (`curl` to GitHub's API with a token, a script), or a Codex rule of yours that lets a command run
+  unasked, is not read.
 - **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
   next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
   records a grant for that exact command (runs of spaces aside; a no-break space or any other
