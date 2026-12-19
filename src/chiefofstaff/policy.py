@@ -343,8 +343,10 @@ class Push:
 
     forced: bool = False
     # It deletes a branch (`--delete`, `-d`, `:branch`), may delete others (`--prune`, `--mirror`)
-    # or carries push options (`-o`): as a forced one, only a worker's own branches may be so.
+    # or carries push options (`-o`): as a forced one, only a worker's own branches may be so; and
+    # whether it does more than delete those it names (`prunes`: those but the first).
     rewrites: bool = False
+    prunes: bool = False
     branches: set[str] | None = field(default_factory=set)  # None: every branch.
     # (At most MOST_BRANCHES of them; past those, only main and master: what is judged.)
     bare_in: str | None = None  # The folder a bare push runs in.
@@ -381,7 +383,8 @@ class Push:
 
     def key(self) -> tuple:
         branches = None if self.branches is None else frozenset(self.branches)
-        return (self.forced, self.rewrites, branches, self.bare_in, self.bare_new, self.bare_also,
+        return (self.forced, self.rewrites, self.prunes, branches, self.bare_in, self.bare_new,
+                self.bare_also,
                 self.unknown, self.made_up, self.nested, self.current, self.configured,
                 self.mapped, self.mode, self.bare_check, self.alt_new, self.alt_also,
                 self.alt_unknown, self.upstreams_set, self.anonymous, self.alias,
@@ -1739,6 +1742,7 @@ def push_of(git: Git) -> Push | None:
                 push.branches = None
             if name in PUSH_REWRITES:
                 push.rewrites = True
+                push.prunes = push.prunes or name != "--delete"
                 if name in {"--prune", "--mirror"}:
                     push.branches = None  # Whatever the remote has that this side has not.
             valued = name in PUSH_VALUED and "=" not in word
@@ -1746,7 +1750,7 @@ def push_of(git: Git) -> Push | None:
         if word.startswith("-") and len(word) > 1:
             for at, letter in enumerate(word[1:], 1):
                 if letter == "o":  # `-o <option>`, or `-o<option>`: the rest is its value.
-                    push.rewrites = True
+                    push.rewrites = push.prunes = True
                     valued = at == len(word) - 1
                     break
                 push.forced = push.forced or letter == "f"
@@ -1755,6 +1759,7 @@ def push_of(git: Git) -> Push | None:
             continue
         positional.append(word)
     push.rewrites = push.rewrites or deleting or "push.pushoption" in git.config
+    push.prunes = push.prunes or "push.pushoption" in git.config
     push.remote, push.folder = (positional[0] if positional else ""), git.folder
     push.redirected = git.elsewhere or any(
         key.startswith(("url.", "remote.", "branch.")) for key in git.config
@@ -1769,7 +1774,7 @@ def push_of(git: Git) -> Push | None:
     # variable that holds it, names no branch of its own).
     heads = read_refspecs(push, [*positional[1:], *refspecs], git)
     if dry:
-        push.rewrites = False
+        push.rewrites = push.prunes = False
         return push  # It updates nothing.
     configured = len(positional) <= 1 and not tags
     if deleting or refspecs:
@@ -1881,6 +1886,7 @@ def send_pack(git: Git) -> Push:
             if name in {"--all", "--mirror"}:
                 push.branches = None
             push.rewrites = push.rewrites or name in {"--mirror", "--push-option"}
+            push.prunes = push.prunes or name in {"--mirror", "--push-option"}
             dry = dry or name in {"--dry-run", "-n"}
             push.unknown = push.unknown or name == "--stdin"
             valued = name in SEND_PACK_VALUED and "=" not in word
@@ -7417,6 +7423,8 @@ API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
         ("*", r"gists(?:/.*)?", "writing a gist (public, or seen by anyone with its link)"),
     )
 )  # fmt: skip
+# A branch or tag deleted (DELETE): at once in a repository the worker's own (deletes_its_own).
+API_REF_DELETED = re.compile(rf"{APIREPO}/git/refs/(?:heads|tags)/.+")
 # PATCH repos/{owner}/{repo}: the fields that run at once.
 REPO_API_FREE = frozenset({
     "description", "homepage", "has_issues", "has_projects", "has_wiki", "has_discussions",
@@ -7530,6 +7538,8 @@ def api_write_refusal(
     for methods, pattern, kind in API_KINDS:
         if method in methods and pattern.fullmatch(path):
             return api_kind_refusal(kind, path, api_fields(fields), body, unsaid)
+    if method == "DELETE" and API_REF_DELETED.fullmatch(path) and repo_is_own(api_repo(path)):
+        return None  # (0.1.77, R7: in a repository the task created, as a push's deletion.)
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
             return gated(said)
@@ -11711,7 +11721,11 @@ def floor_pushes(command: str, cwd: str, own: frozenset[str], said: str) -> str 
     forced = forced_elsewhere(command, cwd, own, says=lambda _: floor_force(said), found=found)
     if forced and (reason := gated(FORCE_ELSEWHERE)):
         return reason
-    rewrites, rewrite_said = (lambda push: push.rewrites), (lambda _: floor_rewrite(said))
+    added = line_remotes(command)
+    rewrites, rewrite_said = (
+        (lambda push: push.rewrites and not deletes_its_own(push, added)),
+        (lambda _: floor_rewrite(said)),
+    )
     if forced_elsewhere(command, cwd, own, rewrites, rewrite_said, found) and (
         reason := gated(REWRITE)
     ):
@@ -11719,6 +11733,13 @@ def floor_pushes(command: str, cwd: str, own: frozenset[str], said: str) -> str 
     if pushes_unknown(command, cwd):
         return UNREADABLE_PUSH
     return None
+
+
+def deletes_its_own(push: Push, added: dict[str, tuple[str, str]]) -> bool:
+    """Whether a push's rewrite is only deleting the branches or tags it names (no `--prune`,
+    `--mirror` or push options) in a repository the worker's own (repo_is_own): 0.1.77, the
+    friction review's R7, as its main there runs at once."""
+    return push.rewrites and not push.prunes and repo_is_own(push_repo(push, added))
 
 
 def forced_elsewhere(

@@ -43,6 +43,11 @@
   elsewhere). A line that names a `.git` replaced, copies a folder over the checkout or writes
   git's configuration waits as before. What a test, a build or another program writes isn't
   read, as with a script: the floor reads command lines, and the OS sandbox contains the rest.
+- **Deleting a branch or a tag in a repository the task created runs at once.** There,
+  `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or `gh api -X DELETE
+  repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a push to its `main`
+  runs at once. Pruning, mirroring and push options there, and deleting a branch that isn't the
+  worker's own anywhere else, still wait.
 
 ## 0.1.76 (2026-12-17)
 

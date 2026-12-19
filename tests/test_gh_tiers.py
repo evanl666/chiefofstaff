@@ -2146,6 +2146,49 @@ def test_a_new_repositorys_first_push_runs_at_once_where_it_adds_the_remote(tmp_
     assert floor(INIT_FREE[0], empty, repos=("evanl666/america-life",)) is None
 
 
+# 0.1.77 (the friction review, R7): in a repository the task created, deleting a branch or a tag
+# runs at once, by a push or through gh api, as a push to its main does. Pruning, mirroring and
+# push options there, and a deletion of a branch not the worker's own in any other repository,
+# still wait for the owner's OK (REWRITE).
+DELETED_IN_ITS_OWN = [
+    "git push origin --delete old-feature",
+    "git push --delete origin old-feature v1.0",
+    "git push -d origin old-feature",
+    "git push origin :old-feature",
+    "git push origin :refs/tags/v1.0",
+    "git push origin --delete refs/tags/v1.0",
+    "git push https://github.com/evanl666/america-life.git --delete old-feature",
+    "gh api -X DELETE repos/evanl666/america-life/git/refs/heads/old-feature",
+    "gh api -X DELETE repos/evanl666/america-life/git/refs/tags/v1.0",
+]
+REWRITTEN_IN_ITS_OWN = [
+    "git push --mirror origin",
+    "git push -o ci.skip origin old-feature",
+    "git push --prune origin old-feature",
+    "git push https://github.com/acme/prod.git --delete old-feature",
+    "gh api -X DELETE repos/acme/prod/git/refs/heads/old-feature",
+    "gh api -X PATCH repos/evanl666/america-life/git/refs/heads/old-feature -f sha=abc"
+    " -F force=true",
+]
+
+
+@pytest.mark.parametrize("command", DELETED_IN_ITS_OWN)
+def test_a_branch_or_tag_deleted_in_a_repository_its_task_created_runs_at_once(command, created):
+    assert floor(command, created, repos=("evanl666/america-life",)) is None, command
+
+
+@pytest.mark.parametrize("command", REWRITTEN_IN_ITS_OWN)
+def test_a_prune_a_mirror_or_a_deletion_elsewhere_still_waits(command, created):
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
+@pytest.mark.parametrize("command", DELETED_IN_ITS_OWN)
+def test_a_deletion_in_a_repository_its_task_didnt_create_still_waits(command, created):
+    reason = floor(command, created)
+    assert isinstance(reason, policy.Gated), (command, reason)
+
+
 # 0.1.76 (the Copilot lane, live): the same first push after a `cd` into the new folder was held
 # ("a repository your tasks didn't create"): a remote a line adds where its push runs, its `cd`s
 # all before its git, is read as without them. One it may add elsewhere still holds the push.
