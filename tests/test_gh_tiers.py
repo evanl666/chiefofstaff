@@ -3851,6 +3851,40 @@ async def test_dont_allow_tells_the_worker_and_asks_no_more(tmp_path):
     assert later and WAITING in later and len(cards(harness, worker)) == 1, later
 
 
+# 0.1.78 (wording): what the owner didn't allow, asked again within half an hour, was refused in
+# its card's words, which speak of the worker to the owner ("writing outside its folders (this
+# worker asks first)"). The worker is told in its own words what it is, that the owner didn't
+# allow it on its card (the card cited), not to try it again nor the same by other means, and to
+# ask them in its report or find a way that doesn't need it; not that it waits for them.
+async def test_what_the_owner_didnt_allow_is_refused_again_in_the_workers_words(tmp_path):
+    harness, runtime, [info] = await started(tmp_path, yolo=False)
+    worker = info["session_id"]
+    folder = harness.store.session(worker)["cwd"]
+    write = SimpleNamespace(kind="write", file_name="/etc/hosts", resolved_path="/etc/hosts")
+
+    async def refused() -> str:
+        decision = await runtime.events.on_permission(write, {"session_id": worker})
+        assert decision.kind == "reject", decision
+        return decision.feedback
+
+    first = await refused()
+    assert WAITING in first, first
+    [card] = cards(harness, worker)
+    assert card["target"]["what"] == "writing outside its folders (this worker asks first)"
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+    again = await refused()
+    assert not cards(harness, worker), "no card again"
+    assert again.startswith(f"Denied: writing outside your working directory ({folder})"), again
+    assert "(you ask first). The owner didn't allow this on its card " in again, again
+    assert f"(card {card['id']})" in again, again
+    for owners in ("its folders", "this worker"):
+        assert owners not in again, (owners, again)
+    assert "don't try it again unless they ask you to" in again, again
+    assert "ask them in your report" in again and "find a way that doesn't need it" in again
+    assert WAITING not in again and "the card is how they answer" not in again, again
+
+
 async def test_what_never_runs_gets_no_card_and_no_grant_lifts_it(tmp_path):
     harness, runtime, [info] = await started(tmp_path)
     worker = info["session_id"]

@@ -68,9 +68,12 @@ NOT_ALLOWED = (
 # What the owner's chat says of their answer (on its card, or their yes in chat).
 YOU_ALLOWED = "You allowed once: `{command}`"
 YOU_DID_NOT = "You didn't allow: `{command}`"
+# What follows a refusal's own words, in place of their wait for the owner's OK (FLOOR_WAIT),
+# when the worker asks again for what they didn't allow (declined).
 DECLINED = (
-    "Denied: {reason}. The owner didn't allow this command (card {card}): don't run it again "
-    "unless they ask you to."
+    "The owner didn't allow this on its card (card {card}): don't try it again unless they ask "
+    "you to, nor do the same by other means. If your task still needs it, ask them in your "
+    "report; else find a way that doesn't need it."
 )
 SEVERAL_OWNER = (
     "{count} commands wait for your OK, so a yes in chat can't tell which: nothing was allowed. "
@@ -171,6 +174,15 @@ def first_line(command: str) -> str:
     lines = visible(command).split("\n")
     line = lines[0][:300] + ("…" if len(lines[0]) > 300 else "")
     return line + (" …" if len(lines) > 1 else "")
+
+
+def declined(refused: str, card: str) -> str:
+    """What a worker is told as it asks again for what the owner didn't allow (on `card`): its
+    refusal's own words of what it is (never its card's, which speak of it to the owner), then
+    that they said no there, in place of the wait for their OK and what came after it (a way to
+    send it without a card, say: not for what they said no to)."""
+    head = refused.split(FLOOR_WAIT.format(card=""), 1)[0].rstrip()
+    return f"{head} {DECLINED.format(card=card)}"
 
 
 class Approvals:
@@ -326,7 +338,7 @@ class Approvals:
         if key is None:
             return str(refusal)
         if no := self.granted(row, request, allowed=False):
-            return DECLINED.format(reason=refusal.reason, card=no["draft"])
+            return declined(str(refusal), no["draft"])
         words = words_digest(refusal.says)
         draft = next(
             (
