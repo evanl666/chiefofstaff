@@ -2191,25 +2191,29 @@ half an hour. This tier is:
   merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a
   transfer or an archive;
 - editing a PR its tasks didn't open (since 0.1.77): `gh pr edit` of any other (one its tasks
-  opened, or of a repository they created, named by its URL, its number with `--repo` or alone in
-  the line's folder, or the PR of its own branch, runs at once), and its title, body or base through
-  GitHub's API (a `PATCH` of it but its state alone) or MCP server (`update_pull_request`);
-  GraphQL's `updatePullRequest`, which names a PR by its node, whichever it is;
+  opened, or of a repository they created, named by its URL, its number with `--repo`, or alone in
+  the line's folder, GH_REPO's when a line gives it, or the PR of its own branch, runs at once), and
+  its title, body or base through GitHub's API (a `PATCH` of it but its state alone) or MCP server
+  (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by its node, whichever it
+  is;
 - publishing as you (since 0.1.77): a package or an image put on a registry (`npm publish`, and
   pnpm's, yarn's and bun's, `docker` or `podman push` and a build given `--push`, `twine upload`,
   `uv publish`, `poetry publish`, `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`,
-  `mvn deploy`, `gradle publish`; release tools: `semantic-release`, `release-it`,
+  `mvn deploy`, `gradle publish`, `rake release`, `dart` or `flutter pub publish`,
+  `maturin publish`, `sbt publish`, `cargo release --execute`, `lein deploy`, `crane` or
+  `oras push`, `snapcraft upload`; release tools: `semantic-release`, `release-it`,
   `goreleaser release`, `np`, `changeset publish`, `lerna publish`, `nx release`), read past `npx`,
   `pnpm dlx`, `uvx`, `uv run` or `python -m`, or what is published changed (`npm unpublish`,
   `deprecate`, `dist-tag add`, `owner add`, `cargo yank`, `gem yank`). A dry run runs (`--dry-run`
-  where the tool has one, `goreleaser --snapshot`, `np --preview`), and a package's own script
-  (`npm run release`, `make publish`) isn't read, as any script;
+  where the tool has one, on: `--dry-run false` is a publish; `goreleaser --snapshot`,
+  `np --preview`), as does a tool's `--help`, and a package's own script (`npm run release`,
+  `make publish`) isn't read, as any script;
 - deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
   top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
   `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. A folder in it runs as
-  before; a line that names its dotfiles (`rm -rf ~/.*`) or hands it whole to another program
-  (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as reading your credentials
-  (below);
+  before, as does removing empty folders (`find ~ -type d -empty -delete`); a line that names its
+  dotfiles (`rm -rf ~/.*`) or hands it whole to another program (`find ~ -exec rm`, `| xargs rm`,
+  `rsync --delete … ~/`) is refused, as deleting your credentials (below);
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
@@ -2273,18 +2277,21 @@ instead, and a package manager's command under a name the line doesn't set (`$PK
 `source <(npm completion)`) runs, as a script does (since 0.1.77); so does a line too long to read
 in time (over 500,000 characters: a big heredoc writing a file), unless its text names gh, a push,
 git's configuration, the environment printed (`env` alone or by its path, `env -0`, `ps eww`), a
-credential or a file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.npmrc`…), a package
-published or a release tool (`semantic-release`, `goreleaser`, `np`), or the home folder deleted
-(`rm`, `find … -delete`, `rmtree`): then it is refused, to be split into shorter commands. A line
-nested too deep to read is refused, whatever it names. The floor reads command lines, not scripts or
-the files they write (into `.git`, a hooks folder or git's global configuration too): the OS sandbox
-is what contains those. A function's body and an alias's value the line defines are read as the
-commands they run, by every tier (`f() { … }`, `function f { … }`, zsh's `function f g { … }`,
-`function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and zsh's `aliases` and
-`functions` set to code); one it can't read whole is refused. An alias that names gh is refused as
-it is written, made by `alias` or by setting bash's `BASH_ALIASES` (`BASH_ALIASES[g]='gh auth'`,
-then `g token`). Quoted shell words and heredocs don't exempt a command from inspection; for literal
-examples in documentation, the agent's file edit tool in a writable checkout is used instead.
+credential or a file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.npmrc`…), a publish by
+its plain words (`publish`, `upload`, `semantic-release`, `goreleaser`, `np`), or a deletion naming
+the home folder (`rm`, `find … -delete` or `rmtree` with `~`, `$HOME` or its path): then it is
+refused, to be split into shorter commands. The publishing and home-deletion cards' other forms
+(`mvn deploy`, `npm unpublish`, `docker build --push`, `rm -rf /*`) aren't read in such a line, as
+in a script. A line nested too deep to read is refused, whatever it names. The floor reads command
+lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
+configuration too): the OS sandbox is what contains those. A function's body and an alias's value
+the line defines are read as the commands they run, by every tier (`f() { … }`, `function f { … }`,
+zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and
+zsh's `aliases` and `functions` set to code); one it can't read whole is refused. An alias that
+names gh is refused as it is written, made by `alias` or by setting bash's `BASH_ALIASES`
+(`BASH_ALIASES[g]='gh auth'`, then `g token`). Quoted shell words and heredocs don't exempt a
+command from inspection; for literal examples in documentation, the agent's file edit tool in a
+writable checkout is used instead.
 
 **Merging** is ordinary work since 0.1.73: a worker merges any PR its task needs merged, and the
 Router may ask one to. GitHub's protection of the branch still decides: a PR whose rules require a

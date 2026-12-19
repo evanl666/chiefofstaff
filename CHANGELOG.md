@@ -40,15 +40,20 @@
   runs at once. Now such a push waits only where the line's own words may point git elsewhere first:
   `PATH`, `HOME` or `GIT_…` set, an upstream set (`git branch -u`, `checkout -t`), or git beyond its
   ordinary work (`clone`, `symbolic-ref`, `update-ref`, an `init` that puts its `.git` elsewhere). A
-  line that names a `.git` replaced, copies a folder over the checkout or writes git's configuration
-  waits as before. What a test, a build or another program writes isn't read, as with a script: the
+  line that names a `.git` replaced (by a pattern, braces or a variable that may be one too:
+  `.[g]it`, `.gi{t,}`, `$g`), moves or links another folder over the checkout itself, copies a
+  folder over it or writes git's configuration waits as before; an inline program or an archive tool
+  but tar, unzip and the like isn't read, as with a script. `git push --repo=<repository>` is read
+  as a push to that repository, as git does when no word names one (it was read as the folder's own,
+  on 0.1.76 too). What a test, a build or another program writes isn't read, as with a script: the
   floor reads command lines, and the OS sandbox contains the rest.
 - **Deleting a branch or a tag in a repository the task created runs at once.** There,
   `git push origin --delete old-feature`, `git push origin :refs/tags/v1.0` or
   `gh api -X DELETE repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a
   push to its `main` runs at once. Pruning, mirroring and push options there, a repository of that
   name on another host than github.com, and deleting a branch that isn't the worker's own anywhere
-  else, still wait.
+  else, still wait. gh's `{owner}/{repo}` is read as gh fills it in: GH_REPO's first (an earlier
+  line's `export GH_REPO=…` too), the folder's without it.
 - **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl …)`
   and other code a shell is fed that the floor can't read (`source <(npm completion)`) were refused
   in every mode. They run now, as a script does, unless the line names gh, a push, git's
@@ -58,10 +63,13 @@
 - **A long generated line runs.** A command line too long for the floor to read (over 500,000
   characters: a big heredoc writing a file) was refused in every mode, with "split it into shorter
   commands". It runs now, as a script does, unless its text names gh, a push, git's configuration,
-  the environment printed, a credential or a file that keeps one, a package published or a release
-  tool, or the home folder deleted; such a line is still refused, to be written plainly. A line
-  nested too deep to read is refused as before, whatever it names. (With *Ask first*, a line over
-  500,000 characters is still refused.)
+  the environment printed, a credential or a file that keeps one, a publish by its plain words
+  (`publish`, `upload`, `semantic-release`, `goreleaser`, `np`), or a deletion naming the home
+  folder (`rm`, `find … -delete` or `rmtree` with `~`, `$HOME` or its path); such a line is still
+  refused, to be written plainly. The new cards' other forms (`mvn deploy`, `npm unpublish`,
+  `docker build --push`, `rm -rf /*`) aren't read in such a line, as in a script. A line nested too
+  deep to read is refused as before, whatever it names. (With *Ask first*, a line over 500,000
+  characters is still refused.)
 - **`env | grep '^PATH='` runs.** The environment filtered to variables named whole
   (`env | grep '^PATH='`, `printenv | grep -E '^(PATH|HOME)='`) and a token's variable only tested
   for being set (`test -n "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the
@@ -102,28 +110,32 @@
   api".
 - **Publishing as you waits on a card, in every mode.** `npm publish` (and pnpm's, yarn's, bun's),
   `docker push` and a build given `--push`, `twine upload`, `uv publish`, `poetry publish`,
-  `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`, `mvn deploy`, `gradle publish` and
+  `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`, `mvn deploy`, `gradle publish`,
+  `rake release`, `dart`/`flutter pub publish`, `maturin publish`, `sbt publish` and the like, and
   release tools (`semantic-release`, `release-it`, `goreleaser`, `np`, `changeset publish`,
   `lerna publish`, `nx release`) ran at once with yolo, though the registry's account is yours. They
   wait for your OK on a card now, with *Ask first* too, read past `npx`, `pnpm dlx`, `uvx`, `uv run`
   and `python -m`; so do unpublishing, deprecating or yanking a package and changing its tags or
-  owners. A dry run (`npm publish --dry-run`, `goreleaser --snapshot`) runs, and a package's own
-  script (`npm run release`) isn't read, as any script.
+  owners. A dry run (`npm publish --dry-run`, `goreleaser --snapshot`; its switch on:
+  `--dry-run false` is a publish) and a tool's `--help` run, and a package's own script
+  (`npm run release`) isn't read, as any script.
 - **Deleting your home folder waits on a card, in every mode.** `rm -rf ~`, `rm -rf "$HOME"`,
   `rm -rf ~/*`, `rm -rf /`, `cd ~ && rm -rf *`, `find ~ -mindepth 1 -delete` and Python's `rmtree`
   of it in `-c` code ran at once with yolo (with *Ask first*, only `rm -r` of exactly `/`, `~` or
   `$HOME` asked). They wait for your OK now, however the line writes the home folder (its path,
-  `${HOME:?}`, `~/..`) and after a `cd`. A folder in it runs as before; naming its dotfiles
-  (`rm -rf ~/.*`) or handing it whole to another program (`find ~ -exec rm`, `rsync --delete … ~/`)
-  stays refused, as reaching your credentials.
+  `${HOME:?}`, `~/..`) and after a `cd`. A folder in it runs as before, as does removing empty
+  folders (`find ~ -type d -empty -delete`); naming its dotfiles (`rm -rf ~/.*`) or handing it whole
+  to another program (`find ~ -exec rm`, `rsync --delete … ~/`) stays refused, as deleting your
+  credentials.
 - **Editing another's PR waits on a card; your own runs.** `gh pr edit` ran at once on any PR. It
   runs at once on a PR its tasks opened (named by its URL, its number with `--repo` or alone in its
-  folder, or the PR of its own branch) or of a repository they created, and waits for your OK on any
-  other, as does a change of another's title, body or base through GitHub's API (a `PATCH` of the
-  PR; its state alone, a close or a reopen, runs) or MCP server (`update_pull_request`); GraphQL's
-  `updatePullRequest`, which names a PR by its node, waits. Labels and reviewers keep running at
-  once through the API and the MCP server. A private `gh repo create` runs at once and becomes the
-  task's own, and CI (`gh run`, `gh workflow`) runs at once, in either mode, as before.
+  folder, GH_REPO's when a line gives it, or the PR of its own branch) or of a repository they
+  created, and waits for your OK on any other, as does a change of another's title, body or base
+  through GitHub's API (a `PATCH` of the PR; its state alone, a close or a reopen, runs) or MCP
+  server (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by its node,
+  waits. Labels and reviewers keep running at once through the API and the MCP server. A private
+  `gh repo create` runs at once and becomes the task's own, and CI (`gh run`, `gh workflow`) runs at
+  once, in either mode, as before.
 - **A push after a `.git` copied into the checkout waits on a card.**
   `cp -r ../prod/.git . && git push` (or a folder copied over the checkout,
   `rsync -a ../template/ .`, an archive extracted there, then a push that names no branch or `HEAD`)
