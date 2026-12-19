@@ -5,7 +5,7 @@ In short: be kind, assume good intent, critique ideas rather than people, and ma
 newcomers. Harassment and personal attacks are not tolerated, in issues, pull requests,
 discussions or anywhere the project is represented.
 
-Report unacceptable behavior privately to the maintainers through GitHub (the
-"Report content" option, or a private security advisory for anything sensitive). Reports are
+Report unacceptable behavior privately to the maintainer at
+[liut9012@outlook.com](mailto:liut9012@outlook.com), or through GitHub's "Report content" option. Reports are
 handled confidentially; maintainers may remove content and block participants who break this
 code.

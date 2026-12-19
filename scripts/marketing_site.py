@@ -417,7 +417,7 @@ LANGUAGE_PAIRS = (
 )
 
 
-def render(page: Page, version: str) -> str:
+def render(page: Page, version: str, contact_email: str) -> str:
     """Render reviewed HTML with escaped metadata and links relative to the page depth."""
     prefix = "../" * page.path.count("/") or "./"
     canonical = BASE_URL + page.path
@@ -435,6 +435,7 @@ def render(page: Page, version: str) -> str:
             "softwareVersion": version,
             "license": REPO_URL + "/blob/main/LICENSE",
             "downloadUrl": "https://pypi.org/project/chiefofstaff/",
+            "maintainer": {"@type": "Person", "name": "evanl666", "email": contact_email},
         },
         ensure_ascii=False,
     ).replace("<", "\\u003c")
@@ -495,6 +496,7 @@ def render(page: Page, version: str) -> str:
 <div><a href="@/{install_path}">{"安装" if chinese else "Install"}</a><a href="@/guides/">{nav[0]}{"（英文）" if chinese else ""}</a>
 <a href="{REPO_URL}">GitHub</a><a href="https://pypi.org/project/chiefofstaff/">PyPI</a>
 <a href="{REPO_URL}/blob/main/SECURITY.md">{"安全说明" if chinese else "Security"}</a></div>
+<p><a href="mailto:{html.escape(contact_email, quote=True)}">{"联系" if chinese else "Contact"}: {html.escape(contact_email)}</a></p>
 <p class="fine">MIT · {"早期版本 0.1 · 单个用户 · 无遥测" if chinese else "Early 0.1 · One owner · No telemetry"}</p>
 <p class="fine">{"独立项目，与 GitHub、OpenAI、Anthropic 无关联。" if chinese else "Independent project. Not affiliated with GitHub, OpenAI or Anthropic."}</p></footer>
 </body></html>
@@ -504,7 +506,9 @@ def render(page: Page, version: str) -> str:
 def build(out: pathlib.Path) -> None:
     """Add product pages, discovery files and local assets to an existing build directory."""
     with (ROOT / "pyproject.toml").open("rb") as source:
-        version = tomllib.load(source)["project"]["version"]
+        project = tomllib.load(source)["project"]
+    version = project["version"]
+    contact_email = project["maintainers"][0]["email"]
     assets = out / "assets"
     assets.mkdir(exist_ok=True)
     for name in ASSETS:
@@ -515,7 +519,9 @@ def build(out: pathlib.Path) -> None:
     for page in PAGES:
         directory = out / page.path
         directory.mkdir(parents=True, exist_ok=True)
-        (directory / "index.html").write_text(render(page, version), encoding="utf-8")
+        (directory / "index.html").write_text(
+            render(page, version, contact_email), encoding="utf-8"
+        )
     namespace = "http://www.sitemaps.org/schemas/sitemap/0.9"
     ET.register_namespace("", namespace)
     sitemap = ET.Element(f"{{{namespace}}}urlset")
@@ -543,6 +549,7 @@ def build(out: pathlib.Path) -> None:
             "",
             "## Source of truth",
             "",
+            f"- Maintainer contact: {contact_email}",
             f"- [Source]({REPO_URL})",
             f"- [Full guide]({GUIDE_URL})",
             "- [PyPI](https://pypi.org/project/chiefofstaff/)",

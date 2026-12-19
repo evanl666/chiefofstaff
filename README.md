@@ -21,7 +21,7 @@
 
 <p align="center"><b>English</b> · <a href="https://github.com/evanl666/chiefofstaff/blob/main/README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://chiefofstaff-agent.com/">Website</a> · <a href="https://chiefofstaff-agent.com/install/">Get started</a> · <a href="https://chiefofstaff-agent.com/guides/">Practical guides</a></p>
+<p align="center"><a href="https://chiefofstaff-agent.com/">Website</a> · <a href="https://chiefofstaff-agent.com/install/">Get started</a> · <a href="https://chiefofstaff-agent.com/guides/">Practical guides</a> · <a href="mailto:liut9012@outlook.com">Contact</a></p>
 
 <p align="center">
   <picture>

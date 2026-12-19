@@ -15,6 +15,7 @@ import http.server
 import json
 import pathlib
 import threading
+import tomllib
 import urllib.parse
 import xml.etree.ElementTree as ET
 
@@ -81,6 +82,9 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
     sitemap = ET.parse(folder / "sitemap.xml")  # noqa: S314 — locally generated XML
     urls = {element.text for element in sitemap.iter() if element.tag.endswith("}loc")}
     expected = {marketing_site.BASE_URL + page.path for page in marketing_site.PAGES}
+    with (ROOT / "pyproject.toml").open("rb") as source:
+        contact_email = tomllib.load(source)["project"]["maintainers"][0]["email"]
+    assert contact_email in (folder / "llms.txt").read_text()
     assert urls == expected, "Sitemap must include public pages, not shared reports"
     assert f"Sitemap: {marketing_site.BASE_URL}sitemap.xml" in (folder / "robots.txt").read_text()
     assert "noindex" in (folder / "s" / "index.html").read_text()
@@ -137,6 +141,8 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
                 assert page.locator('meta[name="description"]').get_attribute("content")
                 schema = json.loads(page.locator('script[type="application/ld+json"]').inner_text())
                 assert schema["name"] == "Chief of Staff" and schema["softwareVersion"]
+                assert schema["maintainer"]["email"] == contact_email
+                assert page.locator(f'footer a[href="mailto:{contact_email}"]').count() == 1
                 check_links(page, folder, origin)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
                     f"Horizontal overflow: {item.path} at {width}px"

@@ -11,6 +11,9 @@ and exactly where it stops, is in [Reference → Security details](docs/referenc
 Report vulnerabilities privately through GitHub: **Security → Report a vulnerability** on this
 repository. Please don't open a public issue. You will get an answer within a week.
 
+You can also contact the maintainer privately at
+[liut9012@outlook.com](mailto:liut9012@outlook.com).
+
 ## Threat model
 
 What is at stake:
