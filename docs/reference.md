@@ -2831,14 +2831,15 @@ the model.
   every resume) or assisted, which approve commands without asking. A worker whose mode Copilot
   won't confirm doesn't open. Copilot still runs its own read-only commands unasked; one of those
   that the floor or the private-files check refuses stops the worker's turn, saying so.
-- **The floor** is a check on each command and MCP call of every worker, before its mode is
-  looked at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are
-  read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off
-  and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What runs
-  without asking](#what-runs-without-asking). It reads commands as text: a line it can't read is
-  refused as it is written, but it is a best effort, not a sandbox, and an agent determined to
-  evade it can. What a command does through another program (`curl` to GitHub's API with a token,
-  a script), or a Codex rule of yours that lets a command run unasked, is not read.
+- **The floor** is a check on each command and MCP call of every worker, before its mode is looked
+  at, on Copilot, Codex and Claude Code. Quotes and backslashes in a command's name are read
+  through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps are off and
+  GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What runs without
+  asking](#what-runs-without-asking). It reads commands as text: a line it can't read is refused as
+  it is written where it names gh, a push, git's configuration or a credential (others run, as a
+  script does), but it is a best effort, not a sandbox, and an agent determined to evade it can.
+  What a command does through another program (`curl` to GitHub's API with a token, a script), or a
+  Codex rule of yours that lets a command run unasked, is not read.
 - **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
   next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
   records a grant for that exact command (runs of spaces aside; a no-break space or any other
