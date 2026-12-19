@@ -74,9 +74,9 @@
   else, still wait. gh's `{owner}/{repo}` is read as gh fills it in: GH_REPO's first (an earlier
   line's `export GH_REPO=…` too), else the one a `gh repo set-default <repo> &&` before it names,
   else the folder's, from its remotes as they are before the line runs; not known in a line that may
-  change them before its gh runs (a remote added or set, git's configuration written, `GIT_DIR` or
-  `HOME` set for gh or exported, a `.git` swapped; written after a gh that runs later, in the
-  background or a trap, too).
+  change them before its gh runs (a remote added or set, a URL rewritten, a file of git's
+  configuration written, `GIT_DIR` or `HOME` set for gh or exported, a `.git` swapped; written after
+  a gh that runs later, in the background or a trap, too).
 - **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl …)`
   and other code a shell is fed that the floor can't read (`source <(npm completion)`) were refused
   in every mode. They run now, as a script does, unless the line names gh, a push, git's
