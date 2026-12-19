@@ -9270,7 +9270,7 @@ FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 WHOLE_NAMES = SEARCHES | WHOLE_READERS | ARCHIVERS | {"find", "cp", "scp", "pax", "git"}
 ENV_PRINTED = (
     "printing the environment, where the owner's tokens may be (`env`, `printenv`, `export -p`, "
-    "`$GH_TOKEN`)"
+    "`$GH_TOKEN`); a variable by its name runs (`printenv PATH`, `env | grep PATH`)"
 )
 GIT_TRACE_SHOWN = (
     "git's trace with what it hides shown (GIT_TRACE_REDACT off: its headers, a token)"
@@ -9290,10 +9290,53 @@ PROC_PATH = re.compile(r"/pro(?:c|[*?]|\[[^\]/\s]*\])/+(?:[^\s/'\";&|<>()]+/+)*(
 INDIRECT = re.compile(r"\$\{(?:!\w+[}:#%/^,]|\([^()P]*P[^()]*\))")
 SECRET_WORD = re.compile(r"TOKEN|SECRET|PASSW|KEY|CREDENTIAL|AUTH")
 SECRET_NAME = re.compile(r"TOKEN|SECRET|PASSW|KEY\b|CREDENTIAL|AUTH", re.IGNORECASE)
+# 0.1.77 (the friction review, R5): the environment filtered to the variables a literal name
+# matches (`env | grep PATH`, `printenv | grep -i proxy`), the whole line, runs (env_filtered):
+# one that names no secret (SECRET_NAME) and is part of the name of none these tools keep there
+# (SECRET_VARIABLES: `grep GITHUB` prints GITHUB_TOKEN, `grep HOME` HOMEBREW_GITHUB_API_TOKEN),
+# unless it matches whole names only (`-w`, `NAME=`); no `-v`, context lines or patterns.
+ENV_FILTERED = re.compile(
+    r"\s*(?:env|printenv)\s*\|\s*(?:sort\s*\|\s*)?grep((?:\s+(?:-[A-Za-z]+|--color(?:=\w+)?))*)"
+    r"\s+(['\"]?)(\^?)([A-Za-z_][A-Za-z0-9_]*)(=?)\2"
+    r"(?:\s*\|\s*(?:sort|head(?:\s+-n?\s*\d+)?|wc\s+-l))?\s*"
+)
+FILTER_LETTERS = frozenset("iwFEcnoqse")
+SECRET_VARIABLES = tuple(
+    "GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN COPILOT_GITHUB_TOKEN "
+    "HOMEBREW_GITHUB_API_TOKEN GITHUB_PAT NPM_TOKEN NODE_AUTH_TOKEN YARN_NPM_AUTH_TOKEN "
+    "OPENAI_API_KEY ANTHROPIC_API_KEY CLAUDE_CODE_OAUTH_TOKEN AWS_ACCESS_KEY_ID "
+    "AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN GOOGLE_API_KEY GEMINI_API_KEY AZURE_OPENAI_API_KEY "
+    "HF_TOKEN HUGGING_FACE_HUB_TOKEN SLACK_BOT_TOKEN SLACK_TOKEN DOCKER_PASSWORD "
+    "CARGO_REGISTRY_TOKEN TWINE_PASSWORD PYPI_TOKEN UV_PUBLISH_TOKEN GEM_HOST_API_KEY "
+    "SENTRY_AUTH_TOKEN STRIPE_SECRET_KEY CHIEFOFSTAFF_RESTART_TOKEN".lower().split()
+)
+# A token's variable only tested for being set (`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}"
+# ]`) prints nothing (R5): read as not named, in a line that traces nothing (TRACED: bash's
+# `-x` would print it).
+TOKEN_TESTED = re.compile(
+    r"(?:\btest|\[\[?)\s+(?:!\s+)?-[nz]\s+([\"']?)\$\{?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN"
+    r"(?::?[-+=?][^}\"'\s]*)?\}?\1(?=[\s;&|)\]]|$)"
+)
+TRACED = re.compile(r"(?<![\w-])-\w*x|xtrace|verbose|\bPS4\b|\bset\s+-\w*v", re.IGNORECASE)
 # (git's redaction on: one of these values; any other, an empty one or a variable's, may be off.)
 TRACE_UNREDACTED = re.compile(r"GIT_TRACE_REDACT=(?!(?:1|true|yes|on)$)", re.IGNORECASE)
 # What a line hands the names find prints on to, to read: xargs's command, cpio's or pax's archive.
 XARGS = re.compile(r"\b(?:xargs|cpio|pax)\b")
+
+
+def env_filtered(line: str) -> bool:
+    """Whether a line only prints the variables a plain name matches (ENV_FILTERED), none a
+    secret's."""
+    found = ENV_FILTERED.fullmatch(line)
+    if not found:
+        return False
+    options, _, _, name, equals = found.groups()
+    if any(
+        word[:2] != "--" and not set(word[1:]) <= FILTER_LETTERS for word in options.split()
+    ) or SECRET_NAME.search(name):
+        return False
+    whole = equals == "=" or any(word[:2] != "--" and "w" in word for word in options.split())
+    return whole or not any(name.lower() in secret for secret in SECRET_VARIABLES)
 
 
 def path_words(words: str) -> bool:
@@ -9323,9 +9366,12 @@ def credential_paths(
     it) read whole or copied (reads_whole: `grep -r … ~/.config`, `find ~/.config … -exec cat`,
     `tar … ~`), the environment or a token in it printed (ENV_PRINTED), git's secrets traced
     (GIT_TRACE_SHOWN)."""
+    if env_filtered(line):
+        return None  # (R5: the variables a plain name matches, none a secret's.)
     unquoted = squashed(line)
     texts = (line, unquoted)
-    if TOKEN_VARIABLE.search(line) or TOKEN_VARIABLE.search(unquoted):
+    named = texts if TRACED.search(line) else tuple(TOKEN_TESTED.sub(" ", text) for text in texts)
+    if any(TOKEN_VARIABLE.search(text) for text in named):
         return ENV_PRINTED
     if "/pro" in line and (proc_environ(line) or proc_environ(unquoted)):
         return ENV_PRINTED  # (Linux's: a process's environment, 0.1.76.)

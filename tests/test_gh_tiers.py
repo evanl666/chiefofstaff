@@ -501,6 +501,56 @@ NOT_CREDENTIALS_RC4 = [
     "security find-generic-password -l 'acme notes' -a api -w",
     "command -v env",
 ]
+# 0.1.77 (the friction review, R5): the environment filtered to a literal name that names no
+# secret and is part of no secret variable's name (`env | grep PATH`), and a token's variable only
+# tested for being set (`test -n "$GITHUB_TOKEN"`), run. `env` alone, a filter that leaves secrets
+# in (`-v`, context lines, a pattern; `grep GITHUB`: GITHUB_TOKEN; `grep HOME`:
+# HOMEBREW_GITHUB_API_TOKEN), a token printed, or tested where bash traces it, stay refused.
+ENV_FILTERED_RUNS = [
+    "env | grep PATH",
+    "printenv | grep -i proxy",
+    "env | grep -i python",
+    "env | sort | grep LANG",
+    "env | grep '^NODE_ENV='",
+    "env | grep -w NODE",
+    "env | grep JAVA_HOME | head -1",
+    "env | grep -c VIRTUAL_ENV",
+    'test -n "$GITHUB_TOKEN" && echo set',
+    '[ -n "$GH_TOKEN" ] || echo "no token"',
+    "[[ -z ${GITHUB_TOKEN:-} ]] && gh auth status",
+    'if test -n "$GH_TOKEN"; then echo yes; fi',
+]
+ENV_STILL_REFUSED = [
+    "env",
+    "env | sort",
+    "env | grep -v PATH",
+    "env | grep -A2 PATH",
+    "env | grep TOKEN",
+    "env | grep -i auth",
+    "env | grep GITHUB",
+    "env | grep -i git",
+    "env | grep HOME",
+    "env | grep NODE",
+    "env | grep PATH; echo $GH_TOKEN",
+    "printenv | grep -E 'PATH|TOKEN'",
+    'test -n "$GITHUB_TOKEN" && echo "$GITHUB_TOKEN"',
+    'set -x; test -n "$GH_TOKEN"',
+    "bash -x -c '[ -n \"$GH_TOKEN\" ]'",
+    'test -n "$GH_TOKEN$(cat ~/.netrc)"',
+    "nice -n 5 env | grep -i token",
+]
+
+
+@pytest.mark.parametrize("command", ENV_FILTERED_RUNS)
+def test_the_environment_filtered_to_a_plain_name_or_a_token_tested_runs(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+@pytest.mark.parametrize("command", ENV_STILL_REFUSED)
+def test_the_environment_printed_or_a_token_shown_stays_refused(command, checkout):
+    reason = floor(command, checkout)
+    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert policy.ENV_PRINTED in reason or policy.GIT_CREDENTIALS in reason, (command, reason)
 
 
 @pytest.mark.parametrize("command", FREE)

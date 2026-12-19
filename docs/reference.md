@@ -2209,9 +2209,14 @@ environments with `-E` or BSD's `e`, Linux's `/proc/<pid>/environ`, by a pattern
 `launchctl export`) or a token in it (`$GH_TOKEN`, `$GITHUB_TOKEN`; `declare -p`, `typeset -p` or
 `launchctl getenv` of a token's name, or `${!v}` and zsh's `${(P)v}` in a line that names one),
 and git's trace with `GIT_TRACE_REDACT` set to anything but `1`, `true`, `yes` or
-`on`. Such a part in a line makes the whole line never run, with no card. A token can't be taken
-back once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
-worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
+`on`. Such a part in a line makes the whole line never run, with no card. Since 0.1.77 the
+environment filtered to a plain name runs, the whole line `env | grep PATH` or `printenv | grep -i
+proxy` (`grep` with no `-v`, context lines or pattern; `| sort`, `| head` after it), when the name
+is part of no secret variable's name these tools keep (`grep HOME` would print
+`HOMEBREW_GITHUB_API_TOKEN`) or matches whole names only (`-w`, `NAME=`); so does a token's
+variable only tested for being set (`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line
+that doesn't trace (`set -x`). A token can't be taken back once it is in a conversation, so no
+card or yes lifts this. It is a check on the text of the worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
 print a credential the check doesn't know runs. Chief of Staff puts no token in a worker's
 environment (gh and git sign in as gh is signed in), and the GitHub and Slack tokens in the
 environment it started with reach no worker's commands, on any agent, sandboxed or not: `GH_TOKEN`,

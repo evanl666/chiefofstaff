@@ -60,6 +60,14 @@
   push, git's configuration, a credential, a package published or a home folder deleted; such a
   line is still refused, to be written plainly. (With *Ask first*, a line over 500,000
   characters is still refused.)
+- **`env | grep PATH` runs.** The environment filtered to a plain name (`env | grep PATH`,
+  `printenv | grep -i proxy`) and a token's variable only tested for being set (`test -n
+  "$GITHUB_TOKEN"`, `[ -z "${GH_TOKEN:-}" ]`) were refused as printing the environment. They run
+  now, when the name is part of no secret variable's name these tools keep (`grep GITHUB` would
+  print `GITHUB_TOKEN`, `grep HOME` `HOMEBREW_GITHUB_API_TOKEN`; `-w` or `NAME=` matches whole
+  names only). `env` alone, `env | sort`, `grep -v`, context lines, a pattern, and a token
+  printed or traced (`set -x`) stay refused, with no card; the refusal now says how to print one
+  variable instead.
 
 ## 0.1.76 (2026-12-17)
 
