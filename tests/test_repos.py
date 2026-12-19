@@ -236,7 +236,8 @@ async def test_the_floor_holds_for_every_worker_yolo_or_not(tmp_path, yolo):
     without the owner's OK: it waits on a card for it. Ordinary work (an issue, closing a PR, a
     merge of any PR: 0.1.73 and Dec 15, the owner's calls) runs at once acting on its own, and
     asks first with Ask first. Its own branch it pushes to, forced too (with Ask first as well
-    since 0.1.77: R3)."""
+    since 0.1.77: R3). Publishing as the owner and deleting the home folder wait on a card in
+    either mode too (0.1.77, the owner's calls)."""
     _, api = published(tmp_path, "api")
     harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=yolo))
     runtime = await harness.connect()
@@ -262,6 +263,9 @@ async def test_the_floor_holds_for_every_worker_yolo_or_not(tmp_path, yolo):
         "gh api repos/o/r/issues/2/comments -f body=x",
         "git push origin main",
         "git push --force origin feature",
+        "npm publish",
+        "docker push ghcr.io/o/r:1.0",
+        "rm -rf ~",
     ):
         reason = await shell(command)
         assert reason and "Waiting for the owner's OK on the card" in reason, command

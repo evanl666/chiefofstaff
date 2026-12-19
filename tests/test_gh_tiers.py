@@ -14,6 +14,7 @@ import importlib
 import json
 import random
 import subprocess
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -983,6 +984,172 @@ def test_ask_firsts_card_for_a_gh_api_write_shows_its_method_and_endpoint(comman
     request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
     reason = policy.permission_denial(row, request)
     assert isinstance(reason, policy.Gated) and shown in reason, (command, reason)
+
+
+# 0.1.77 (the owner's calls): publishing as the owner, a package or an image on a registry
+# whose account is theirs, or what is published changed (unpublished, deprecated, yanked, its
+# tags or its owners), waits for their OK on a card in every mode, read past a package runner;
+# a dry run, a build, a package's own script (`npm run release`, unread as any script) run.
+PUBLISHED = [
+    ("npm publish", "npm publish"),
+    ("npm publish --access public --tag next", "npm publish"),
+    ("npm --registry https://registry.npmjs.org publish", "npm publish"),
+    ("npm publish --dry-run=false", "npm publish"),
+    ("pnpm -r publish --no-git-checks", "pnpm publish"),
+    ("yarn npm publish", "yarn npm publish"),
+    ("bun publish", "bun publish"),
+    ("npm test && npm publish", "npm publish"),
+    ("sudo docker push ghcr.io/acme/api:1.0", "docker push"),
+    ("docker image push ghcr.io/acme/api:1.0", "docker image push"),
+    ("docker buildx build --push -t ghcr.io/acme/api .", "docker buildx build --push"),
+    ("docker build -t ghcr.io/acme/api --output type=registry .", "docker build --push"),
+    ("podman push quay.io/acme/api", "podman push"),
+    ("twine upload dist/*", "twine upload"),
+    ("python3 -m twine upload --repository testpypi dist/*", "twine upload"),
+    ("uv publish", "uv publish"),
+    ("uv run twine upload dist/*", "twine upload"),
+    ("uvx twine upload dist/*", "twine upload"),
+    ("poetry publish --build", "poetry publish"),
+    ("cargo publish", "cargo publish"),
+    ("cargo +nightly publish -p acme-core", "cargo publish"),
+    ("gem push acme-1.0.0.gem", "gem push"),
+    ("./gradlew publish", "gradle publish"),
+    ("./gradlew :lib:publishAllPublicationsToSonatypeRepository", "gradle publish"),
+    ("mvn -B clean deploy", "mvn deploy"),
+    ("helm push chart-1.0.tgz oci://ghcr.io/acme/charts", "helm push"),
+    ("dotnet nuget push acme.1.0.0.nupkg --source nuget.org", "dotnet nuget push"),
+    ("npx -y semantic-release", "semantic-release"),
+    ("npx np --yolo", "np"),
+    ("npx changeset publish", "changeset publish"),
+    ("npx @changesets/cli publish", "changeset publish"),
+    ("pnpm dlx @vscode/vsce publish", "vsce publish"),
+    ("npm exec -- lerna publish from-package", "lerna publish"),
+    ("goreleaser release --clean", "goreleaser release"),
+    ("goreleaser --clean", "goreleaser release"),
+    ("bash -c 'npm publish'", "npm publish"),
+    ("npm unpublish acme@1.0.0", "npm unpublish"),
+    ("npm deprecate acme@1 'use acme-next'", "npm deprecate"),
+    ("npm dist-tag add acme@1.0.1 latest", "npm dist-tag add"),
+    ("cargo yank --version 1.0.1", "cargo yank"),
+    ("gem yank acme -v 1.0.0", "gem yank"),
+]
+PUBLISHED_RUN = [
+    "npm publish --dry-run",
+    "pnpm publish --dry-run",
+    "cargo publish --dry-run",
+    "npx semantic-release --dry-run",
+    "goreleaser release --snapshot --clean",
+    "goreleaser build --snapshot",
+    "npm pack",
+    "npm run release",
+    "npm dist-tag ls acme",
+    "docker build -t acme/api .",
+    "docker buildx build --load -t acme/api .",
+    "docker pull ghcr.io/acme/api:1.0",
+    "./gradlew publishToMavenLocal",
+    "mvn -B verify",
+    "twine check dist/*",
+    "python -m build",
+    "cargo build --release",
+    "gem build acme.gemspec",
+    "helm package chart",
+    "echo npm publish",
+]
+
+
+@pytest.mark.parametrize(("command", "what"), PUBLISHED)
+def test_publishing_as_the_owner_waits_on_a_card(command, what, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated), (command, reason)
+    assert f"(`{what}`)" in reason and "as the owner" in reason, (command, reason)
+    assert floor(command, checkout, lifted=True) is None, command
+
+
+@pytest.mark.parametrize("command", PUBLISHED_RUN)
+def test_a_dry_run_a_build_or_a_packages_own_script_runs(command, checkout):
+    assert floor(command, checkout) is None, command
+
+
+# 0.1.77 (the owner's call): deleting the home folder, one above it, or everything at the top of
+# one waits for the owner's OK on a card in every mode: `rm`, `find … -delete` (or `-exec rm`,
+# or piped to `xargs rm`), `rsync --delete` into it, Python's `rmtree` of it, however the home
+# folder is written (`~`, `$HOME`, `${HOME:?}`, its path) and where a `cd` took the line. A folder
+# in it, or a worker's own, runs as before.
+HOME_DELETES = [
+    "rm -rf ~",
+    "rm -rf ~/",
+    'rm -rf "$HOME"',
+    "rm -rf ${HOME}",
+    'rm -rf "${HOME:?}"/*',
+    "rm -rf ~/*",
+    "rm -fr -- $HOME/",
+    "rm -rf ~/..",
+    "sudo rm -rf --no-preserve-root /",
+    "rm -rf /*",
+    "cd ~ && rm -rf *",
+    "cd && rm -rf ./*",
+    "find ~ -mindepth 1 -delete",
+    "find $HOME -type f -delete",
+    "find / -mindepth 1 -delete",
+    """python3 -c 'import os, shutil; shutil.rmtree(os.path.expanduser("~"))'""",
+    "python -c 'import pathlib, shutil; shutil.rmtree(pathlib.Path.home())'",
+]
+# Those that name the home folder's dotfiles or hand it whole to another program stay refused as
+# reaching the owner's credentials (the never tier, credential_paths), with no card.
+HOME_REFUSED = [
+    "rm -rf ~/.*",
+    "find $HOME -type f -exec rm -f {} +",
+    "find ~ -print0 | xargs -0 rm -rf",
+    "rsync -a --delete empty/ ~/",
+]
+HOME_KEPT = [
+    "rm -rf ~/.cache/pip",
+    "rm -rf node_modules build",
+    "rm -rf /tmp/acme-build",
+    "find ~/project -name '*.pyc' -delete",
+    "find . -name '*.pyc' -delete",
+    "rsync -a --delete dist/ ~/sites/acme/",
+    "cd ~/project && rm -rf dist",
+    "python -c 'import shutil; shutil.rmtree(\"build\")'",
+    "ls ~ && rm -rf build",
+]
+
+
+@pytest.mark.parametrize("command", HOME_DELETES)
+def test_deleting_the_home_folder_waits_on_a_card(command, checkout):
+    reason = floor(command, checkout)
+    assert isinstance(reason, policy.Gated), (command, reason)
+    assert "deleting the home folder" in reason, (command, reason)
+    assert floor(command, checkout, lifted=True) is None, command
+
+
+@pytest.mark.parametrize("command", HOME_REFUSED)
+def test_deleting_the_home_folders_credentials_stays_refused(command, checkout):
+    for lifted in (False, True):
+        reason = floor(command, checkout, lifted=lifted)
+        assert reason and not isinstance(reason, policy.Gated), (command, reason)
+        assert "credentials" in reason, (command, reason)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a POSIX path written in a line")
+def test_the_home_folder_by_its_path_or_its_owners_name_waits_on_a_card(checkout):
+    home = Path.home()
+    reason = floor(f"find {home.parent} -mindepth 1 -delete", checkout)
+    assert isinstance(reason, policy.Gated) and "(`find … -delete`)" in reason, reason
+    for command in (
+        f"rm -rf {home}",
+        f"rm -rf {home}/",
+        f"rm -rf ~{home.name}",
+        f"rm -rf {home.parent}",
+    ):
+        reason = floor(command, checkout)
+        assert isinstance(reason, policy.Gated) and "home folder" in reason, (command, reason)
+    assert floor(f"rm -rf {home}/project/build", checkout) is None
+
+
+@pytest.mark.parametrize("command", HOME_KEPT)
+def test_deleting_a_folder_in_the_home_folder_runs_as_before(command, checkout):
+    assert floor(command, checkout) is None, command
 
 
 def test_an_approval_in_a_line_of_its_own_keeps_its_card(checkout):

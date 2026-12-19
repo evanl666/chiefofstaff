@@ -2189,6 +2189,21 @@ half an hour. This tier is:
   (`gh pr close --delete-branch`; a merge's `--delete-branch` runs at once, its commits being
   merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a
   transfer or an archive;
+- publishing as you (since 0.1.77): a package or an image put on a registry (`npm publish`, and
+  pnpm's, yarn's and bun's, `docker` or `podman push` and a build given `--push`, `twine upload`,
+  `uv publish`, `poetry publish`, `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`,
+  `mvn deploy`, `gradle publish`; release tools: `semantic-release`, `release-it`,
+  `goreleaser release`, `np`, `changeset publish`, `lerna publish`, `nx release`), read past `npx`,
+  `pnpm dlx`, `uvx`, `uv run` or `python -m`, or what is published changed (`npm unpublish`,
+  `deprecate`, `dist-tag add`, `owner add`, `cargo yank`, `gem yank`). A dry run runs (`--dry-run`
+  where the tool has one, `goreleaser --snapshot`, `np --preview`), and a package's own script
+  (`npm run release`, `make publish`) isn't read, as any script;
+- deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
+  top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
+  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. A folder in it runs as
+  before; a line that names its dotfiles (`rm -rf ~/.*`) or hands it whole to another program
+  (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as reading your credentials
+  (below);
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH

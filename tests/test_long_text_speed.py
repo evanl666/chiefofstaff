@@ -996,6 +996,10 @@ LINE_SHAPES = {
     ),
     # (0.1.77: what an unread line names, read at each separator: QA's I6-1 widened its words.)
     "a run of separators": lambda n: "echo x" + ";" * (n - 6),
+    # (0.1.77, the owner's cards: each path an `rm` names read for the home folder, each command
+    # for what it publishes.)
+    "an rm of paths in the home folder": lambda n: "rm -rf " + repeated("~/a ", n - 7),
+    "a line of publishes": lambda n: repeated("npm publish; ", n),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)

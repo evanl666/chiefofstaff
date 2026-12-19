@@ -10038,6 +10038,395 @@ def never_reason(command: str) -> str | None:
     return reason if reason in NEVER_REASONS else None
 
 
+# 0.1.77 (the owner's calls): publishing as the owner, and deleting the home folder, wait for
+# their OK on a card in every mode (owner_cards, read by floor_line: an OK lets that line run).
+# Publishing (published): a package or an image put out on a registry whose account is the
+# owner's, or what is out changed (unpublished, deprecated, yanked, its tags or its owners), by
+# the tools' own commands, read past a package runner (`npx`, `pnpm dlx`, `uvx`, `uv run`,
+# `python -m`…); a dry run of a tool that has one (DRY_RUNS) runs. A package's own script (`npm
+# run release`, `make publish`) is not read, as any script.
+PUBLISHING = "publishing a package or an image as the owner (`{what}`)"
+REPUBLISHING = "changing a published package as the owner (`{what}`)"
+# A package runner (as program_of names it), the words it takes before the tool it runs (none:
+# `npx semantic-release`; `pnpm dlx`, `uv tool run`), and the options runners take a value with.
+PACKAGE_RUNNERS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "npx": ((),), "pnpx": ((),), "bunx": ((),), "uvx": ((),), "corepack": ((),),
+    "npm": (("exec",), ("x",)), "pnpm": (("dlx",), ("exec",)), "yarn": (("dlx",), ("exec",)),
+    "bun": (("x",),), "uv": (("run",), ("tool", "run")), "pipx": (("run",),),
+    "poetry": (("run",),), "pdm": (("run",),), "pipenv": (("run",),), "rye": (("run",),),
+    "hatch": (("run",),),
+}  # fmt: skip
+RUNNER_VALUED = frozenset({"-p", "--package", "--from", "--with", "--spec", "--python", "-w",
+                           "--workspace", "--filter", "-F", "-C", "--dir", "--cwd", "--project",
+                           "--directory", "--env-file", "--extra", "--group", "--index",
+                           "--registry", "--prefix"})  # fmt: skip
+PYTHONS = re.compile(r"python(?:\d+(?:\.\d+)*)?|py|pypy\d*")
+# npm's kind (npm, pnpm, yarn, bun): its options that take a value, and its commands that change
+# what is published (with the words after them that do; none: any).
+NPM_LIKE = frozenset({"npm", "pnpm", "yarn", "bun"})
+NPM_VALUED = frozenset({"--registry", "-w", "--workspace", "--prefix", "-C", "--dir", "--filter",
+                        "-F", "--userconfig", "--cache", "--loglevel", "--tag", "--access",
+                        "--otp", "--cwd", "--scope"})  # fmt: skip
+PACKAGE_CHANGES: dict[str, frozenset[str]] = {
+    "unpublish": frozenset(), "deprecate": frozenset(), "undeprecate": frozenset(),
+    **dict.fromkeys(("dist-tag", "dist-tags", "tag"), frozenset({"add", "rm", "remove", "set"})),
+    **dict.fromkeys(("owner", "author"), frozenset({"add", "rm", "remove"})),
+    "access": frozenset({"grant", "revoke", "set", "public", "restricted", "2fa-required",
+                         "2fa-not-required"}),
+}  # fmt: skip
+# Other tools: the command that publishes (its first word past options), that changes what is
+# out, the options before it that take a value; tools that publish whatever their words.
+PUBLISH_VERBS: dict[str, frozenset[str]] = {
+    "cargo": frozenset({"publish"}), "gem": frozenset({"push"}),
+    "twine": frozenset({"upload", "register"}), "uv": frozenset({"publish"}),
+    **dict.fromkeys(("poetry", "hatch", "flit", "pdm", "rye", "deno", "jsr", "vsce", "ovsx",
+                     "changeset", "lerna"), frozenset({"publish"})),
+    "helm": frozenset({"push", "cm-push"}), "nuget": frozenset({"push"}),
+    "anaconda": frozenset({"upload"}), "mix": frozenset({"hex.publish"}),
+    "docker-compose": frozenset({"push"}), "buildah": frozenset({"push"}),
+}  # fmt: skip
+CHANGE_VERBS: dict[str, frozenset[str]] = {
+    "cargo": frozenset({"yank"}), "gem": frozenset({"yank"}), "vsce": frozenset({"unpublish"}),
+    "mix": frozenset({"hex.retire"}),
+}  # fmt: skip
+OWNERS_CHANGED = frozenset({"-a", "--add", "-r", "--remove"})
+TOOL_OPTIONS_VALUED = frozenset({"-Z", "--config", "-C", "--color", "--manifest-path",
+                                 "--registry", "--index", "--token", "-H", "--host",
+                                 "--context", "-c", "-l", "--log-level", "--url",
+                                 "--connection", "-f", "--parallelism", "-p", "--timeout",
+                                 "--kube-context", "--namespace", "-n"})  # fmt: skip
+PUBLISH_PAIRS = frozenset({("dotnet", "nuget", "push"), ("pod", "trunk", "push"),
+                           ("pod", "repo", "push"), ("swift", "package-registry", "publish"),
+                           ("buildah", "manifest", "push")})  # fmt: skip
+RELEASE_TOOLS = frozenset({"semantic-release", "release-it"})
+CONTAINER_TOOLS = frozenset({"docker", "podman", "nerdctl", "finch"})
+REGISTRY_OUTPUT = re.compile(r"(?:^|[\s,=])(?:type=registry|push=true)(?:[\s,]|$)")
+MVN_VALUED = frozenset({"-P", "--activate-profiles", "-pl", "--projects", "-f", "--file", "-s",
+                        "--settings", "-gs", "--global-settings", "-t", "--toolchains", "-T",
+                        "--threads", "-rf", "--resume-from", "-l", "--log-file", "-b",
+                        "--builder"})  # fmt: skip
+GRADLE_VALUED = frozenset({"-x", "--exclude-task", "-p", "--project-dir", "-b", "--build-file",
+                           "-c", "--settings-file", "-g", "--gradle-user-home", "-I",
+                           "--init-script", "--include-build", "--console", "--warning-mode",
+                           "-M", "--priority"})  # fmt: skip
+# A tool's switch for a dry run, read before any `--` and not turned off after (`--dry-run=false`,
+# `--no-dry-run`): where a tool has none, a word it doesn't know stops it before it publishes.
+DRY_RUNS: dict[str, frozenset[str]] = {
+    **dict.fromkeys(("npm", "pnpm", "bun", "cargo", "poetry", "uv", "mix", "deno", "jsr"),
+                    frozenset({"--dry-run"})),
+    **dict.fromkeys(("semantic-release", "release-it", "nx"), frozenset({"--dry-run", "-d"})),
+}  # fmt: skip
+
+
+def runs_tool(words: Sequence[str]) -> list[str]:
+    """A command's words from the tool it runs: past package runners (PACKAGE_RUNNERS, with
+    their options) and `python -m`, MOST_NESTED of them."""
+    words = list(words)
+    for _ in range(MOST_NESTED):
+        if not words:
+            break
+        name = program_of(words[0])
+        if PYTHONS.fullmatch(name):
+            at = 1
+            while at < len(words) and words[at][:1] == "-" and words[at][:2] not in {"-m", "-c"}:
+                at += 1 + (words[at] in {"-W", "-X"})
+            if at >= len(words) or words[at][:2] != "-m":
+                break
+            module = words[at][2:] or (words[at + 1] if at + 1 < len(words) else "")
+            words = [module, *words[at + (1 if words[at][2:] else 2) :]]
+            continue
+        forms = PACKAGE_RUNNERS.get(name)
+        if forms is None:
+            break
+        at = runner_options(words, 1)
+        form = next((form for form in forms if tuple(words[at : at + len(form)]) == form), None)
+        if form is None:
+            break
+        at = runner_options(words, at + len(form))
+        words = words[at + (words[at : at + 1] == ["--"]) :]
+    return words
+
+
+def runner_options(words: Sequence[str], at: int) -> int:
+    """Where a package runner's options (RUNNER_VALUED with their values) end, from `at`."""
+    while at < len(words) and words[at][:1] == "-" and words[at] != "--":
+        at += 1 + ("=" not in words[at] and words[at] in RUNNER_VALUED)
+    return at
+
+
+def leading_words(args: Sequence[str], valued: frozenset[str], count: int) -> list[str]:
+    """A command's first `count` words that aren't its options (a toolchain, `+nightly`, too) or
+    their values (`valued`), past a `--` too."""
+    found: list[str] = []
+    at = 0
+    while at < len(args) and len(found) < count:
+        word = args[at]
+        at += 1
+        if word == "--":
+            found.extend(args[at : at + count - len(found)])
+            break
+        if word[:1] in {"-", "+"} and len(word) > 1:
+            at += "=" not in word and word in valued
+            continue
+        found.append(word)
+    return found
+
+
+def tool_name(word: str) -> str:
+    """A tool's name as a runner or the shell finds it: past its folder and its version
+    (`semantic-release@24`), a scoped package by its command (`@vscode/vsce`: vsce,
+    `@changesets/cli`: changeset), a wrapper by its tool's (`./gradlew`: gradle)."""
+    if word.lower().startswith("@changesets/cli"):
+        return "changeset"
+    name = program_of(word)
+    name = name.split("@", 1)[0] or name
+    return {"gradlew": "gradle", "mvnw": "mvn"}.get(name, name)
+
+
+def published(rest: Sequence[str]) -> str | None:
+    """Why a command (its words past its wrappers) waits for the owner's OK as publishing as
+    them (PUBLISHING, REPUBLISHING: publishing), or None; a dry run (DRY_RUNS) runs."""
+    words = runs_tool(rest)
+    if not words:
+        return None
+    tool, args = tool_name(words[0]), list(words[1:])
+    found = publishing(tool, args)
+    if found is None:
+        return None
+    what, changes = found
+    if not changes and dry_run(tool, args):
+        return None
+    return (REPUBLISHING if changes else PUBLISHING).format(what=what)
+
+
+def dry_run(tool: str, args: Sequence[str]) -> bool:
+    """Whether a tool's publishing only shows what it would do: its dry run's switch (DRY_RUNS)
+    given before any `--`, not turned off again."""
+    given = list(args[: list(args).index("--")]) if "--" in args else list(args)
+    if any(word.startswith(("--dry-run=", "--no-dry-run")) for word in given):
+        return False
+    return any(word in DRY_RUNS.get(tool, ()) for word in given)
+
+
+def publishing(tool: str, args: list[str]) -> tuple[str, bool] | None:
+    """What a tool's command publishes, as its card names it (`npm publish`), and whether it
+    changes what is out (an unpublish, a yank…); None for any other."""
+    if tool in NPM_LIKE:
+        first = leading_words(args, NPM_VALUED, 3)
+        if first[:1] == ["publish"]:
+            return f"{tool} publish", False
+        if tool == "yarn" and first[:2] == ["npm", "publish"]:
+            return "yarn npm publish", False
+        if tool == "yarn" and first[:2] == ["npm", "tag"] and first[2:3] in (["add"], ["remove"]):
+            return f"yarn npm tag {first[2]}", True
+        changes = PACKAGE_CHANGES.get(first[0]) if first else None
+        if changes is not None and (not changes or (len(first) > 1 and first[1] in changes)):
+            return " ".join([tool, *first[: 1 + bool(changes)]]), True
+        return None
+    if tool in RELEASE_TOOLS:
+        return tool, False
+    if tool == "np":
+        return None if "--preview" in args else ("np", False)
+    if tool in CONTAINER_TOOLS:
+        return container_pushes(tool, args)
+    if tool in {"mvn", "gradle"}:
+        tasks = leading_words(args, MVN_VALUED if tool == "mvn" else GRADLE_VALUED, len(args))
+        if tool == "mvn" and any(
+            task.split(":", 1)[0] == "deploy" or task in {"release:perform", "jib:build"}
+            for task in tasks
+        ):
+            return "mvn deploy", False
+        if tool == "gradle" and any(
+            task.rsplit(":", 1)[-1].startswith("publish") and not task.endswith("ToMavenLocal")
+            for task in tasks
+        ):
+            return "gradle publish", False
+        return None
+    first = leading_words(args, TOOL_OPTIONS_VALUED, 2)
+    verb = first[0] if first else ""
+    if tool == "goreleaser":  # (`--skip=publish`, `--skip publish`, `--skip-publish`: none.)
+        skips = [after for word, after in itertools.pairwise(args) if word == "--skip"]
+        skips += [word for word in args if word.startswith("--skip")]
+        if verb in {"", "release"} and "--snapshot" not in args and "publish" not in str(skips):
+            return "goreleaser release", False
+        return None
+    if tool == "nx" and first[:1] == ["release"] and first[1:2] in ([], ["publish"]):
+        return None if "--skip-publish" in args else ("nx release", False)
+    if (tool, *first[:2]) in PUBLISH_PAIRS:
+        return " ".join((tool, *first[:2])), False
+    if tool == "skopeo" and verb == "copy" and args and args[-1].startswith("docker://"):
+        return "skopeo copy", False
+    if verb in PUBLISH_VERBS.get(tool, ()):
+        return f"{tool} {verb}", False
+    if verb in CHANGE_VERBS.get(tool, ()) or (
+        tool in {"cargo", "gem"} and verb == "owner" and OWNERS_CHANGED & set(args)
+    ):
+        return f"{tool} {verb}", True
+    return None
+
+
+def container_pushes(tool: str, args: list[str]) -> tuple[str, bool] | None:
+    """What a container tool's command puts on a registry (`docker push`, `image push`,
+    `manifest push`, `compose push`, `buildx imagetools create`, a build given `--push` or a
+    registry's output), as its card names it; None for any other."""
+    first = leading_words(args, TOOL_OPTIONS_VALUED, 3)
+    if first[:1] == ["push"]:
+        return f"{tool} push", False
+    if first[:2] in (["image", "push"], ["manifest", "push"], ["compose", "push"]):
+        return f"{tool} {first[0]} push", False
+    if first[:3] == ["buildx", "imagetools", "create"]:
+        return f"{tool} buildx imagetools create", False
+    if first[:1] in (["build"], ["buildx"], ["compose"]) and (
+        "--push" in args or REGISTRY_OUTPUT.search(" ".join(args))
+    ):
+        named = " ".join(first[:2]) if first[0] in {"buildx", "compose"} else first[0]
+        return f"{tool} {named} --push", False
+    return None
+
+
+# Deleting the home folder (home_deleted): `rm` of it, `find` of it with `-delete`, Python's
+# `rmtree` of it in `-c` code; of the home folder, one above it (`/`, `/Users`), or everything at
+# the top of one (`~/*`, `/*`: home_or_above), however the line writes it (path_reached: `~`,
+# `$HOME`, its path, `..`; `${HOME:?}`, `~<its owner>` too) and where a `cd` took the line. A
+# folder in it runs as before. What names its dotfiles (`rm -rf ~/.*`) or hands it whole to another
+# program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused before, as reaching
+# the owner's credentials (credential_paths), with no card.
+HOME_DELETED = "deleting the home folder or everything in it (`{what}`)"
+HOME_DELETES = re.compile(r"(?<![\w.-])(?:rm|find)(?![\w.-])|rmtree")
+HOME_SPELLED = re.compile(r"\$\{HOME(?::?[-?=][^}]{0,256}|%%?/)?\}")
+FIND_LEADING = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
+# Everything at the top of a folder: a pattern of nothing but wildcards and dots (`*`, `.*`,
+# `.[!.]*`, `.??*`), not one that names (`Doc*`, `*.log`).
+EVERYTHING = re.compile(r"(?=.*[*?\[])(?:[.*?]|\[!?\]?[^\]]*+\])++")
+# Python's `rmtree(…)`, what it is given (to its `,` or its `)`, a call or two in it), and the
+# home folder as Python's code writes it (a call of str(), Path(), os.fspath() around it too).
+RMTREE_GIVEN = re.compile(r"rmtree\(\s*+((?:[^(),]++|\((?:[^()]++|\([^()]*+\))*+\))*+)")
+HOME_IN_PYTHON = re.compile(
+    r"(?:os\.path\.)?expanduser\(\s*(['\"])~/?\1\s*\)|(?:pathlib\.)?Path\.home\(\s*\)"
+    r"|(?:pathlib\.)?Path\(\s*(['\"])~/?\2\s*\)\.expanduser\(\s*\)"
+    r"|os\.environ\[\s*(['\"])HOME\3\s*\]|os\.(?:environ\.get|getenv)\(\s*(['\"])HOME\4\s*\)"
+)
+PYTHON_WRAPPED = re.compile(r"(?:(?:str|os\.fspath|(?:pathlib\.)?Path)\s*\(\s*)*\x01[\s)]*")
+PYTHON_STRING = re.compile(r"(['\"])([^'\"\\]*)\1")
+
+
+def owner_cards(command: str, cwd: str) -> str | None:
+    """What of a line waits for the owner's OK in every mode, as its card says (published,
+    home_deleted), or None (`gated`: once they gave it, None)."""
+    if not (PUBLISH_WORDS.search(command) or HOME_DELETES.search(command)):
+        return None
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return None  # (floor_unread refuses it.)
+    for _, rest in commands:
+        if rest and (reason := published(rest)):
+            return gated(reason)
+    if reason := home_deleted(command, cwd):
+        return gated(reason)
+    return None
+
+
+# A line that may publish (owner_cards reads only those): a tool's word that does.
+PUBLISH_WORDS = re.compile(
+    r"publish|push|upload|deploy|release|yank|deprecate|dist-tag|\btag\b|owner|author|access"
+    r"|(?<![\w.-])np(?![\w./-])|imagetools|register|skopeo|type=registry"
+)
+
+
+def home_deleted(command: str, cwd: str) -> str | None:
+    """What of a line deletes the home folder, one above it or everything at the top of one
+    (home_or_above), as its card says (HOME_DELETED), or None."""
+    if not HOME_DELETES.search(command):
+        return None
+    text = HOME_SPELLED.sub("$HOME", command) if "${HOME" in command else command
+    try:
+        commands = home_read(text, line_commands(text))
+    except TooComplexError:
+        return None
+    here = path_reached(cwd, None) if cwd.startswith("/") else None
+    home = Path.home()
+    room = [LINE_FORMS]
+    for _, rest in commands:
+        if not rest:
+            continue
+        name, given = program_of(rest[0]), list(rest[1:])
+        if name in {"cd", "pushd"}:
+            target = next((word for word in given if not word.startswith("-")), "~")
+            here = None if target == "-" else path_reached(owners_home(target, home), here)
+            if here is not None and (len(here) > MOST_DEPTH or sum(map(len, here)) > MOST_HERE):
+                here = None  # (Too deep to follow, as credential_paths takes it.)
+            continue
+        if name == "popd":
+            here = None
+            continue
+        if PYTHONS.fullmatch(name) and python_deletes_home(given, here, home):
+            return HOME_DELETED.format(what="rmtree")
+        targets, what = deleted_paths(name, given)
+        for word in targets:
+            for form in brace_forms(owners_home(word, home), room):
+                path = path_reached(form, here)
+                if path is not None and home_or_above(path, home):
+                    return HOME_DELETED.format(what=what)
+    return None
+
+
+def owners_home(word: str, home: Path) -> str:
+    """A path written from the home folder (`home`) by its owner's name (`~evan/x`) as from `~`."""
+    owner = "~" + home.name
+    if word == owner or word.startswith(owner + "/"):
+        return "~" + word[len(owner) :]
+    return word
+
+
+def deleted_paths(name: str, given: list[str]) -> tuple[list[str], str]:
+    """The paths a command deletes (`rm`'s, those of a `find` given `-delete`), and how its card
+    names it."""
+    if name == "rm":
+        at = given.index("--") if "--" in given else len(given)
+        return [w for w in given[:at] if w[:1] != "-"] + given[at + 1 :], "rm"
+    if name != "find" or "-delete" not in given:
+        return [], ""
+    at = 0
+    while at < len(given) and (given[at] in FIND_LEADING or re.fullmatch(r"-O\d", given[at])):
+        at += 1
+    paths: list[str] = []
+    while at < len(given) and given[at][:1] not in {"-", "(", "!", ")", ","}:
+        paths.append(given[at])
+        at += 1
+    return paths or ["."], "find … -delete"
+
+
+def python_deletes_home(given: list[str], here: tuple[str, ...] | None, home: Path) -> bool:
+    """Whether Python's `-c` code deletes the home folder (or one above it) with `rmtree`: given
+    the home folder as Python writes it (HOME_IN_PYTHON) or as a string path_reached reads."""
+    code = next((given[at + 1] for at, word in enumerate(given[:-1]) if word == "-c"), "")
+    if "rmtree" not in code:
+        return False
+    for match in RMTREE_GIVEN.finditer(code):
+        argument = match.group(1).strip()
+        if PYTHON_WRAPPED.fullmatch(HOME_IN_PYTHON.sub("\x01", argument)):
+            return True
+        if (string := PYTHON_STRING.fullmatch(argument)) is not None:
+            path = path_reached(owners_home(string.group(2), home), here)
+            if path is not None and home_or_above(path, home):
+                return True
+    return False
+
+
+def home_or_above(path: tuple[str, ...], home: Path) -> bool:
+    """Whether a path reached (path_reached) is the home folder (`home`), a folder above it, or
+    every entry at the top of one (its last part a pattern of wildcards: EVERYTHING), as the
+    shell matches those."""
+    names = home.parts[1:]
+    parts = list(path[1:]) if path[0] == "/" else [*names, *path[1:]]
+    if parts and EVERYTHING.fullmatch(parts[-1]):
+        parts.pop()
+    return len(parts) <= len(names) and all(
+        matches_one((name,), part) for name, part in zip(names, parts, strict=False)
+    )
+
+
 def floor_unread(
     command: str, cwd: str, own: frozenset[str], depth: int = 0, folders: Iterable[str] = ()
 ) -> str | None:
@@ -10959,6 +11348,8 @@ def floor_line(
         command = token_for_gh(command, cwd)
         if reason := floor_unread(command, cwd, own, depth, folders):
             return reason
+        if reason := owner_cards(command, cwd):
+            return reason  # (Publishing, the home folder deleted: a card in every mode.)
         # (Read unquoted too: the shell runs `"g"it` and `g\h` as git and gh.)
         named = floor_named(command) or floor_named(squashed(command))
         if named and (reason := floor_shell(command, cwd, own, request)):

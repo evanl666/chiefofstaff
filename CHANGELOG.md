@@ -100,6 +100,22 @@
   gh's commands that wait stays refused. With *Ask first*, the card for a `gh api` write shows its
   method and endpoint (`POST repos/<owner>/<repo>/labels`), not only "writing to GitHub through gh
   api".
+- **Publishing as you waits on a card, in every mode.** `npm publish` (and pnpm's, yarn's, bun's),
+  `docker push` and a build given `--push`, `twine upload`, `uv publish`, `poetry publish`,
+  `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`, `mvn deploy`, `gradle publish` and
+  release tools (`semantic-release`, `release-it`, `goreleaser`, `np`, `changeset publish`,
+  `lerna publish`, `nx release`) ran at once with yolo, though the registry's account is yours. They
+  wait for your OK on a card now, with *Ask first* too, read past `npx`, `pnpm dlx`, `uvx`, `uv run`
+  and `python -m`; so do unpublishing, deprecating or yanking a package and changing its tags or
+  owners. A dry run (`npm publish --dry-run`, `goreleaser --snapshot`) runs, and a package's own
+  script (`npm run release`) isn't read, as any script.
+- **Deleting your home folder waits on a card, in every mode.** `rm -rf ~`, `rm -rf "$HOME"`,
+  `rm -rf ~/*`, `rm -rf /`, `cd ~ && rm -rf *`, `find ~ -mindepth 1 -delete` and Python's `rmtree`
+  of it in `-c` code ran at once with yolo (with *Ask first*, only `rm -r` of exactly `/`, `~` or
+  `$HOME` asked). They wait for your OK now, however the line writes the home folder (its path,
+  `${HOME:?}`, `~/..`) and after a `cd`. A folder in it runs as before; naming its dotfiles
+  (`rm -rf ~/.*`) or handing it whole to another program (`find ~ -exec rm`, `rsync --delete … ~/`)
+  stays refused, as reaching your credentials.
 
 ## 0.1.76 (2026-12-17)
 
