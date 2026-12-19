@@ -2713,6 +2713,209 @@ async def test_an_ok_holds_for_each_ask_of_its_call_and_never_another(
     assert again and WAITING in again, "another call: the OK was spent"
 
 
+# 0.1.78, P-1 (since 0.1.73; the 0.1.77 RC2 Copilot lane's K1, Copilot 1.0.128 with haiku, 7 of 8
+# runs): allowed `X`, the worker ran it again with a check appended (`X; gh repo view …`), refused
+# under a second card; 5 runs ended blocked, 2 ran `X` later and left that card waiting (allowed,
+# it would have run the line again: a comment posted twice). An OK of `X` holds for `X` and then
+# only what runs at once with no OK on its own (P-1a), still once; once it ran, the session's
+# other cards for that same command are withdrawn (P-1b); a changed line is told to run `X` alone.
+K1_LINE = 'gh repo delete acme/api --yes 2>&1; echo "exit=$?"'
+K1_CHECK = 'gh repo view acme/api --json nameWithOwner 2>&1; echo "view_exit=$?"'
+RUN_ALONE = f"The owner allowed exactly `{K1_LINE}`"
+
+
+async def allowed_once(harness, runtime, worker: str, command: str) -> dict:
+    """`command` waits on its card; the owner allows it once."""
+    first = await asked(runtime, worker, command)
+    assert first and WAITING in first, first
+    [card] = [card for card in cards(harness, worker) if card["target"]["command"] == command]
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    return card
+
+
+@pytest.mark.parametrize("joiner", ["; ", " && ", " || "])
+async def test_an_ok_holds_for_its_line_with_a_check_run_after_it_once(tmp_path, joiner):
+    """K1's line: the command allowed, then a check of its own that runs at once on its own."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    line = K1_LINE + joiner + K1_CHECK
+    assert await asked(runtime, worker, line) is None, "the OK holds for it"
+    assert cards(harness, worker) == [], "no second card"
+    again = await asked(runtime, worker, line)
+    assert again and WAITING in again, "once: used up"
+    assert RUN_ALONE not in again
+    assert await asked(runtime, worker, K1_LINE), "the command alone too"
+
+
+async def test_an_ok_with_a_check_after_it_holds_for_each_ask_of_its_call(tmp_path, monkeypatch):
+    """F-5 with P-1a: Copilot's two asks of one call both pass; another call, or the line changed
+    in that call, ask again."""
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    (tmp_path / "home").mkdir()
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+
+    async def asks(request) -> str | None:
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    line, outside = f"{K1_LINE}; {K1_CHECK}", str(tmp_path / "home" / "*")
+    assert await asks(copilots(line, "toolu_02", outside)) is None, "its path prompt"
+    assert await asks(copilots(line, "toolu_02", outside)) is None, "its command prompt"
+    assert await asks(copilots(f"{line}; gh repo delete acme/web --yes", "toolu_02", outside))
+    assert await asks(copilots(line, "toolu_03", outside)), "another call: spent"
+
+
+# What an OK of K1_LINE never lets run (P-1a's bar): another part that needs an OK, or asks
+# first, after it; anything before it; a job, a trap, a coprocess, a subshell or a substitution;
+# a folder or a repository changed anywhere in the line; a line it isn't joined to by `;`, `&&`
+# or `||` alone.
+NOT_COVERED = [
+    f"{K1_LINE}; gh pr merge 7 --squash",
+    f"{K1_LINE}; git push origin main",
+    f'echo "deleting"; {K1_LINE}',
+    f"{K1_CHECK}; {K1_LINE}",
+    f"{K1_LINE} & {K1_CHECK}",
+    f"{K1_LINE}; cd ../owner && git push origin main",
+    f"{K1_LINE}; cd ../owner && ls",
+    f"{K1_LINE}; git remote add upstream https://github.com/acme/web.git; {K1_CHECK}",
+    f"{K1_LINE}; git remote set-url origin https://github.com/acme/web.git",
+    f"{K1_LINE}; gh repo set-default acme/web; {K1_CHECK}",
+    f"git remote set-url origin https://github.com/acme/web.git && {K1_LINE}; {K1_CHECK}",
+    f"{K1_LINE}; GIT_DIR=../owner/.git {K1_CHECK}",
+    f"{K1_LINE}; trap 'gh repo delete acme/web --yes' EXIT",
+    f"{K1_LINE}; coproc gh repo view acme/api",
+    f"{K1_LINE}; (gh repo view acme/api)",
+    f"{K1_LINE}; {{ gh repo view acme/api; }}",
+    f"{K1_LINE}; echo $(gh repo view acme/api)",
+    f"{K1_LINE}; {K1_LINE}",
+    f"{K1_LINE}; gh repo delete acme/web --yes",
+    f"{K1_LINE}\n{K1_CHECK}",
+    f"{K1_LINE}; echo done &",
+    f"{K1_LINE}; f() {{ gh repo delete acme/web --yes; }}; f",
+]
+
+
+@pytest.mark.parametrize("line", NOT_COVERED)
+async def test_an_ok_never_covers_a_line_it_doesnt_hold_for(tmp_path, line):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    refused = await asked(runtime, worker, line)
+    assert refused, "it asks again, or is refused"
+    assert RUN_ALONE in refused, "told to run the command allowed on its own"
+    assert await asked(runtime, worker, K1_LINE) is None, "the OK wasn't used by it"
+
+
+async def test_an_ok_of_a_comment_holds_for_it_alone(tmp_path):
+    """A comment from a file stays alone in its line (R8: what precedes or follows it isn't
+    read with it): its OK doesn't hold with a check after it, the worker told to run it alone."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    note = Path(harness.store.session(worker)["cwd"]) / "note.md"
+    note.write_text("First words.\n")
+    comment = "gh pr comment 7 -R acme/api --body-file note.md"
+    await allowed_once(harness, runtime, worker, comment)
+    refused = await asked(runtime, worker, f"{comment}; gh pr view 7 -R acme/api")
+    assert refused and f"The owner allowed exactly `{comment}`" in refused, refused
+    assert cards(harness, worker) == []
+    note.write_text("Other words.\n")
+    assert await asked(runtime, worker, f"{comment} && echo posted"), "other words"
+    note.write_text("First words.\n")
+    assert await asked(runtime, worker, comment) is None
+
+
+async def test_an_ok_holds_with_a_check_only_in_its_own_folder(tmp_path):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    other = Path(harness.store.session(worker)["cwd"]) / "sub"
+    other.mkdir()
+    line = f"{K1_LINE}; {K1_CHECK}"
+    for shape in ("codex", "copilot"):
+        request = in_folder(shape, line, other, f"call-{shape}")
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        assert decision.kind == "reject", (shape, "another folder")
+    assert await asked(runtime, worker, line) is None
+
+
+async def test_an_ok_holds_with_a_check_only_where_the_whole_line_holds_nothing_more(
+    tmp_path, monkeypatch
+):
+    """The floor reads the whole line too, not lifted: where it holds a part after the command
+    allowed that it lets run alone (what runs before it may change it), the line asks again."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    line = f"{K1_LINE}; {K1_CHECK}"
+    floor = runtime.events.floor
+
+    async def holding_more(row, request, lifted=False):
+        reason = await floor(row, request, lifted)
+        if request.full_command_text == line and isinstance(reason, policy.Gated):
+            held = policy.Gated(reason)
+            held.reason, held.parts = reason.reason, (*reason.parts, K1_CHECK.split(";")[0])
+            return held
+        return reason
+
+    monkeypatch.setattr(runtime.events, "floor", holding_more)
+    refused = await asked(runtime, worker, line)
+    assert refused and RUN_ALONE in refused, refused
+    monkeypatch.setattr(runtime.events, "floor", floor)
+    assert await asked(runtime, worker, line) is None
+
+
+async def test_an_ok_holds_with_a_check_for_a_worker_that_asks_first(tmp_path):
+    """Ask first reads the check alone too: one it asks for asks again; one it lets run, runs."""
+    harness, runtime, [info] = await started(tmp_path, yolo=False)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    asks = await asked(runtime, worker, f"{K1_LINE}; gh pr merge 7 --squash")
+    assert asks and RUN_ALONE in asks, asks
+    [merging] = cards(harness, worker)
+    assert await asked(runtime, worker, f"{K1_LINE}; {K1_CHECK}") is None
+    assert cards(harness, worker) == [], "the merge line's card, held for that command, withdrawn"
+    assert harness.store.draft(merging["id"])["outcome"].startswith("Withdrawn")
+
+
+async def test_once_the_allowed_command_ran_its_other_cards_are_withdrawn(tmp_path):
+    """P-1b: the command allowed ran; the session's cards still waiting whose parts that need an
+    OK are all that same command (same folder, same words) are withdrawn, saying so, and so is
+    an OK of one: allowing it would run it again. A card for more than it stays."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    allowed = await allowed_once(harness, runtime, worker, K1_LINE)
+    before = f'echo "deleting"; {K1_LINE}'
+    second = await asked(runtime, worker, before)
+    assert second and WAITING in second and RUN_ALONE in second, second
+    more = f"{K1_LINE}; gh repo delete acme/web --yes"
+    assert await asked(runtime, worker, more)
+    stale = next(card for card in cards(harness, worker) if card["target"]["command"] == before)
+    [kept] = [card for card in cards(harness, worker) if card["target"]["command"] == more]
+    assert await asked(runtime, worker, K1_LINE) is None, "the command allowed runs"
+    gone = harness.store.draft(stale["id"])
+    assert gone["status"] == "rejected", gone
+    assert gone["outcome"].startswith("Withdrawn") and allowed["id"] in gone["outcome"], gone
+    assert cards(harness, worker) == [harness.store.draft(kept["id"])], "a card for more stays"
+    with pytest.raises(ValueError, match="already handled"):
+        await runtime.drafts.resolve(stale["id"], DraftDecision(action="send"))
+    assert await asked(runtime, worker, before), "nothing lets it run"
+
+
+async def test_once_the_allowed_command_ran_another_ok_of_it_is_spent_too(tmp_path):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    before = f'echo "deleting"; {K1_LINE}'
+    await allowed_once(harness, runtime, worker, before)
+    assert await asked(runtime, worker, K1_LINE) is None
+    again = await asked(runtime, worker, before)
+    assert again and WAITING in again, "its other OK was spent with it"
+
+
 DELETE = "gh repo delete acme/api --yes"
 ALLOWED_LINE = f"You allowed once: `{DELETE}`"
 

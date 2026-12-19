@@ -11,10 +11,12 @@ kept under Needs you, a decision card) is never an OK: the worker is told to ask
 its questions are about something else (0.1.73 RC2, HC6-2/3). Either grants that very command
 (runs of spaces aside), in that session and folder, once, within half an hour (GRANT_SECONDS): the
 floor's checks that wait for an OK let it through (policy.LIFTED); every other check still reads
-it. The worker is told it may run it now, and the owner's chat says what they allowed. Don't allow
-tells it so (a closed worker, with its next message: not reopened to hear a no), and the same
-command asks no more for half an hour. Never a dead end for the owner: nothing they say yes to is
-left that only something else could unlock.
+it. It holds too for that command with a check of the worker's own after it that needs nothing on
+its own (extended, 0.1.78's P-1a); once it ran, the session's other cards and OKs for it are
+settled (P-1b). The worker is told it may run it now, and the owner's chat says what they
+allowed. Don't allow tells it so (a closed worker, with its next message: not reopened to hear a
+no), and the same command asks no more for half an hour. Never a dead end for the owner: nothing
+they say yes to is left that only something else could unlock.
 """
 
 from __future__ import annotations
@@ -33,8 +35,15 @@ from .policy import (
     MOST_WRITE_SHOWN,
     SAYS_FILLED,
     Gated,
+    TooComplexError,
+    gh_later,
+    gh_repoint,
+    joined_parts,
+    line_parts,
+    part_moves,
     posted_words,
     run_folder,
+    shell_commands,
     write_key,
     write_shown,
     write_where,
@@ -65,6 +74,20 @@ NOT_ALLOWED = (
     "The owner didn't allow: `{command}`. Don't run it; go on without it, or say in your report "
     "what is left for them."
 )
+# What a worker is told as a line with a command the owner allowed in it is refused, or asks
+# again, all the same (P-1, 0.1.78: it ran the command with a check of its own, or anything,
+# before it, or another part that needs an OK after it).
+RUN_ALONE = (
+    " The owner allowed exactly `{command}`: run it on its own, as it is, and check its result "
+    "with a separate command."
+)
+# What the owner's card for the same command says, once the one they allowed ran (P-1b).
+ALREADY_RAN = "Withdrawn: the same command already ran, as allowed on card {card}."
+# What may join a check to the command the owner allowed, after it (P-1a): one after the other,
+# whatever the first did or as it did; never in the background (`&`), nor at a line's end (where
+# a heredoc's body ends: read as a line of its own). And within the check, a pipe too.
+FOLLOWS = frozenset({";", "&&", "||"})
+PLAIN_JOINERS = FOLLOWS | {"", "|", "|&"}
 # What the owner's chat says of their answer (on its card, or their yes in chat).
 YOU_ALLOWED = "You allowed once: `{command}`"
 YOU_DID_NOT = "You didn't allow: `{command}`"
@@ -185,6 +208,79 @@ def declined(refused: str, card: str) -> str:
     return f"{head} {DECLINED.format(card=card)}"
 
 
+def appended(line: str, allowed: str, cwd: str) -> str | None:
+    """What a line runs after the command the owner allowed (P-1a, 0.1.78), its top-level
+    commands as it writes them: where it starts with that command as allowed (each of its
+    top-level commands, runs of spaces aside, joined as they were), then `;`, `&&` or `||`
+    alone, and more of the same; and nothing in it runs later than written or elsewhere (a job,
+    a trap, a coprocess, a loop, a function: gh_later), moves what runs after it (part_moves:
+    `cd`, `export`, `eval`, git or gh changing what they work on…), re-points gh's repository
+    (gh_repoint, read in all of it), and what follows holds no subshell, group or substitution.
+    None otherwise. That rest must also run at once on its own, as the floor and Ask first read
+    it (Approvals.extended)."""
+    try:
+        parts, mine = line_parts(line), line_parts(allowed)
+        if not parts or not mine or len(parts) <= len(mine) or mine[-1][1]:
+            return None
+        size = len(mine)
+        if any(
+            normalised(text) != normalised(parts[at][0])
+            or (at < size - 1 and joiner != parts[at][1])
+            for at, (text, joiner) in enumerate(mine)
+        ):
+            return None
+        rest = parts[size:]
+        if parts[size - 1][1] not in FOLLOWS or any(j not in FOLLOWS for _, j in rest[:-1]):
+            return None
+        after = joined_parts(rest)
+        if gh_later(line) or any(part_moves(text) for text, _ in parts):
+            return None
+        found = shell_commands(after)
+        if (
+            found is None
+            or found[1]
+            or any(
+                joiner not in PLAIN_JOINERS or not words or words[0] in {"{", "}"}
+                for joiner, words in found[0]
+            )
+        ):
+            return None
+        if gh_repoint(line, cwd) is not None:
+            return None
+    except (ValueError, TooComplexError):
+        return None
+    return after
+
+
+def gated_in(target: dict) -> frozenset[str]:
+    """The parts of a card's command that needed the owner's OK (Gated.parts; the whole when it
+    named none), each as a grant reads a command."""
+    return frozenset(normalised(part) for part in target.get("parts") or [target["command"]])
+
+
+def held_only(reason: str | None, line: str, allowed: frozenset[str]) -> bool:
+    """Whether what a check holds of a line (its reason, None for nothing) is only parts the
+    owner allowed (gated_in), each where it runs in that line: never what a part before it
+    makes held (a push after a command the floor can't tell leaves it as it was)."""
+    if reason is None:
+        return True
+    if not isinstance(reason, Gated):
+        return False
+    parts = [part for part in reason.parts if part.strip()] or [line]
+    return {normalised(visible(part)) for part in parts} <= allowed
+
+
+class Alone:
+    """A worker's shell request, as if its line were only `text` (Approvals.extended)."""
+
+    def __init__(self, request: Any, text: str):
+        self.request = request
+        self.full_command_text = text
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.request, name)
+
+
 class Approvals:
     def __init__(self, runtime: Runtime):
         self.runtime = runtime
@@ -286,17 +382,129 @@ class Approvals:
         command = str(getattr(request, "full_command_text", "") or "")
         return words_digest(posted_words(command, run_folder(row, request)))
 
+    async def extended(self, row: dict, request: Any) -> dict | None:
+        """The owner's OK of a command, for a line that runs it and then a check of the
+        worker's own (P-1a, 0.1.78: the 0.1.77 RC2 Copilot lane's K1, 1.0.128 with haiku, 7 of
+        8 runs: `X` allowed, the worker ran `X; gh repo view …`, refused under a second card).
+        Only that command as allowed (in that session and folder, with the words its card
+        showed), then what `appended` lets follow it that the floor and Ask first each let run
+        at once read alone, in the folder the line runs in: anything that needs an OK, or asks
+        first, asks again. Used as the OK is, once (the grant, with the line it `covers`)."""
+        if row["role"] != WORKER or getattr(request, "kind", "") != "shell":
+            return None
+        key = self.key(row, request)
+        if key is None:
+            return None
+        line = str(getattr(request, "full_command_text", "") or "")
+        folder = run_folder(row, request)
+        events = self.runtime.events
+        for grant in self.grants(row["id"]):
+            if not grant.get("allowed", True) or grant["cwd"] != key[1]:
+                continue
+            if not key[0].startswith(grant["command"]):
+                continue
+            after = appended(line, grant["command"], folder)
+            if after is None:
+                continue
+            if grant.get("words") and grant["words"] != self.words_now(row, request):
+                continue
+            try:
+                allowed = gated_in(self.store.draft(grant.get("draft") or "")["target"])
+            except LookupError:
+                continue
+            alone = Alone(request, after)
+            if await events.floor(row, alone) is not None or await events.denial(row, alone):
+                continue
+            # And the whole line, as the floor (and Ask first, as it asks first) holds it: only
+            # what the owner allowed, read where it runs.
+            if not held_only(await events.floor(row, request), line, allowed):
+                continue
+            if not self.runtime.yolo(row) and not held_only(
+                await events.denial(row, request), line, allowed
+            ):
+                continue
+            return {**grant, "covers": key[0]}
+        return None
+
+    def run_alone(self, row: dict, request: Any) -> str:
+        """What a worker is told as a line that holds a command the owner allowed, but isn't
+        that command (nor one its OK holds for: extended), is refused: run it on its own (P-1).
+        "" for any other."""
+        key = self.key(row, request) if getattr(request, "kind", "") == "shell" else None
+        if key is None:
+            return ""
+        for grant in self.grants(row["id"]):
+            if (
+                grant.get("allowed", True)
+                and grant["cwd"] == key[1]
+                and grant["command"] != key[0]
+                and grant["command"] in key[0]
+            ):
+                return RUN_ALONE.format(command=grant["command"])
+        return ""
+
     def use(self, session_id: str, grant: dict, call: str = ""):
-        """An OK used: it lets its command run once, in the call it was used for (`call`, its
-        tool call's id: called_grant)."""
-        kept = [one for one in self.grants(session_id) if one != grant]
+        """An OK used: it lets its command run once (or the line it `covers`: extended), in the
+        call it was used for (`call`, its tool call's id: called_grant). The first time, the
+        session's other cards and OKs for that same command are settled (P-1b)."""
+        allowed = {key: value for key, value in grant.items() if key != "covers"}
+        found = self.grants(session_id)
+        kept = [one for one in found if one != allowed]
         self.store.set(f"grants:{session_id}", json.dumps(kept))
+        if len(kept) < len(found):
+            self.settle(session_id, allowed)
         if not call:
             return
         used = {key: grant[key] for key in ("command", "cwd", "words") if key in grant}
+        used["command"] = grant.get("covers", grant["command"])
         calls = [one for one in self.calls(session_id) if one.get("call") != call]
         calls.append({**used, "call": call, "until": clock() + CALL_SECONDS})
         self.store.set(f"grantcalls:{session_id}", json.dumps(calls[-CALLS_KEPT:]))
+
+    def settle(self, session_id: str, grant: dict):
+        """The command the owner allowed ran (P-1b, 0.1.78): the session's other cards still
+        waiting whose parts that need an OK (gated_in) are all of that same command, in the
+        same folder with the same words, are withdrawn, saying so; and another OK of one, not
+        used yet, is spent (K1: a second card for the line with a check left waiting; allowed,
+        it would have run the command again, a comment posted twice). A card for more stays."""
+        try:
+            card = self.store.draft(grant.get("draft") or "")
+        except LookupError:
+            return
+        target = card["target"]
+        if target.get("kind") != "shell":
+            return
+        ran = gated_in(target)
+
+        def same(other: dict) -> bool:
+            return (
+                other.get("kind") == "shell"
+                and other.get("cwd", "") == target.get("cwd", "")
+                and other.get("words", "") == target.get("words", "")
+                and gated_in(other) <= ran
+            )
+
+        for draft in self.pending(session_id):
+            if same(draft["target"]):
+                draft = self.store.update_draft(
+                    draft["id"],
+                    status="rejected",
+                    outcome=ALREADY_RAN.format(card=card["id"]),
+                    resolved_at=now(),
+                )
+                self.bus.publish("draft", draft)
+        found = self.grants(session_id)
+        kept = []
+        for one in found:
+            if one.get("allowed", True) and one.get("draft"):
+                try:
+                    if same(self.store.draft(one["draft"])["target"]):
+                        continue
+                except LookupError:
+                    pass
+            kept.append(one)
+        if len(kept) < len(found):
+            self.store.set(f"grants:{session_id}", json.dumps(kept))
 
     def calls(self, session_id: str) -> list[dict]:
         """The calls an OK was used for lately (use)."""

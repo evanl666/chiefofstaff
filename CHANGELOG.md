@@ -27,6 +27,19 @@
   then works on the repository the set-default names, or on the folder's where it failed: the floor
   reads that gh with each, and the line waits only where either may be another's. In the task's own
   repository, `gh repo set-default <it>; gh pr edit 3 …` runs.
+- ***Allow once* finishes in one card when the worker checks the result on the same line.** A
+  worker often runs the command you allowed again with a check of its own after it (`gh repo
+  delete … --yes; gh repo view …`). That line was refused under a second card, and the worker
+  often stopped there, blocked; or it ran the command alone later and left the second card
+  waiting, which, allowed, would have run the command again (a comment posted twice). Your OK now
+  also holds for that command followed by `;`, `&&` or `||` and commands that run at once without
+  asking on their own, still once. Anything else asks again: something before the command, a
+  part after it that needs your OK or asks first, a background job, a trap, a subshell, a `cd`, a
+  changed remote or repository anywhere in the line, another folder, or other words. A comment
+  from a file still runs alone. Once the command has run, that worker's other cards for that
+  same command (the same words and folder) close as withdrawn, so allowing one can't run it
+  twice. A worker whose line is refused is told to run the allowed command on its own and check
+  the result separately.
 
 ## 0.1.77 (2026-12-19)
 

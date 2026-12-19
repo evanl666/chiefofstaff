@@ -2141,7 +2141,19 @@ to one of the worker's questions (its question card, one under *Needs you*, a de
 only words to the worker: the card stays as it is. A yes that allows closes the card as allowed
 and says so in the chat (*You allowed once: …*); with two waiting, nothing is allowed and the chat
 says so. Allowed, that exact command may run once, in that worker's session and folder, within
-half an hour; the worker is told to run it now. *Don't allow* tells it so (a closed worker hears
+half an hour; the worker is told to run it now. It may run with a check of the worker's own after
+it, on the same line, joined by `;`, `&&` or `||`: commands that would run at once without asking
+on their own, for the floor and with Ask first alike, read in the folder the line runs in; still
+once. Anything else asks again: anything before the command, a part after it that needs your OK
+or asks first, a job in the background, a trap, a coprocess, a subshell, a group or a
+substitution after it, anything in the line that moves what follows (a `cd`, a variable
+exported, git or gh changing their repository) or re-points gh's repository, another folder,
+other words (a comment from a file runs alone in its line in any case). The worker is then told
+to run the command you allowed on its own and check its result separately. Once that command
+has run, the worker's other cards waiting for that same command (each part of theirs that needs
+your OK that command, in the same folder with the same words) close as withdrawn, saying it
+already ran, and another OK of one is spent: allowing one can't run it twice. *Don't allow*
+tells it so (a closed worker hears
 it with its next message, and isn't reopened for it), and the same command doesn't ask again for
 half an hour. This tier is:
 
@@ -2882,8 +2894,10 @@ the model.
   next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
   records a grant for that exact command (runs of spaces aside; a no-break space or any other
   character is part of it), that session and folder, used by its
-  next run or gone after half an hour; the checks that wait for an OK let that one run through and
-  every other check still reads it (a line with your OK that also reads a credential is refused).
+  next run or gone after half an hour (that run may be the command with a check after it that
+  needs nothing on its own: see *What still needs you waits for one OK*); the checks that wait for
+  an OK let that one run through and every other check still reads it (a line with your OK that
+  also reads a credential is refused).
   A yes is read from your own words only, the whole message one bare yes: never from
   Autopilot's answers, Slack, a team message, or your answer to a worker's question.
 - **A PR or repository is the worker's own** by Chief of Staff's record of what its tasks opened

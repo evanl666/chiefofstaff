@@ -2208,6 +2208,9 @@ class Events:
         # The owner allowed this very request once (approvals.py): what waits for their OK lets
         # it through; every other check holds.
         grant = None if stepping else self.runtime.approvals.granted(row, request)
+        if grant is None and not stepping:
+            # Or that command, with a check of its own after it that runs at once (P-1a).
+            grant = await self.runtime.approvals.extended(row, request)
         lifted = grant is not None
         if (
             (reason := await self.write_denial(row, request))
@@ -2232,6 +2235,9 @@ class Events:
             elif row["role"] == WORKER and not stepping and getattr(request, "kind", "") == "shell":
                 # A merge it asks first: on its Ready to merge card for the owner.
                 reason = await self.merge_card(row, request, reason)
+            if row["role"] == WORKER and not stepping:
+                # A line with a command the owner allowed in it: run that alone (P-1).
+                reason += self.runtime.approvals.run_alone(row, request)
             # (Refused in a turn Autopilot continued: its record says so, `after`.)
             refused = {"refused": True} if self.runtime.autopilot.origins.of(row["id"]) else None
             self.runtime.add_message(row["id"], "notice", reason, refused)
