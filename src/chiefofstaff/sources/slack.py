@@ -1545,7 +1545,8 @@ class SlackSource:
             minutes = round((now - self.failing_since) / 60)
             notice(
                 f"Slack hasn't answered Chief of Staff for {minutes} min ({why}). It keeps trying, "
-                "less often, and reads what came in once Slack answers."
+                "less often, and reads what came in once Slack answers.",
+                settings="connections",
             )
 
     def poll_worked(self, now: float):

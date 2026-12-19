@@ -19,7 +19,8 @@
   in two days on one Mac), and nothing else noticed. Now it is ended quietly, the log says it once
   in a line until one shows again, and after three in a row that didn't get through, Home says
   once that desktop notifications aren't showing (everything is still on the page; they can be
-  turned off in Settings → General).
+  turned off in Settings → General). That note, and the Slack one below, open to their whole
+  words on Home, with *Open Settings*, on a phone too.
 - **The Slack watcher backs off when Slack doesn't answer.** A Slack search that gets no answer
   within 60 s now says "no answer in 60 s" rather than "TimeoutError". After a poll that fails,
   the next waits twice as long, up to 30 minutes, and the pace you set comes back with the first
@@ -86,7 +87,9 @@
 - **With *Ask first*, a write outside the worker's folders waits on a card.** It was refused,
   telling the worker to ask you with a question, and your yes there couldn't allow it. Now it waits
   on a card showing what it writes where (a file tool's move from there too, which deletes its
-  source); *Allow once* lets that very write run, once, and another write asks again.
+  source); *Allow once* lets that very write run, once, and another write asks again. The card
+  names the folder the write goes to, a move "from … to …" and that its source is removed, and,
+  past 20,000 characters, how much of the write it shows; its notification names the file first.
 - **A comment from a file waits on a card showing its words.**
   `gh pr comment 7 --body-file note.md`, `-F note.md`, `--body "$(cat note.md)"` and gh api's
   `-F body=@note.md` were refused, the worker told to write the words out in the command. They wait

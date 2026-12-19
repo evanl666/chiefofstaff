@@ -65,9 +65,9 @@ async def test_notifications_that_dont_show_are_said_once_a_streak(tmp_path, cap
     said_on_home = runtime.owner_notice
     noticed: list[str] = []
 
-    def owner_notice(text):
+    def owner_notice(text, settings=""):
         noticed.append(text)
-        said_on_home(text)
+        said_on_home(text, settings)
 
     runtime.owner_notice = owner_notice
     caplog.set_level(logging.DEBUG)
@@ -76,7 +76,10 @@ async def test_notifications_that_dont_show_are_said_once_a_streak(tmp_path, cap
         return [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
 
     def told() -> list[str]:
-        return [t for k, t in harness.kinds(harness.router_id) if k == "notice" and "Mac" in t]
+        notes = [m for m in harness.store.messages(harness.router_id) if m["kind"] == "notice"]
+        # (A note that opens whole on Home, with Open Settings on General: P77-1.)
+        whole = {"note": True, "settings": "general"}
+        return [m["text"] for m in notes if "Mac" in m["text"] and (m["meta"] or {}) == whole]
 
     try:
         for _ in range(4):

@@ -7928,6 +7928,69 @@ async def test_a_worker_in_the_owner_s_checkout_writes_in_its_own_worktree(tmp_p
         await runtime.stop()
 
 
+async def test_a_write_card_names_its_file_first_where_it_goes_and_what_it_leaves_out(
+    tmp_path, monkeypatch
+):
+    """0.1.77 page QA (P77-2, P77-4) on the write card: its toast and banner named the reason
+    first, cut before the file; "In <the worker's folder>" stood under a write going outside it;
+    a move read "<destination>, <source>" with no direction and no word that its source goes;
+    a write past 20,000 characters was cut with "…" alone, though Allow once lets it all
+    through. Now: the file first, the write's own folder, "from … to …" and that the source is
+    removed, and how much the card leaves out."""
+    from chiefofstaff.policy import MOST_WRITE_SHOWN
+
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: "/nonexistent-temp")
+    _, api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=False))
+    runtime = await harness.connect()
+    alerts: list[tuple[str, str]] = []
+    alert = runtime.alert
+
+    def alerted(text, **more):
+        alerts.append((text, more.get("title", "")))
+        return alert(text, **more)
+
+    monkeypatch.setattr(runtime, "alert", alerted)
+    try:
+        info = await spawn(
+            runtime, harness.router_id, title="Notes", instructions="x", project=str(api),
+            isolate=True,
+        )  # fmt: skip
+        worker = info["session_id"]
+        tree = Path(harness.store.session(worker)["cwd"])
+        outside = Path("/wb-outside/Documents/notes.md")
+
+        async def card_of(request) -> dict:
+            await runtime.events.on_permission(request, {"session_id": worker})
+            [card] = [d for d in harness.store.drafts("pending") if d["kind"] == "command"]
+            await runtime.drafts.resolve(card["id"], DraftDecision(action="reject"))
+            await settle(runtime)
+            return card
+
+        card = await card_of(copilot_write(outside))
+        assert card["target"]["where"] == "/wb-outside/Documents", card["target"]
+        assert alerts[-1][0].startswith(f"Create or edit file: {outside} · "), alerts[-1]
+        assert "cut" not in card["target"]
+
+        card = await card_of(copilot_write(tree / "src" / "x.txt", outside))
+        first = card["target"]["shown"].splitlines()[0]
+        assert first == (
+            f"Move and update file: from {outside} to {tree / 'src' / 'x.txt'}; {outside} is "
+            "removed"
+        ), first
+        assert card["target"]["where"] == str(tree / "src"), card["target"]
+        assert alerts[-1][0].startswith(f"Move and update file: from {outside} to "), alerts[-1]
+
+        big = copilot_write(outside)
+        big.file_edits[0].after.content = "y" * 25_000
+        big.diff = "+" + "y" * 25_000
+        card = await card_of(big)
+        total = len(f"Create or edit file: {outside}\n\n" + big.diff)
+        assert card["target"]["cut"] == {"shown": MOST_WRITE_SHOWN, "total": total}, card["target"]
+    finally:
+        await runtime.stop()
+
+
 async def test_a_write_outside_its_folders_waits_on_a_card_and_runs_once_allowed(
     tmp_path, monkeypatch
 ):

@@ -5262,9 +5262,15 @@ def write_key(request: Any) -> str:
 
 
 def write_shown(request: Any) -> str:
-    """A write as its card shows it: what it does (its intention), each path it names, and what
-    it writes (its diff, else its new contents, else its tool's input), cut past
-    MOST_WRITE_SHOWN."""
+    """A write as its card shows it (write_whole), cut past MOST_WRITE_SHOWN."""
+    shown = write_whole(request)
+    return shown if len(shown) <= MOST_WRITE_SHOWN else shown[:MOST_WRITE_SHOWN] + "…"
+
+
+def write_whole(request: Any) -> str:
+    """A write as the owner reads it: what it does (its intention), each path it names, a move
+    from its source to its destination and that its source is removed (0.1.77 page QA, P77-2),
+    then what it writes (its diff, else its new contents, else its tool's input)."""
     intention = str(
         getattr(request, "intention", "") or getattr(request, "tool_name", "") or "Write"
     )
@@ -5276,8 +5282,41 @@ def write_shown(request: Any) -> str:
         ),
         "",
     )
-    shown = f"{intention}: {', '.join(write_named(request))}" + (f"\n\n{body}" if body else "")
-    return shown if len(shown) <= MOST_WRITE_SHOWN else shown[:MOST_WRITE_SHOWN] + "…"
+    if moved := write_move(request):
+        source, destination = moved
+        head = f"{intention}: from {source} to {destination}; {source} is removed"
+    else:
+        head = f"{intention}: {', '.join(write_named(request))}"
+    return head + (f"\n\n{body}" if body else "")
+
+
+def write_move(request: Any) -> tuple[str, str] | None:
+    """A move's source and destination, as its edits name them (the source before, the
+    destination after), else as its diff's header does in full (Copilot's); None for a write
+    that moves nothing, or a move read no other way (its paths are listed then)."""
+    for edit in getattr(request, "file_edits", None) or []:
+        sides = [edit.get(side) if isinstance(edit, dict) else getattr(edit, side, None)
+                 for side in ("before", "after")]  # fmt: skip
+        named = [
+            str(side.get("path") if isinstance(side, dict) else getattr(side, "path", "") or "")
+            for side in sides
+        ]
+        if all(named) and named[0] != named[1]:
+            return named[0], named[1]
+    file = str(getattr(request, "file_name", "") or "")
+    pair = header_paths(str(getattr(request, "diff", "") or ""), [file] if file else [])
+    if len(pair) == 2 and pair[0] != pair[1] and all(Path(path).is_absolute() for path in pair):
+        return pair[0], pair[1]
+    return None
+
+
+def write_where(request: Any) -> str:
+    """The folder a write goes to, as its card says it (P77-2: not the worker's own): its
+    destination's for a move, else its first path's; "" when it names none in full."""
+    moved = write_move(request)
+    named = [moved[1]] if moved else write_named(request)
+    first = next((path for path in named if Path(path).is_absolute()), "")
+    return str(Path(first).parent) if first else ""
 
 
 def checkout_holding(path: str) -> str:

@@ -1154,9 +1154,10 @@ function homeEntry(message) {
     case "notice": {
       if (meta.folded) return el("div", { class: "folded", hidden: true });
       if (meta.blocked) return blockedLine(message, time, true);
-      // Pull requests' notes (what carrying the review lists over changed, say), said once: the
+      // Pull requests' notes (what carrying the review lists over changed, say) and the owner's
+      // other one-time notes (desktop notifications, Slack not answering: P77-1), said once: the
       // line opens to the whole note, wrapped (a touch screen has no tooltip to show the rest).
-      if (meta.settings === "proactive") return settingsNote(text, meta.settings, time);
+      if (meta.settings === "proactive" || meta.note) return settingsNote(text, meta.settings, time);
       // Requests from me learned the owner's self-DM: said once, quietly, with Change (on the
       // settings as they are now: the one learned is in them, even right after this line came).
       if (meta.selfdm_note) return selfDmNote(text, meta.selfdm_note, time);

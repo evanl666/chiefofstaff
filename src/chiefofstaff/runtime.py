@@ -14283,13 +14283,17 @@ class Runtime:
             self.owner_notice(
                 f"Desktop notifications aren't showing on this Mac (the last {NOTIFY_TOLD_AFTER} "
                 "didn't get through). Everything is still here on the page; you can turn them off "
-                "in Settings → General."
+                "in Settings → General.",
+                settings="general",
             )
 
-    def owner_notice(self, text: str):
-        """A calm line for the owner on Home (the Router's chat), as a notice."""
+    def owner_notice(self, text: str, settings: str = ""):
+        """A note for the owner on Home (the Router's chat), said once: its line opens to the
+        whole note, wrapped (P77-1: one cut line, the rest only in a tooltip a touch screen
+        can't show; as P75-1's notes), with Open Settings on `settings`' page."""
         if router := self.store.get("router_id"):
-            self.add_message(router, "notice", text)
+            meta = {"note": True, **({"settings": settings} if settings else {})}
+            self.add_message(router, "notice", text, meta)
 
     # Periodic jobs
 

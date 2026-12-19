@@ -1201,7 +1201,7 @@ def test_the_slack_watcher_backs_off_and_says_a_streak_once(source, caplog):
     import logging
 
     told = []
-    source.host.owner_notice = told.append
+    source.host.owner_notice = lambda text, settings="": told.append((text, settings))
     caplog.set_level(logging.DEBUG)
     failed = "Slack MCP call slack_search_public_and_private failed: no answer in 60 s"
 
@@ -1215,8 +1215,11 @@ def test_the_slack_watcher_backs_off_and_says_a_streak_once(source, caplog):
     assert warned() == [f"Slack watcher failed: {failed}; tried again less often, said once."]
     assert waits[:4] == [120, 240, 480, 960] and max(waits) == 1800, waits
     assert told == [
-        "Slack hasn't answered Chief of Staff for 30 min (its searches keep timing out). It "
-        "keeps trying, less often, and reads what came in once Slack answers."
+        (
+            "Slack hasn't answered Chief of Staff for 30 min (its searches keep timing out). It "
+            "keeps trying, less often, and reads what came in once Slack answers.",
+            "connections",
+        )
     ], told
     source.poll_worked(3600.0)
     assert source.poll_every(60) == 60

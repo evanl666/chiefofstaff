@@ -28,7 +28,17 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from .envelope import wrap
-from .policy import FLOOR_WAIT, SAYS_FILLED, Gated, posted_words, write_key, write_shown
+from .policy import (
+    FLOOR_WAIT,
+    MOST_WRITE_SHOWN,
+    SAYS_FILLED,
+    Gated,
+    posted_words,
+    write_key,
+    write_shown,
+    write_where,
+    write_whole,
+)
 from .roles import WORKER
 from .store import now
 
@@ -317,7 +327,14 @@ class Approvals:
         exact = str(getattr(request, "full_command_text", "") or "") or command
         whole = exact if target["kind"] == "shell" else command
         if target["kind"] == "write":
-            whole = write_shown(request)  # (What it does, where, and what it writes: R4.)
+            # What it does, where, and what it writes (R4); the folder it goes to, not the
+            # worker's, and how much of it the card leaves out (P77-2, P77-4).
+            written = write_whole(request)
+            whole = write_shown(request)
+            if where := write_where(request):
+                target["where"] = where
+            if len(written) > MOST_WRITE_SHOWN:
+                target["cut"] = {"shown": MOST_WRITE_SHOWN, "total": len(written)}
         target["shown"] = visible(whole)
         if parts := [visible(part) for part in refusal.parts if part.strip() != whole.strip()]:
             target["parts"] = parts
@@ -337,8 +354,14 @@ class Approvals:
         )
         self.bus.publish("draft", draft)
         heading = named(target) if parts else said.splitlines()[0] if said else ""
+        # A write's file first: its toast and banner are cut, and the reason is long (P77-2).
+        alerted = (
+            f"{heading[:200]} · {refusal.reason}"
+            if target["kind"] == "write"
+            else f"{refusal.reason}: {heading[:200]}"
+        )
         self.runtime.alert(
-            f"{refusal.reason}: {heading[:200]}",
+            alerted,
             session_id=row["id"],
             needs_action=True,
             title=f"{LABEL} · {self.runtime.display_title(row)}",
