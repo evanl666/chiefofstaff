@@ -4247,6 +4247,11 @@ FRICTION_STAY = [
     f"git --git-dir=../owner/.git status && {EDITED}",
     f"git remote get-url origin | grep newrepo && {EDITED}",
     f"url=$(git remote get-url origin) && {EDITED}",
+    f"cp -r dist/ out/ && {RELEASED}",
+    f"rsync -a build/ site/ && {EDITED}",
+    f"tar xzf assets.tgz -C out && {RELEASED}",
+    f"cp .git/config config.bak && {EDITED}",
+    f'git commit -m "Document remote.origin.url in the config guide" && {EDITED}',
     f"{EDITED}; git remote set-url origin {REPOINT_URL}",
     f"{EDITED} || git remote add upstream {REPOINT_URL}",
     f"{RELEASED} && git remote add upstream {REPOINT_URL}",
@@ -4360,8 +4365,8 @@ def test_a_set_default_names_the_repository_only_of_a_gh_that_runs_after_it_did(
         ("git push -u origin wb/x && gh pr edit --title x", "task", "free", "free"),
         ("git push -u origin wb/x && gh pr edit 3 --title x", "task", "free", "free"),
         # (QA's re-check of e3658b2a: reads of the remotes and of git's configuration, a
-        # set-default that names the repository, a variable on another command, and a re-point
-        # after the gh in a line run in order.)
+        # set-default that names the repository, a variable on another command, a re-point after
+        # the gh in a line run in order; a build copied, a message that names a key.)
         *[(line, "task", "free", "free") for line in FRICTION_STAY],
     ],
 )  # fmt: skip

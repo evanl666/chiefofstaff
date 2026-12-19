@@ -13185,6 +13185,12 @@ GH_LATER_WORDS = frozenset({"for", "while", "until", "select", "function"})
 # set-default`'s options that only show its choice.
 GIT_REMOTE_READS = frozenset({"", "get-url", "show", "prune", "set-head", "update"})
 GH_DEFAULT_SHOWN = frozenset({"-v", "--view", "-h", "--help"})
+# What of a line may change gh's remotes (gh_view): git's commands that change a remote or git's
+# configuration, and `init`; gh's that make a repository a remote or choose one; programs that
+# run git with words of their own (a path found, their input's).
+GIT_REPOINTS = frozenset({"remote", "config", "init"})
+GH_REPOINTS = frozenset({("repo", "create"), ("repo", "new"), ("repo", "set-default")})
+GIT_FEEDERS = frozenset({"find", "parallel"})
 # The line whose gh's repository the floor reads, and its folder (floor_shell; here_repo).
 GH_LINE: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "GH_LINE", default=None
@@ -13215,12 +13221,12 @@ def gh_repoint(command: str, cwd: str = "") -> str | None:
         return None
     later = gh_later(command)
     end = len(parts) if later else ghs[-1] + 1
-    text = joined_parts(parts[:end])
+    text = command if end == len(parts) else joined_parts(parts[:end])  # (Read once: kept.)
     if git_replaced(text, cwd) or config_written(text, cwd) or gh_env_repointed(text, later):
         return ""
     named = gh_set_default(parts[:end], sets[:end], later)
-    view = gh_view(joined_parts([part for at, part in enumerate(parts[:end])
-                                 if sets[at] in (None, "")]))  # fmt: skip
+    kept = [part for at, part in enumerate(parts[:end]) if sets[at] in (None, "")]
+    view = gh_view(text if len(kept) == end else joined_parts(kept))
     if named == "" or view is None or GH_RESOLVES.search(view):
         return ""
     if any(how != "pushurl" for how, _ in line_remotes(view, cwd).values()):
@@ -13308,14 +13314,17 @@ def gh_set_default(
 
 
 def gh_view(command: str) -> str | None:
-    """What of a line may change gh's remotes, for line_remotes to read (gh_repoint): each simple
-    command it runs (line_commands: in its substitutions and scripts too), one a line, but what
-    only reads the remotes or git's configuration (gh_reads_only) and its `cd`s (gh_folder
-    follows those); each but gh and xargs without the variables set and wrappers before it, and
-    git without the options that point it at another repository (`HOME=… npm test`, `env
-    GIT_DIR=… git status`, `git --git-dir=… status`: theirs alone, as gh_env_repointed reads
-    them). None where it can't be read, or a `git init` that isn't plain may put the folder's
-    .git elsewhere (`--separate-git-dir`: init_plain)."""
+    """What of a line may change gh's remotes, for line_remotes to read (gh_repoint), one command
+    a line, of each simple command it runs (line_commands: in its substitutions and scripts too):
+    git's that change a remote or git's configuration (GIT_REPOINTS; not what only reads them:
+    gh_reads_only), without the variables set and wrappers before it and its options that point
+    it at another repository (`HOME=… git remote …`, `git --git-dir=… config …`: read as the
+    folder's own; theirs alone otherwise); gh's that make a remote or choose one (GH_REPOINTS);
+    git run by xargs, find or parallel (GIT_FEEDERS: words not all read here). What else a line
+    runs changes no remote, but as git_replaced (a .git replaced, the checkout swapped),
+    config_written and gh_env_repointed read it: a build copied, a message that names a key.
+    None where it can't be read, or a `git init` that isn't plain may put the folder's .git
+    elsewhere (`--separate-git-dir`: init_plain)."""
     try:
         commands = line_commands(command)
     except TooComplexError:
@@ -13323,15 +13332,21 @@ def gh_view(command: str) -> str | None:
     kept: list[str] = []
     for words, rest in commands:
         program = program_of(rest[0]) if rest else ""
-        if (program == "cd" and words[:1] == ("cd",)) or gh_reads_only(program, rest):
-            continue
         if program == "git":
             sub, _, own = git_command_given(rest)
             if sub == "init" and not init_plain(own):
                 return None
-            rest = git_here(rest)
-        alone = program not in {"", "gh"} and not unwrapped(list(words))[1]
-        kept.append(shlex.join(rest if alone else words))
+            if unwrapped(list(words))[1]:
+                kept.append(shlex.join(words))  # (xargs: its input's words too.)
+            elif sub in GIT_REPOINTS and not gh_reads_only(program, rest):
+                kept.append(shlex.join(git_here(rest)))
+        elif program == "gh":
+            if tuple(gh_path(list(rest[1:]))[0][:2]) in GH_REPOINTS and not gh_reads_only(
+                program, rest
+            ):
+                kept.append(shlex.join(words))
+        elif program in GIT_FEEDERS and any(program_of(word) == "git" for word in rest[1:]):
+            kept.append(shlex.join(rest))
     return "\n".join(kept)
 
 
