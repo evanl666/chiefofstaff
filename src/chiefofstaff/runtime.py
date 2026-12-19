@@ -148,6 +148,7 @@ from .policy import (
     checkout_of,
     checkout_reading,
     owners_checkouts,
+    run_folder,
     within,
 )
 from .provenance import ALIVE_EVERY, RUNS_KEPT, Provenance, log_of, runs_of
@@ -5254,12 +5255,7 @@ class Runtime:
         has none (one is tried once a repository: one that could not be made is not tried
         again)."""
         command = getattr(request, "full_command_text", "") or ""
-        folder = str(
-            getattr(request, "resolved_working_directory", None)
-            or getattr(request, "cwd", None)
-            or row["cwd"]
-            or ""
-        )
+        folder = run_folder(row, request)
         shell = str(getattr(request, "shell", "") or "")
         try:
             async with self.states[row["id"]].checkouts:

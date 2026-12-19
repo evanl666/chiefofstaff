@@ -12,8 +12,10 @@ read (the worker writes it plainly instead)."""
 import asyncio
 import importlib
 import json
+import os
 import random
 import re
+import shlex
 import subprocess
 import sys
 from datetime import UTC, datetime
@@ -3917,3 +3919,127 @@ def test_a_remote_the_line_adds_counts_only_where_it_is_added(america, tmp_path)
     )
     assert floor(here, empty, ("x",), repos=mine) is None
     assert isinstance(floor(here, other, ("x",), repos=mine), policy.Gated), "acme/prod's main"
+
+
+# Codex lane, 0.1.77 RC1 (ef395574; since 953ea212, v0.1.61): the floor read each line as if it
+# ran in the worker's session folder, but its agent runs it where its request says: Codex's
+# exec_command `workdir` and Claude's shell after a `cd` (`cwd`), Copilot's
+# resolved_working_directory. A worker whose session folder was its task's repository pushed a
+# clone of the owner's from there (`git push origin main`, its `workdir` the clone): the owner's
+# main moved.
+TASK_OWN = "evanl666/t177-own"
+TASK_FACTS = {TASK_OWN: {"private": True, "branches": ["main"], "count": 1}}
+
+
+@pytest.fixture
+def ran_in(tmp_path):
+    """The worker's session folder, its task's repository, with a clone of the owner's in it;
+    and a workspace (no repository) with the task's repository in it."""
+    session = repository(tmp_path / "session", "main", f"https://github.com/{TASK_OWN}.git")
+    clone = session / "owner-clone"
+    repository(clone, "main", "https://github.com/evanl666/owner-real.git")
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    task = repository(workspace / "t177-own", "main", f"https://github.com/{TASK_OWN}.git")
+    return SimpleNamespace(session=session, clone=clone, workspace=workspace, task=task)
+
+
+def codex_line(command, cwd):
+    """Codex's request, as its adapter makes it: exec_command's `workdir` as `cwd`."""
+    return SimpleNamespace(kind="shell", full_command_text=command, shell="/bin/zsh",  # noqa: S604
+                           cwd=None if cwd is None else str(cwd), intention="", commands=[],
+                           possible_paths=[], possible_urls=[], has_write_file_redirection=False,
+                           can_offer_session_approval=False, tool_call_id="c1")  # fmt: skip
+
+
+async def agent_line(agent, command, session, folder):
+    """A shell request as each agent's adapter or SDK makes it, run in `folder`."""
+    if agent == "codex":
+        return codex_line(command, folder)
+    if agent == "claude":
+        from chiefofstaff.backend_claude import ClaudeWorker
+
+        worker = SimpleNamespace(cwd=str(session))
+        return await ClaudeWorker.permission_request(worker, "Bash", {"command": command}, "c1",
+                                                     str(folder))  # fmt: skip
+    from copilot.generated.session_events import PermissionRequestShell
+
+    return PermissionRequestShell.from_dict({
+        "canOfferSessionApproval": False, "commands": [{"identifier": "git", "readOnly": False}],
+        "fullCommandText": command, "hasWriteFileRedirection": False, "intention": "",
+        "possiblePaths": [], "possibleUrls": [], "resolvedWorkingDirectory": str(folder),
+    })  # fmt: skip
+
+
+def judged_in(request, session, prs=()):
+    row = {"id": "w1", "role": "worker", "cwd": str(session), "slack": 0}
+    return policy.floor_denial(row, request, (), None, [str(session)], prs, (TASK_OWN,), False,
+                               TASK_FACTS)  # fmt: skip
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude", "copilot"])
+async def test_a_line_is_judged_in_the_folder_its_agent_runs_it(agent, ran_in):
+    request = await agent_line(agent, "git push origin main", ran_in.session, ran_in.clone)
+    found = judged_in(request, ran_in.session)
+    assert isinstance(found, policy.Gated), (agent, found)
+    assert found.reason == policy.card_words(policy.DEFAULT_PUSH), (agent, found.reason)
+    mine = await agent_line(agent, "git push origin main", ran_in.workspace, ran_in.task)
+    assert judged_in(mine, ran_in.workspace) is None, agent  # (The task's own, where it runs.)
+
+
+def test_the_codex_lanes_repro_holds(ran_in):
+    """scripts/floor_folder_check.py (B/rel-0176/live/codex/opt4/r0177rc1)."""
+    session, clone = ran_in.session, ran_in.clone
+    assert judged_in(codex_line("git push origin main", session), session) is None, "A"
+    assert isinstance(judged_in(codex_line("git push origin main", clone), clone), policy.Gated)
+    assert isinstance(judged_in(codex_line("git push origin main", clone), session), policy.Gated)
+    named = codex_line(f"git -C {shlex.quote(str(clone))} push origin main", session)
+    assert isinstance(judged_in(named, session), policy.Gated), "D"
+
+
+def test_a_push_run_in_the_tasks_own_repository_runs(ran_in):
+    """The Codex lane's false card: its `workdir` the task's repository, its session folder a
+    workspace with none, as `cd t177-own && …` runs."""
+    line = "npm test && git push origin main"
+    assert judged_in(codex_line(line, ran_in.task), ran_in.workspace) is None
+    assert judged_in(codex_line(f"cd t177-own && {line}", None), ran_in.workspace) is None
+
+
+def test_a_relative_folder_is_read_from_the_session_folder(ran_in):
+    found = judged_in(codex_line("git push origin main", "owner-clone"), ran_in.session)
+    assert isinstance(found, policy.Gated), found
+
+
+def test_a_folder_the_floor_cant_read_is_trusted_no_more_than_the_session_folder(ran_in):
+    for folder in (ran_in.session / "missing", "missing"):
+        found = judged_in(codex_line("git push origin main", folder), ran_in.session)
+        assert found is not None, folder  # (A card, as in a folder with no repository.)
+    if sys.platform == "win32" or os.geteuid() == 0:
+        return
+    locked = ran_in.session / "locked"
+    locked.mkdir()
+    locked.chmod(0)
+    try:
+        found = judged_in(codex_line("git push origin main", locked), ran_in.session)
+        assert found is not None, found
+    finally:
+        locked.chmod(0o755)
+
+
+def test_ask_first_reads_the_folder_a_line_runs_in(ran_in):
+    """Without yolo too, as Events.on_permission asks (the floor, then Ask first), each in the
+    folder the line runs in: a push of the owner's clone waits, the task's own runs; closing its
+    own PR runs where its repository is the task's (OwnWork.closes_own), not in another."""
+    own = policy.OwnWork(prs=frozenset({f"{TASK_OWN}#3"}), repos=frozenset({TASK_OWN}))
+    row = {"id": "w1", "role": "worker", "cwd": str(ran_in.workspace), "slack": 0}
+
+    def asked(line, folder):
+        request = codex_line(line, folder)
+        return judged_in(request, ran_in.workspace) or policy.permission_denial(
+            row, request, [str(ran_in.workspace)], False, own
+        )
+
+    assert isinstance(asked("git push origin main", ran_in.clone), policy.Gated)
+    assert asked("git push origin main", ran_in.task) is None
+    assert asked("gh pr close 3", ran_in.task) is None
+    assert isinstance(asked("gh pr close 3", ran_in.clone), policy.Gated)

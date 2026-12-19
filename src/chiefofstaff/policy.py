@@ -6330,6 +6330,24 @@ def holds_any(repo: str, folders: tuple[str, ...]) -> bool:
     return any(within(folder, repo) for folder in folders)
 
 
+def run_folder(row: dict, request: Any) -> str:
+    """The folder a worker's command line runs in, as its agent's request says (Copilot's
+    resolved_working_directory; Codex's exec_command `workdir` and Claude's shell after a `cd`:
+    `cwd`), a relative one from the session's folder; the session's folder where it says none.
+    The floor reads each line there (the Codex lane on 0.1.77 RC1: it read every line in the
+    session's folder, the task's repository, and a push run in a clone of the owner's moved
+    their main). One that isn't there or can't be read holds no remote or branch the floor can
+    read as the worker's: what it would check there waits for the owner, or is refused."""
+    session = str(row["cwd"] or "")
+    given = getattr(request, "resolved_working_directory", None) or getattr(request, "cwd", None)
+    if not given:
+        return session
+    folder = Path(str(given))
+    if not folder.is_absolute() and session:
+        folder = Path(session) / folder
+    return str(folder)
+
+
 def owners_checkout(row: dict, request: Any, checkouts: list[dict]) -> str | None:
     """Why a worker may not write this file, or run this command line: it is in (it writes in)
     a git checkout of the owner's it was given only to read (a task that changes no code, see
@@ -6345,15 +6363,11 @@ def owners_checkout(row: dict, request: Any, checkouts: list[dict]) -> str | Non
         return None
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
-        folder = (
-            getattr(request, "resolved_working_directory", None)
-            or getattr(request, "cwd", None)
-            or row["cwd"]
-        )
+        folder = run_folder(row, request)
         shell = str(getattr(request, "shell", "") or "")
-        found = checkout_write(command, str(folder or ""), tuple(kept), shell)
+        found = checkout_write(command, folder, tuple(kept), shell)
         if found != CHECKOUT_WRITES and behind:
-            beside = checkout_write(command, str(folder or ""), tuple(behind), shell, False)
+            beside = checkout_write(command, folder, tuple(behind), shell, False)
             found = beside if beside == CHECKOUT_WRITES else found or beside
         if found == CHECKOUT_WRITES:
             return OWNERS_CHECKOUT
@@ -6447,7 +6461,7 @@ def permission_denial(
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
         try:
-            reason = shell_denial(command, cwd, reads_slack, request, own)
+            reason = shell_denial(command, run_folder(row, request), reads_slack, request, own)
         except Exception as exc:  # Any failure to check refuses, saying so.
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
         if reason == PR_WRITES and GH_PR_MERGE.search(spoken(command)):
@@ -11161,24 +11175,20 @@ def floor_denial(
     try:
         if kind == "mcp":
             return mcp_floor(request, servers)
-        reason = floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders)
+        folder = run_folder(row, request)  # (Where it runs: the Codex lane on 0.1.77 RC1.)
+        reason = floor_line(command, folder, frozenset(own), request, 0, folders)
         if reason in UNREAD_LINES and not owner_words(command):
             reason = None  # (0.1.77, R6: as a script runs; one that names the owner's: plainly.)
         if isinstance(reason, Gated) and reason == DEFAULT_PUSH and not lifted:
-            cwd = row["cwd"] or ""
-            reason = unchained_push(command, cwd, frozenset(own), request, folders) or reason
+            reason = unchained_push(command, folder, frozenset(own), request, folders) or reason
         if isinstance(reason, Gated) and not lifted:
             # What else the line holds: one that never runs, an OK would not let run (no card).
             LIFTED.set(True)
-            reason = (
-                floor_line(command, row["cwd"] or "", frozenset(own), request, 0, folders) or reason
-            )
+            reason = floor_line(command, folder, frozenset(own), request, 0, folders) or reason
             if isinstance(reason, Gated):
                 LIFTED.set(False)
-                reason.parts = gated_parts(
-                    command, row["cwd"] or "", frozenset(own), request, folders
-                )
-                reason.says = posted_words(command, row["cwd"] or "")
+                reason.parts = gated_parts(command, folder, frozenset(own), request, folders)
+                reason.says = posted_words(command, folder)
                 reason.fills = posted_fills(command)
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
