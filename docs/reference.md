@@ -2231,12 +2231,14 @@ worker's gh gets that account's token the way Chief of Staff tells it
 a repository the same line clones.
 
 **A line the check can't read is refused as it is written** (a push whose branch the command
-doesn't say plainly, a command name the shell makes as it runs, code piped into a shell, git
+doesn't say plainly, a command name the shell makes as it runs, code piped into a shell in a line
+that names gh, a push, git's configuration or a credential, or that decodes it first, git
 configuration that runs a command, gh or git copied or renamed, a GraphQL query read from a
-file): the worker writes it plainly, and then it is read as any other. The floor reads command
-lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
-configuration too): the OS sandbox is what contains those. A function's body and an
-alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
+file): the worker writes it plainly, and then it is read as any other. Other code a shell is fed
+(an installer, `curl … | sh`; `source <(npm completion)`) runs, as a script does (since 0.1.77).
+The floor reads command lines, not scripts or the files they write (into `.git`, a hooks folder
+or git's global configuration too): the OS sandbox is what contains those. A function's body and
+an alias's value the line defines are read as the commands they run, by every tier (`f() { … }`,
 `function f { … }`, zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias
 x='…'`, `BASH_ALIASES` and zsh's `aliases` and `functions` set to code); one it can't read whole
 is refused. An alias that names gh is refused as it is written, made by `alias` or by setting
@@ -2832,10 +2834,11 @@ the model.
   waits for what runs before it, and the worker is told to run the push in a line of its own, where
   it's judged as any push is. A push of the worker's own branch runs as ever.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for
-  workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`
-  and `curl | sh`, and GitHub writes for your OK on a card, and refuses file edits outside a
-  worker's folders through its agent's edit tool (Chief of Staff's check, plus Copilot's own, a
-  best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually run.
+  workers that read Slack) also holds any force push, a recursive delete of home or root, `sudo`,
+  a download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes
+  for your OK on a card, and refuses file edits outside a worker's folders through its agent's
+  edit tool (Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by
+  default since 0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or

@@ -3668,6 +3668,62 @@ def piped_download(command: str, cwd: str = "") -> bool:
     return once_a_stretch(DOWNLOAD_PIPED, command, DOWNLOAD, PIPE_ENDS)
 
 
+# 0.1.77 (the friction review, R2): what a shell is fed that the floor can't read runs, as a
+# script does (`curl … | sh` installers, a completion's setup), unless the line names what the
+# floor holds for the owner (owner_words) or decodes what the shell runs (DECODES: that only
+# hides it). With Ask first a download a shell runs waits for the owner's OK on a card: piped
+# (piped_download), or given as a file or `-c` code (`bash <(curl …)`, `sh -c "$(curl …)"`:
+# download_run).
+DOWNLOAD_RUN = re.compile(
+    r"\b(?:sh|bash|zsh|dash|ksh|source)\b[^;&|\n]*(?:<\(|\$\()\s*(?:sudo\s+)?(?:curl|wget)\b"
+)
+SHELL_RUNS = re.compile(r"\b(?:sh|bash|zsh|dash|ksh|source)\b")
+DECODES = re.compile(
+    r"(?<![\w.-])(?:base64|base32|basenc|xxd|openssl|gpg|gunzip|gzip|zcat|bzcat|bzip2|xz|unxz|"
+    r"xzcat|zstd|unzstd|uudecode|rev|tr)(?![\w.-])"
+)
+# What a line the floor can't read must not name to run (0.1.77, R2 and R6: owner_words): gh;
+# a push (git's, a registry's) or a package published or uploaded; git's configuration and
+# remotes; a credential, a token, a secret, a password, the keychain, the environment printed;
+# a home folder deleted. A coarse scan of the text as written and unquoted, linear in it.
+OWNER_WORDS = re.compile(
+    r"(?<![\w.-])gh(?![\w.-])|(?<![\w-])(?:push|send-pack|subtree|publish|upload)(?![\w-])"
+    r"|credential|token|secret|passw|netrc|hosts\.ya?ml|auth\.json|keychain|environ|git_trace"
+    r"|(?<![\w-])(?:printenv|launchctl)(?![\w-])|(?<![\w-])(?:export|declare|typeset)\s+-\w*p"
+    r"|(?:^|[;&|(\n`])\s*(?:env|set)\s*(?:$|[;&|)\n`])"
+)
+OWNER_GIT = (
+    re.compile(r"(?<![\w.-])git(?![\w.-])"),
+    re.compile(r"(?<![\w.-])(?:config|remote|alias|insteadof|pushurl)(?![\w-])|\s-c\s"),
+)
+OWNER_HOME = (
+    re.compile(r"(?<![\w.-])rm(?![\w.-])"),
+    re.compile(r"~|\$\{?home\b|/users/|/home/|/root\b"),
+)
+
+
+def owner_words(command: str) -> bool:
+    """Whether a line's text, as written or unquoted (in lower case), names what the floor holds
+    for the owner (OWNER_WORDS, OWNER_GIT, OWNER_HOME)."""
+    for text in (command.lower(), squashed(command)):
+        if OWNER_WORDS.search(text):
+            return True
+        for rules in (OWNER_GIT, OWNER_HOME):
+            if all(rule.search(text) for rule in rules):
+                return True
+    return False
+
+
+def fed_unread(command: str, cwd: str = "") -> bool:
+    """Whether a line feeds a shell code the floor can't read (fed_scripts: None)."""
+    return fed_scripts(command) is None
+
+
+def download_run(command: str, cwd: str = "") -> bool:
+    """Whether a shell runs a download given as a file or as `-c` code (DOWNLOAD_RUN)."""
+    return once_a_stretch(DOWNLOAD_RUN, command, SHELL_RUNS, FLOOR_ENDS)
+
+
 # A script fed to a shell: what it runs is text the line makes or holds, not read here (Ask
 # first). A line that feeds one, and says push (or may go to another branch: symbolic-ref,
 # update-ref, a branch renamed to main or master), is refused, saying so.
@@ -4740,6 +4796,7 @@ DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
     (matches(r"\bgh\s+pr\s+(merge|close|review|comment)\b"), PR_WRITES),
     (matches(r"\bgh\s+issue\s+(close|comment|delete|edit)\b"), "changing issues as the owner"),
     (piped_download, "piping a download into a shell"),
+    (download_run, "running a download in a shell"),
     (matches(r"\b(mkfs|diskutil\s+erase|shutdown|reboot)\b"), "system-level destructive command"),
 ]
 
@@ -8176,8 +8233,9 @@ MAYBE_TOOL = (
     "write to GitHub (run git or gh by its own name)"
 )
 FED_UNREAD = (
-    "a shell fed code the floor can't read (from a pipe, a heredoc or a substitution): run the "
-    "commands themselves, or a script file"
+    "a shell fed code the floor can't read (from a pipe, a heredoc or a substitution), in a line "
+    "that names gh, a push, git's configuration or a credential, or decodes what the shell runs: "
+    "run those commands themselves, plainly"
 )
 GIT_RUNS = "git configuration that runs a command ({key}): what it runs can't be read"
 # What `$((…))` stood for (its body as without_substitutions gives it): arithmetic, which bash
@@ -9676,7 +9734,7 @@ def floor_unread(
         return DEFINED_UNREAD
     if reason := names_unread(commands, check):
         return reason
-    if fed_scripts(command) is None:
+    if fed_unread(command) and (owner_words(command) or DECODES.search(squashed(command))):
         return FED_UNREAD
     if gh_copied(commands, squashed(command), cwd):
         return GH_COPIED

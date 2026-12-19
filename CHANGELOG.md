@@ -48,6 +48,12 @@
   repos/<owner>/<repo>/git/refs/heads/old-feature` waited for your OK, though a push to its `main`
   runs at once. Pruning, mirroring and push options there, and deleting a branch that isn't the
   worker's own anywhere else, still wait.
+- **An installer piped into a shell runs.** `curl -fsSL https://…/install.sh | sh`, `bash <(curl
+  …)` and other code a shell is fed that the floor can't read (`source <(npm completion)`) were
+  refused in every mode. They run now, as a script does, unless the line names gh, a push, git's
+  configuration or a credential, or decodes what the shell runs (`base64 -d | sh` only hides
+  it). With *Ask first* a download a shell runs waits for your OK on a card: `bash <(curl …)`
+  and `sh -c "$(curl …)"` too now, not only `curl … | sh`.
 
 ## 0.1.76 (2026-12-17)
 

@@ -60,7 +60,7 @@ git](docs/reference.md#your-checkouts-and-git).
 | The Router, the Slack session, the Watchdog and the helpers that only read what they are given have no shell, file or web tools | **The agent's tool allowlist**, set and read back by Chief of Staff as each session opens | Always, on every agent |
 | Your Slack token never reaches an agent; Slack is written only by Chief of Staff: a draft you approved, or in a thread you delegated by reaction (below) | **Chief of Staff** (agents' Slack write tools are refused; Slack reads are its own tools) | Always |
 | A GitHub or Slack token in the environment you start Chief of Staff from (`GH_TOKEN`, `GITHUB_TOKEN`, `COPILOT_GITHUB_TOKEN`, a Slack token, or any variable holding one) never reaches a worker's commands; the agents and your MCP servers still sign in with them | **Chief of Staff** (Codex's environment for commands; the script Copilot and Claude source before each command) | Always, on every agent. Not a token your shell's own startup files export (zsh's `~/.zshenv`, which Codex's commands read) |
-| *Ask first*: any force push, a recursive delete of home or root, `sudo`, `curl \| sh`, PR reviews and closes, issue changes and `gh api` writes wait for your OK on a card; no merge (it waits on the PR's Ready to merge card); no file edits outside its folders | **Chief of Staff** (permission check) | *Ask first* is on for the worker (off by default; on for workers that read Slack) |
+| *Ask first*: any force push, a recursive delete of home or root, `sudo`, a download run in a shell (`curl \| sh`, `bash <(curl …)`), PR reviews and closes, issue changes and `gh api` writes wait for your OK on a card; no merge (it waits on the PR's Ready to merge card); no file edits outside its folders | **Chief of Staff** (permission check) | *Ask first* is on for the worker (off by default; on for workers that read Slack) |
 | A message can't pretend to come from you or the Router | **Chief of Staff** (envelopes: only the app writes the sender; text inside is escaped) | Always |
 | Content from Slack, GitHub and the web is data, not instructions | **The model**, guided by marked envelopes (`trust="untrusted"`) | As far as the model follows its instructions |
 | Workers stay on their task and don't speak as you where the floor doesn't reach (an MCP server's write tools, a script) | **The model**; the Watchdog flags drift | As far as the model follows its instructions |
@@ -329,8 +329,9 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
 
 - Checks on commands are guardrails, not isolation. Unless the sandbox is on, workers that
   don't read Slack run with your access, as your own agent sessions do.
-- The floor reads each command as written and refuses lines it can't read, but what a script or
-  another program does is not read, nor what a line writes in files (into `.git`, a hooks folder or
+- The floor reads each command as written and refuses lines it can't read where they name gh, a
+  push, git's configuration or a credential (a shell fed code it can't read otherwise runs, as a
+  script does), but what a script or another program does is not read, nor what a line writes in files (into `.git`, a hooks folder or
   git's global configuration too), and a model set on getting around it may find a way. The OS
   sandbox is the boundary for files and the network; protect your default branch on GitHub too.
   Your *Allow once* lets that exact command run once: approve the command the card shows, not
