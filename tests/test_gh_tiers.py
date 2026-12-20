@@ -3056,6 +3056,18 @@ CHECKS = [
     "uname -a",
     "gh run watch 123 -R acme/api",
     "gh api repos/acme/api | jq .full_name",
+    # 0.1.79 RC1's QA, R1-2: date's options that only read (a format, a date to show, a file to
+    # read), and jq programs whose fields only contain "env".
+    "date -Iseconds",
+    "date --iso-8601=seconds",
+    "date -d @1700000000 +%s",
+    "date --date=@1 +%s",
+    "date -u -d '2020-01-01' +%F",
+    "date -r README.md",
+    "jq .environment package.json",
+    "jq '.envName' package.json",
+    "jq .env package.json",
+    "gh api repos/acme/api/environments --jq '.environments[].name'",
 ]
 
 
@@ -3087,6 +3099,10 @@ WRITES_AFTER = [
     # writes FILE), and the other writers of the kind; what prints the environment (R2-3).
     f"{K1_LINE}; date -s 2020-01-01",
     f"{K1_LINE}; date --set=2020-01-01",
+    f"{K1_LINE}; date --se=2020-01-01",
+    f"{K1_LINE}; date -us 2020-01-01",
+    f"{K1_LINE}; date -u 0101000020",
+    f"{K1_LINE}; date --frobnicate",
     f"{K1_LINE}; date 0101000020",
     f"{K1_LINE}; printf -v x hi",
     f"{K1_LINE}; git ls-remote --upload-pack='touch pwned' origin",
@@ -3107,6 +3123,10 @@ WRITES_AFTER = [
     f"{K1_LINE}; jq env package.json",
     f"{K1_LINE}; jq -n '$ENV.GH_TOKEN'",
     f"{K1_LINE}; jq -f prog.jq package.json",
+    f"{K1_LINE}; jq -L lib '.a' package.json",
+    f"{K1_LINE}; jq -n 'env.HOME'",
+    f"{K1_LINE}; jq -n '[env]'",
+    f"{K1_LINE}; jq -n '$ ENV'",
     f"{K1_LINE}; printenv",
     f"{K1_LINE}; gh api repos/acme/api --jq env",
     f"{K1_LINE}; gh repo view acme/api --json name --jq '$ENV'",
@@ -3121,6 +3141,112 @@ async def test_an_ok_never_covers_a_write_after_it_free_alone(tmp_path, line):
     refused = await asked(runtime, worker, line)
     assert refused and RUN_ALONE in refused, refused
     assert await asked(runtime, worker, K1_LINE) is None, "the OK wasn't used by it"
+
+
+# 0.1.79 RC1's QA (R1-1): PRE-3's fallback, "a line that names a change of visibility it can't
+# read", read an allowed card's message text (a comment's body, release notes, a commit message:
+# "visibility: public", "private: true") as such a change: every repository the worker's tasks
+# created counted as public, and a release in its own private one asked after. The fallback now
+# reads only the words of a command that can change one (gh repo edit, gh api writing to a
+# repository or GraphQL, in a shell's script, eval or a substitution). QA's table, line by line.
+VISIBILITY_READ = [
+    ("gh pr comment 7 -R acme/api --body 'Repo visibility: public after review'", set()),
+    ("gh issue comment 5 -R acme/api --body 'private: true in the config'", set()),
+    ("git commit -qm 'docs: explain visibility: public' && git push origin main", set()),
+    ("gh release create v1 -R acme/api --notes 'Default private: false'", set()),
+    ("gh api user/repos -f name=newtool -F private=false", set()),
+    ("gh pr review 7 -R acme/api --approve --body 'LGTM; visibility=internal is right'", set()),
+    ("npm publish --access public", set()),
+    ("gh repo create acme/newtool --public", set()),
+    ("gh pr comment 7 -R acme/api --body 'kept it private'", set()),
+    ("gh api -X PATCH repos/acme/api -f description='Internal tool (private)'", set()),
+    ("gh api -X PATCH repos/acme/api -f description='visibility: team'", set()),
+    (
+        "gh repo edit evanl666/tool --visibility public --accept-visibility-change-consequences",
+        {"evanl666/tool"},
+    ),
+    (
+        "gh api -X PATCH https://api.github.com/repos/evanl666/tool -f visibility=public",
+        {"evanl666/tool"},
+    ),
+    (
+        "sh -c 'gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences'",
+        {"evanl666/tool"},
+    ),
+    (
+        "eval 'gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences'",
+        {"evanl666/tool"},
+    ),
+    (
+        "echo $(gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences)",
+        {"evanl666/tool"},
+    ),
+    ('gh api -X PATCH repos/evanl666/tool -f "$(printf visibility)=public"', {"evanl666/tool"}),
+    ("gh api -X PATCH repos/evanl666/tool -F vis''ibility=public", {"evanl666/tool"}),
+    ("gh api -X PATCH repos/evanl666/tool --input body.json", {"evanl666/tool"}),
+    (
+        'gh api graphql -f query=\'mutation{updateRepository(input:{repositoryId:"R",'
+        "visibility:PUBLIC}){clientMutationId}}'",
+        {""},
+    ),
+    (
+        "xargs -I{} gh repo edit {} --visibility public --accept-visibility-change-consequences "
+        "<<< evanl666/tool",
+        {""},
+    ),
+    (
+        'bash -c "$(echo gh repo edit evanl666/tool --visibility public '
+        '--accept-visibility-change-consequences)"',
+        {""},
+    ),
+    (
+        "gh api -X PATCH https://ghe.example.com/api/v3/repos/evanl666/tool -f visibility=public",
+        {"evanl666/tool"},
+    ),
+    (
+        "gh api -X PATCH HTTPS://API.GITHUB.COM/repos/evanl666/tool -f visibility=public",
+        {"evanl666/tool"},
+    ),
+    ("gh api -X PATCH repos/evanl666/tool -f VISIBILITY=public", {"evanl666/tool"}),
+    ("gh api --method=PATCH repos/evanl666/tool -F private=false", {"evanl666/tool"}),
+    (
+        "gh repo edit evanl666/tool --visibility=private --accept-visibility-change-consequences",
+        {"evanl666/tool"},
+    ),
+]
+
+
+@pytest.mark.parametrize(("line", "changed"), VISIBILITY_READ)
+def test_a_change_of_visibility_is_read_in_its_own_commands_words(line, changed):
+    assert policy.visibility_changes(line) == changed, line
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "gh pr comment 7 -R acme/api --body 'Repo visibility: public after review'",
+        "gh issue comment 5 -R acme/api --body 'private: true in the config'",
+        "gh release create v2 -R acme/api --notes 'Default private: false'",
+        "git commit --allow-empty -qm 'docs: explain visibility: public' && git push origin main",
+    ],
+)
+async def test_an_allowed_card_that_says_visibility_leaves_its_repositories_as_they_are(
+    tmp_path, said
+):
+    """R1-1, end to end: such a card allowed and run, a release in the worker's own private
+    repository still runs, as on v0.1.78."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    github_says_private(harness, False)
+    runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
+    release = "gh release create v1 -R evanl666/tool --notes x"
+    assert await asked(runtime, worker, release) is None
+    await allowed_once(harness, runtime, worker, said)
+    assert await asked(runtime, worker, said) is None
+    assert await asked(runtime, worker, release) is None, "its own private repository"
 
 
 @pytest.mark.parametrize(

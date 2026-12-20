@@ -1339,14 +1339,57 @@ GH_CHECKS = frozenset({"view", "list", "status", "diff", "checks"})
 GH_CHECKS_MORE = frozenset({("run", "watch")})
 CHECKSUMS = frozenset({"sha1sum", "sha256sum", "sha512sum", "shasum", "md5", "md5sum"})
 # What prints the environment's values, in a jq program or gh's `--jq` and templates (R2-3: `jq -n
-# env`, `$ENV.GH_TOKEN`): any word that names it, in any case.
-NAMES_ENV = re.compile(r"env", re.IGNORECASE)
+# env`, `$ENV.GH_TOKEN`), as jq reads them (0.1.79 RC1's QA, R1-2: any "env" in a word asked
+# again, `.environment` and `.envName` too): the builtin `env`, no field (`.env`) nor part of a
+# name, and the variable `$ENV`.
+NAMES_ENV = re.compile(r"(?<![\w.$])env\b|\$\s*ENV\b")
+# date's options, as GNU's and BSD's date read them (checks_with; R1-2: `-Iseconds`, `-d @…`
+# asked again): those that take a value (a date to show, a file to read, an adjustment), those
+# that take none, and the one that sets the clock. `-I` takes its format attached, if any.
+DATE_VALUED = ("--date", "--file", "--rfc-3339", "--reference")
+DATE_LONG = (*DATE_VALUED, "--debug", "--rfc-email", "--utc", "--universal", "--resolution",
+             "--iso-8601", "--help", "--version", "--set")  # fmt: skip
+DATE_VALUED_SHORT = frozenset("dfrv")
+DATE_FLAGS_SHORT = frozenset("uRjn")
+
+
+def date_reads(arguments: list[str]) -> bool:
+    """Whether `date` only shows a date, with these arguments: no `-s`/`--set` (however
+    abbreviated, in a cluster too: `-us`), no option it doesn't know, and no operand but its
+    `+format` (another is a date to set). An option's value is read as its value (`-d @1…`, `-r
+    FILE`, `--date=…`), `-I`'s attached format too (`-Iseconds`)."""
+    at, ended, given = 0, False, []
+    while at < len(arguments):
+        word = arguments[at]
+        at += 1
+        if ended or word == "-" or not word.startswith("-"):
+            given.append(word)
+        elif word == "--":
+            ended = True
+        elif word.startswith("--"):
+            name, valued, _ = word.partition("=")
+            found = [option for option in DATE_LONG if option.startswith(name)]
+            option = name if name in DATE_LONG else found[0] if len(found) == 1 else ""
+            if not option or option == "--set":
+                return False
+            if option in DATE_VALUED and not valued:
+                at += 1
+        else:
+            for index, letter in enumerate(word[1:], 1):
+                if letter in DATE_VALUED_SHORT:
+                    at += index == len(word) - 1  # (Its value the next word, if not attached.)
+                    break
+                if letter == "I":
+                    break  # (Its format attached, if any.)
+                if letter not in DATE_FLAGS_SHORT:
+                    return False  # (`-s`, or one it doesn't know.)
+    return all(word.startswith("+") for word in given)
 
 
 def checks_with(name: str, arguments: list[str]) -> bool:
     """Whether a check's program, as given these arguments, writes nothing and runs nothing
     (checks_only; beyond reads_with): `printf` without bash's `-v` (it sets a variable); `date`
-    with no `-s`/`--set` and no operand but its `+format` (another sets the clock); a checksum
+    that only shows a date (date_reads); a checksum
     without `-c`/`--check` (it reads the files a list names); `jq` with no program that reads
     the environment (NAMES_ENV), none from a file (`-f`) and no library (`-L`); git's
     `ls-remote` without `--upload-pack`/`-u` or `--exec`, a program it runs."""
@@ -1355,11 +1398,7 @@ def checks_with(name: str, arguments: list[str]) -> bool:
     if name == "printf":
         return not any(word.startswith("-v") for word in arguments)
     if name == "date":
-        return (
-            "s" not in shorts
-            and not any(word.startswith("--s") for word in longs)
-            and all(word.startswith("+") for word in operands(arguments))
-        )
+        return date_reads(arguments)
     if name in CHECKSUMS:
         return "c" not in shorts and not any(word.startswith("--c") for word in longs)
     if name == "jq":
@@ -1418,34 +1457,48 @@ def checks_only(command: str) -> bool:
     return True
 
 
-# A line that may change a repository's visibility in a way visibility_changes doesn't read
-# (0.1.79: then its repository isn't known, and every one its task created counts as public).
-VISIBILITY_SAID = re.compile(r"--visibility\b|\bvisibility\s*[=:]|\bprivate\s*[=:]", re.IGNORECASE)
 # The start of a full URL of GitHub's API (github.com's, or a server's own `/api/v3`).
 API_URL = re.compile(r"^https?://(?:api\.github\.com|[^/\s]+/api/v3)/", re.IGNORECASE)
+# What a GraphQL document says that may change a repository's visibility (its own words only):
+# a mutation (a query reads), of a repository's visibility.
+GRAPHQL_MUTATION = re.compile(r"\bmutation\b")
+GRAPHQL_VISIBILITY = re.compile(r"updateRepository|visibility", re.IGNORECASE)
+
+
+def unread(word: str) -> bool:
+    """Whether a word holds what the line makes up as it runs: a substitution, a variable."""
+    return MADE_UP in word or "$" in word or isinstance(word, Splitting)
 
 
 def visibility_changes(command: str, depth: int = 0) -> set[str]:
     """The repositories a line changes the visibility of ("owner/repo", lowercase; "" for one it
-    doesn't name, or a line that can't be read so): `gh repo edit … --visibility`, a `gh api`
-    write of `visibility` or `private` to a repository (its endpoint a path or a full URL); and
-    so in the scripts its commands give a shell (`sh -c`, `bash -c`: inner_scripts), `eval`'s
-    words and its substitutions. A line that names such a change anyway (VISIBILITY_SAID) and
-    none read: "" (PRE-3: as the owner's OK of one runs, the record of a repository its task
-    created says public, not private as created; 0.1.79, R2-2: a full URL, `sh -c`, `eval`)."""
+    doesn't name, or doesn't say plainly): `gh repo edit … --visibility`, a `gh api` write of
+    `visibility` or `private` (a field whose name it makes up, or a body from `--input`, too) to
+    a repository by path or full URL, a GraphQL mutation that may (updateRepository; one from a
+    file or an input, unread: ""); and so in
+    the scripts its commands give a shell (`sh -c`, `bash -c`: inner_scripts; one it makes up:
+    ""), `eval`'s words (made up: "") and its substitutions; through xargs, whatever its input
+    names (""). Each read in that command's own words: never another's message text, a comment's
+    body, a release's notes (0.1.79 RC1's QA, R1-1: "visibility: public" in an allowed comment
+    counted every repository the worker's tasks created as public). PRE-3: as the owner's OK of
+    one runs, the record of a repository its task created says public, not private as created;
+    0.1.79, R2-2: a full URL, `sh -c`, `eval`."""
     parsed = shell_commands(command)
     found: set[str] = set()
-    for script in parsed[1] if parsed and depth < MOST_NESTED else []:
+    nested = depth < MOST_NESTED
+    for script in parsed[1] if parsed and nested else []:
         found |= visibility_changes(script, depth + 1)
     for _, words in parsed[0] if parsed else []:
-        if depth < MOST_NESTED:
-            for script in inner_scripts(list(words)):
-                found |= visibility_changes(script, depth + 1)
-        rest = unwrapped(list(words))[0]
+        for script in inner_scripts(list(words)) if nested else []:
+            found |= {""} if MADE_UP in script else visibility_changes(script, depth + 1)
+        rest, xargs = unwrapped(list(words))
         if not rest:
             continue
-        if program_of(rest[0]) == "eval" and depth < MOST_NESTED:
-            found |= visibility_changes(" ".join(rest[1:]), depth + 1)
+        if program_of(rest[0]) == "eval" and nested:
+            given = list(rest[1:])
+            found |= (
+                {""} if any(map(unread, given)) else visibility_changes(" ".join(given), depth + 1)
+            )
             continue
         if program_of(rest[0]) != "gh":
             continue
@@ -1453,20 +1506,33 @@ def visibility_changes(command: str, depth: int = 0) -> set[str]:
         if arguments[:2] == ["repo", "edit"]:
             if any(word.partition("=")[0] == "--visibility" for word in arguments[2:]):
                 named = arguments[2] if len(arguments) > 2 else ""
-                found.add("" if named.startswith("-") else github_name(named))
+                found.add("" if named.startswith("-") or xargs else github_name(named))
         elif arguments[:1] == ["api"]:
-            _, endpoint, fields, _, inputs, _ = gh_api_options(arguments[1:])
-            names = {field.partition("=")[0].lower() for field in fields}
+            method, endpoint, fields, _, inputs, _ = gh_api_options(arguments[1:])
+            if method.upper() in GH_API_READS:
+                continue
+            names = [field.partition("=")[0] for field in fields]
+            if endpoint.strip("/") == "graphql":
+                document = " ".join(field.partition("=")[2] for field in fields)
+                if (
+                    inputs
+                    or "=@" in " ".join(fields)
+                    or any(map(unread, fields))
+                    or (GRAPHQL_MUTATION.search(document) and GRAPHQL_VISIBILITY.search(document))
+                ):
+                    found.add("")
+                continue
+            if not ({n.lower() for n in names} & {"visibility", "private"} or inputs
+                    or any(map(unread, names))):  # fmt: skip
+                continue
             parts = API_URL.sub("", endpoint).strip("/").split("/")
-            if (
-                parts[:1] == ["repos"]
-                and len(parts) == 3
-                and (names & {"visibility", "private"} or inputs)
-            ):
+            if parts[:1] == ["repos"] and len(parts) == 3 and not xargs:
                 named = "/".join(parts[1:3])
-                found.add("" if "{" in named or ":" in named else github_name(named))
-    if not found and VISIBILITY_SAID.search(command):
-        found.add("")
+                found.add(
+                    "" if "{" in named or ":" in named or unread(named) else github_name(named)
+                )
+            elif unread(endpoint) or xargs or (parts[:1] == ["repos"] and len(parts) < 3):
+                found.add("")
     return found
 
 
