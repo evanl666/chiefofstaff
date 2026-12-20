@@ -126,6 +126,15 @@ def repeated(unit: str, n: int) -> str:
     return (unit * (n // len(unit) + 1))[:n]
 
 
+def distinct_words(n: int) -> str:
+    """n characters of plain words, none given twice (`aaaa aaab aaac` …)."""
+    letters = "abcdefghijklmnopqrstuvwxyz"
+    words = (
+        "".join(letters[at // 26**place % 26] for place in (3, 2, 1, 0)) for at in range(n // 5 + 1)
+    )
+    return " ".join(words)[:n]
+
+
 def drawn(alphabet: str, n: int) -> str:
     """Characters drawn at random, SAMPLE of them, again and again."""
     rnd = random.Random(7)  # noqa: S311  (a fixed sample, not a secret)
@@ -1051,9 +1060,12 @@ LINE_SCANS = {
     ),
 }
 # Plain words as a read reads them: credential_files reads only a line that may name such a file
-# (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them).
+# (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them);
+# none given twice, each read in full (0.1.79: since bd8fa02b a word given again is read once, and
+# `ab` 16,000 times over read four times faster than plain words; traced for coverage, `an open
+# brace, then commas`, a path read at each comma, then took seven times that on RC1's CI).
 PLAIN_READ = {
-    "a file that keeps credentials": lambda n: "echo " + repeated("ab ", n - 14) + "hosts.yml"
+    "a file that keeps credentials": lambda n: "echo " + distinct_words(n - 15) + " hosts.yml"
 }
 LINE_COST = 5
 LINE_200K = Tier(20_000, 200_000, 0.02, 2.0, 0.1, 3.0)
@@ -1171,6 +1183,26 @@ def test_a_lines_reads_are_judged_by_their_least_on_a_busy_machine(
     monkeypatch.setitem(LINE_SHAPES, "clocked", lambda n: "x" * n)
     grew, costly = line_reads("clocked", QUICK)
     assert (bool(grew), bool(costly)) == found, (grew, costly)
+
+
+def test_plain_words_a_credential_scan_is_measured_by_are_each_read(monkeypatch):
+    """0.1.79 (RC1's CI, the suite traced for coverage): `an open brace, then commas` took the
+    credential scan 0.0679 s against plain words' 0.0094 s (LINE_COST 5), every time: since
+    bd8fa02b a word given again is read once, and plain words of `ab` over and over were read once,
+    their line split and little else, against the shape's path read at each of its commas. Plain
+    words as long are each read, none given again, as before. Counted, whatever the machine."""
+    counted = 0
+    brace_forms = policy.brace_forms
+
+    def writing(word, room):
+        nonlocal counted
+        counted += 1
+        return brace_forms(word, room)
+
+    monkeypatch.setattr(policy, "brace_forms", writing)
+    line = PLAIN_READ["a file that keeps credentials"](QUICK.size)
+    assert not LINE_SCANS["a file that keeps credentials"](line)
+    assert counted >= len(line.split()) - 2, (counted, len(line.split()))
 
 
 def test_a_run_of_functions_is_read_once_a_kind_of_its_parts(monkeypatch):
