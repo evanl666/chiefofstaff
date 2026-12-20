@@ -1063,7 +1063,19 @@ LINE_450K = Tier(45_000, 450_000, 0.02, 2.0, 0.1, 3.0)
 def lines_read_in_time(shape: str, tier: Tier):
     """Each read of a worker's line of this shape, as scans_stay_linear reads the owner's words
     (its growth past the tier's floor, its ceiling), and past the floor at most LINE_COST times
-    the least of three reads of plain words as long (PLAIN_READ)."""
+    plain words as long (PLAIN_READ): line_reads."""
+    grew, costly = line_reads(shape, tier)
+    assert not grew and not costly, (shape, grew, costly)
+
+
+def line_reads(shape: str, tier: Tier) -> tuple[dict, dict]:
+    """The scans whose reads of a line of this shape grow faster than it (by RATIO, past the
+    tier's floor), and those that cost more than LINE_COST times plain words' read of a line as
+    long. Each cost is its reads' least, the shape's and plain words' in turn, read again while
+    the shape's costs more (QA's R1-6 on 0.1.79 RC1: a busy machine slows a read at random, two
+    times over at a load of 17; the shape's read was taken once, its growth read at once, against
+    the least of three of plain words', and `a set of ranges`, three times plain words' cost since
+    bd8fa02b's cache made those faster, failed once). One that costs so much costs so each time."""
     small, large = LINE_SHAPES[shape](tier.small), LINE_SHAPES[shape](tier.size)
     times = tier.size // tier.small
     grew, costly = {}, {}
@@ -1086,9 +1098,14 @@ def lines_read_in_time(shape: str, tier: Tier):
             grew[name] = (round(least, 1), round(most, 4))
         if most > tier.scan_floor:
             base = min(cpu_time(lambda scan=scan, plain=plain: scan(plain)) for _ in range(3))
+            for _ in range(4):
+                if most <= LINE_COST * base:
+                    break
+                most = min(most, cpu_time(lambda scan=scan: scan(large)))
+                base = min(base, cpu_time(lambda scan=scan, plain=plain: scan(plain)))
             if most > LINE_COST * base:
                 costly[name] = (round(most, 4), round(base, 4))
-    assert not grew and not costly, (shape, grew, costly)
+    return grew, costly
 
 
 # 0.1.77 (QA's I6-1): what a line too long to read must not name (policy.owner_words) is read
@@ -1118,6 +1135,42 @@ def test_what_an_unread_line_names_is_read_in_time(unit):
 def test_a_workers_command_line_is_read_in_time(shape):
     """Every run: at 5,000 and 50,000 characters (QUICK)."""
     lines_read_in_time(shape, QUICK)
+
+
+# What line_reads finds of a scan whose reads cost what a clock says (a tenth of a microsecond a
+# character of plain words; of the shape's, `cost`), on a machine that slows every other read by
+# `slowed` (QA's R1-6): a read three times plain words' passes, busy or not; one that grows with
+# the square of the line, or costs twenty times plain words', is found, busy or not.
+CLOCKED = [
+    pytest.param(lambda n: 3e-7 * n, 1.0, (False, False), id="three times plain words, quiet"),
+    pytest.param(lambda n: 3e-7 * n, 2.0, (False, False), id="three times plain words, busy"),
+    pytest.param(lambda n: 2e-11 * n * n, 1.0, (True, True), id="the line's square, quiet"),
+    pytest.param(lambda n: 2e-11 * n * n, 2.0, (True, True), id="the line's square, busy"),
+    pytest.param(lambda n: 2e-6 * n, 1.0, (False, True), id="twenty times plain words, quiet"),
+    pytest.param(lambda n: 2e-6 * n, 2.0, (False, True), id="twenty times plain words, busy"),
+]
+
+
+@pytest.mark.parametrize(("cost", "slowed", "found"), CLOCKED)
+def test_a_lines_reads_are_judged_by_their_least_on_a_busy_machine(
+    cost, slowed, found, monkeypatch
+):
+    clock, reads = [0.0], [0]
+
+    def scan(line):
+        clock[0] += cost(len(line)) if line[:1] == "x" else 1e-7 * len(line)
+
+    def timed(run):
+        began = clock[0]
+        run()
+        reads[0] += 1
+        return (clock[0] - began) * (slowed if reads[0] % 2 == 0 else 1.0)
+
+    monkeypatch.setitem(globals(), "cpu_time", timed)
+    monkeypatch.setitem(globals(), "LINE_SCANS", {"a clocked scan": scan})
+    monkeypatch.setitem(LINE_SHAPES, "clocked", lambda n: "x" * n)
+    grew, costly = line_reads("clocked", QUICK)
+    assert (bool(grew), bool(costly)) == found, (grew, costly)
 
 
 def test_a_run_of_functions_is_read_once_a_kind_of_its_parts(monkeypatch):
