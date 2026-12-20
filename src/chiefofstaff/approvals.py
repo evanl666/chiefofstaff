@@ -82,8 +82,11 @@ RUN_ALONE = (
     " The owner allowed exactly `{command}`: run it on its own, as it is, and check its result "
     "with a separate command."
 )
-# What the owner's card for the same command says, once the one they allowed ran (P-1b).
+# What the owner's card for the same command says, once the one they allowed ran (P-1b); and
+# what an answer that reaches it after says (0.1.79, HC21-I1: an Allow once in flight as it was
+# withdrawn read "This draft was already handled.").
 ALREADY_RAN = "Withdrawn: the same command already ran, as allowed on card {card}."
+RAN_ALREADY = "The same command already ran, as allowed on card {card}."
 # What may join a check to the command the owner allowed, after it (P-1a): one after the other,
 # whatever the first did or as it did; never in the background (`&`), nor at a line's end (where
 # a heredoc's body ends: read as a line of its own). And within the check, a pipe too.
@@ -198,6 +201,16 @@ def first_line(command: str) -> str:
     lines = visible(command).split("\n")
     line = lines[0][:300] + ("…" if len(lines[0]) > 300 else "")
     return line + (" …" if len(lines) > 1 else "")
+
+
+def handled_why(draft: dict) -> str:
+    """Why an answer can't reach a card no longer waiting, where it says more than that: a
+    command's card withdrawn as its command ran (P-1b) says so, and on which card."""
+    prefix = ALREADY_RAN.split("{card}")[0]
+    outcome = str(draft.get("outcome") or "")
+    if draft.get("kind") != KIND or not outcome.startswith(prefix):
+        return ""
+    return RAN_ALREADY.format(card=outcome.removeprefix(prefix).rstrip("."))
 
 
 def declined(refused: str, card: str) -> str:

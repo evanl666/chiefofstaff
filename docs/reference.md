@@ -2144,10 +2144,15 @@ says so. Allowed, that exact command may run once, in that worker's session and 
 half an hour; the worker is told to run it now. It may run with a check of the worker's own after
 it, on the same line, joined by `;`, `&&` or `||`: commands that only read (gh's `view`, `list`,
 `status`, `diff` and `checks` of its repository, PR, issue, release, run, workflow, label and
-gist commands, with the command right after the group; `gh api` with no method but GET or HEAD,
-no field and no input, never GraphQL; git's reading commands; `ls`, `cat`, `head`, `tail`,
-`grep`, `wc`, `echo`, `test`, `true`, `pwd`, `sleep`, `jq` and the like, with no option that
-writes), with no output written to a file (only to `/dev/null` or another of its outputs), and
+gist commands, with the command right after the group, and `gh run watch`; `gh api` with no
+method but GET or HEAD, no field and no input, never GraphQL; git's reading commands and
+`git ls-remote`; `ls`, `cat`, `head`, `tail`, `grep`, `wc`, `echo`, `printf`, `test`, `true`,
+`pwd`, `sleep`, `date`, `du`, `whoami`, `uname`, `jq`, the checksums (`sha256sum`, `shasum`,
+`md5`…) and the like, with no option or operand that writes or runs something: not `printf -v`,
+`date -s` or a date to set, a checksum's `-c`, `git ls-remote --upload-pack`, `sort -o`, `uniq`'s
+output file (`-` counts as its input), a `jq` program from a file or that reads the environment,
+nor a gh `--jq` or template that does), with no output written to a file (only to `/dev/null` or
+another of its outputs), and
 that would also run at once without asking on their own, for the floor and with Ask first alike,
 read in the folder the line runs in; still once. Anything else asks again, even what would run
 at once on its own: the command you allowed may change what it does (made public, a repository's
@@ -2164,7 +2169,11 @@ nothing in its line or the one that ran moves where it runs or what it acts on (
 a variable exported, a changed remote, git or gh changing their repository); any other card
 stays, as it is when in doubt. Once a change of a repository's visibility you allowed runs, the
 floor counts that repository as public if a worker's task created it (it was recorded private
-as created), and asks GitHub again of others. *Don't allow*
+as created), and asks GitHub again of others: a `gh repo edit … --visibility`, or a `gh api`
+write of `visibility` or `private` to it (by path or full URL), on the line, in a script it
+gives `sh -c` or `bash -c`, or in `eval`; one it can't tell the repository of counts every
+repository the worker's tasks created as public. An *Allow once* that reaches a card withdrawn
+meanwhile says the same command already ran, and on which card. *Don't allow*
 tells it so (a closed worker hears
 it with its next message, and isn't reopened for it), and the same command doesn't ask again for
 half an hour. This tier is:

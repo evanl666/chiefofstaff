@@ -1303,21 +1303,89 @@ def reads_with(name: str, arguments: list[str]) -> bool:
         return False
     if name == "sort" and any("o" in word for word in short_options(arguments)):
         return False
-    if name == "uniq" and len([word for word in arguments if not word.startswith("-")]) > 1:
+    if name == "uniq" and len(operands(arguments)) > 1:
         return False  # (Its second file is written; a number for -f, -s, -w is taken so too.)
     return name != "git" or git_reads(arguments)
+
+
+def operands(arguments: list[str]) -> list[str]:
+    """A command's operands, as a program that reads options first reads them: each word not an
+    option, `-` (the standard input, or output) among them, and every word after `--` (0.1.79,
+    R2-1: `uniq - FILE` writes FILE, its `-` input not counted, so it passed as only reading)."""
+    found, ended = [], False
+    for word in arguments:
+        if ended or word == "-" or not word.startswith("-"):
+            found.append(word)
+        elif word == "--":
+            ended = True
+    return found
 
 
 # What a worker's check after a command the owner allowed may run on that OK (0.1.78 RC1's P1-1:
 # a release read free alone, by GitHub's word from before the line ran, published after the
 # change of visibility the owner allowed made its repository public): only what reads.
 # READING_PROGRAMS but `cd` (it moves) and `find` (it may run a program), with `test`, `[`,
-# `sleep` and `jq`; gh's commands that only read (GH_CHECKS of GH_CHECKED's groups, the verb
-# right after the group; `gh api` with no method but GET or HEAD, no field, no input, never
-# GraphQL).
-CHECKING_PROGRAMS = (READING_PROGRAMS - {"cd", "find"}) | {"test", "[", "sleep", "jq"}
+# `sleep`, `jq`, and (0.1.79, R2-4: honest checks that asked again) `printf`, `date`, the
+# checksums, `du`, `whoami`, `uname`, git's `ls-remote`, each without its forms that write or
+# run something (checks_with); gh's commands that only read (GH_CHECKS of GH_CHECKED's groups,
+# the verb right after the group, and `gh run watch`; `gh api` with no method but GET or HEAD,
+# no field, no input, never GraphQL), with no `--jq` or template that reads the environment.
+CHECKING_PROGRAMS = (READING_PROGRAMS - {"cd", "find"}) | {
+    "test", "[", "sleep", "jq", "printf", "date", "sha1sum", "sha256sum", "sha512sum", "shasum",
+    "md5", "md5sum", "du", "whoami", "uname",
+}  # fmt: skip
 GH_CHECKED = frozenset({"repo", "pr", "issue", "release", "run", "workflow", "label", "gist"})
 GH_CHECKS = frozenset({"view", "list", "status", "diff", "checks"})
+GH_CHECKS_MORE = frozenset({("run", "watch")})
+CHECKSUMS = frozenset({"sha1sum", "sha256sum", "sha512sum", "shasum", "md5", "md5sum"})
+# What prints the environment's values, in a jq program or gh's `--jq` and templates (R2-3: `jq -n
+# env`, `$ENV.GH_TOKEN`): any word that names it, in any case.
+NAMES_ENV = re.compile(r"env", re.IGNORECASE)
+
+
+def checks_with(name: str, arguments: list[str]) -> bool:
+    """Whether a check's program, as given these arguments, writes nothing and runs nothing
+    (checks_only; beyond reads_with): `printf` without bash's `-v` (it sets a variable); `date`
+    with no `-s`/`--set` and no operand but its `+format` (another sets the clock); a checksum
+    without `-c`/`--check` (it reads the files a list names); `jq` with no program that reads
+    the environment (NAMES_ENV), none from a file (`-f`) and no library (`-L`); git's
+    `ls-remote` without `--upload-pack`/`-u` or `--exec`, a program it runs."""
+    shorts = "".join(word[1:] for word in arguments if word.startswith("-") and word[1:2] != "-")
+    longs = [word for word in arguments if word.startswith("--")]
+    if name == "printf":
+        return not any(word.startswith("-v") for word in arguments)
+    if name == "date":
+        return (
+            "s" not in shorts
+            and not any(word.startswith("--s") for word in longs)
+            and all(word.startswith("+") for word in operands(arguments))
+        )
+    if name in CHECKSUMS:
+        return "c" not in shorts and not any(word.startswith("--c") for word in longs)
+    if name == "jq":
+        return (
+            not any(NAMES_ENV.search(word) for word in arguments)
+            and "f" not in shorts
+            and "L" not in shorts
+            and not any(word.startswith(("--f", "--l")) for word in longs)
+        )
+    if name == "git" and arguments[:1] == ["ls-remote"]:
+        return "u" not in shorts and not any(word.startswith(("--u", "--e")) for word in longs)
+    return reads_with(name, arguments)
+
+
+def gh_formats(arguments: list[str]) -> list[str]:
+    """What gh's `--jq`/`-q` and `--template`/`-t` are given, as gh reads them (`-q .x`,
+    `--jq=.x`, `-q.x`)."""
+    found = []
+    for at, word in enumerate(arguments):
+        if word in {"--jq", "-q", "--template", "-t"}:
+            found.append(arguments[at + 1] if at + 1 < len(arguments) else "")
+        elif word.startswith(("--jq=", "--template=")):
+            found.append(word.partition("=")[2])
+        elif word[:2] in {"-q", "-t"} and len(word) > 2:
+            found.append(word[2:])
+    return found
 
 
 def checks_only(command: str) -> bool:
@@ -1345,23 +1413,41 @@ def checks_only(command: str) -> bool:
         if name == "gh":
             if not gh_checks(arguments):
                 return False
-        elif name not in CHECKING_PROGRAMS or not reads_with(name, arguments):
+        elif name not in CHECKING_PROGRAMS or not checks_with(name, arguments):
             return False
     return True
 
 
-def visibility_changes(command: str) -> set[str]:
+# A line that may change a repository's visibility in a way visibility_changes doesn't read
+# (0.1.79: then its repository isn't known, and every one its task created counts as public).
+VISIBILITY_SAID = re.compile(r"--visibility\b|\bvisibility\s*[=:]|\bprivate\s*[=:]", re.IGNORECASE)
+# The start of a full URL of GitHub's API (github.com's, or a server's own `/api/v3`).
+API_URL = re.compile(r"^https?://(?:api\.github\.com|[^/\s]+/api/v3)/", re.IGNORECASE)
+
+
+def visibility_changes(command: str, depth: int = 0) -> set[str]:
     """The repositories a line changes the visibility of ("owner/repo", lowercase; "" for one it
     doesn't name, or a line that can't be read so): `gh repo edit … --visibility`, a `gh api`
-    write of `visibility` or `private` (PRE-3: as the owner's OK of one runs, the record of a
-    repository its task created says public, not private as created)."""
+    write of `visibility` or `private` to a repository (its endpoint a path or a full URL); and
+    so in the scripts its commands give a shell (`sh -c`, `bash -c`: inner_scripts), `eval`'s
+    words and its substitutions. A line that names such a change anyway (VISIBILITY_SAID) and
+    none read: "" (PRE-3: as the owner's OK of one runs, the record of a repository its task
+    created says public, not private as created; 0.1.79, R2-2: a full URL, `sh -c`, `eval`)."""
     parsed = shell_commands(command)
-    if parsed is None:
-        return {""} if re.search(r"visibility|private", command) else set()
     found: set[str] = set()
-    for _, words in parsed[0]:
+    for script in parsed[1] if parsed and depth < MOST_NESTED else []:
+        found |= visibility_changes(script, depth + 1)
+    for _, words in parsed[0] if parsed else []:
+        if depth < MOST_NESTED:
+            for script in inner_scripts(list(words)):
+                found |= visibility_changes(script, depth + 1)
         rest = unwrapped(list(words))[0]
-        if not rest or program_of(rest[0]) != "gh":
+        if not rest:
+            continue
+        if program_of(rest[0]) == "eval" and depth < MOST_NESTED:
+            found |= visibility_changes(" ".join(rest[1:]), depth + 1)
+            continue
+        if program_of(rest[0]) != "gh":
             continue
         arguments = list(rest[1:])
         if arguments[:2] == ["repo", "edit"]:
@@ -1371,7 +1457,7 @@ def visibility_changes(command: str) -> set[str]:
         elif arguments[:1] == ["api"]:
             _, endpoint, fields, _, inputs, _ = gh_api_options(arguments[1:])
             names = {field.partition("=")[0].lower() for field in fields}
-            parts = endpoint.strip("/").split("/")
+            parts = API_URL.sub("", endpoint).strip("/").split("/")
             if (
                 parts[:1] == ["repos"]
                 and len(parts) == 3
@@ -1379,6 +1465,8 @@ def visibility_changes(command: str) -> set[str]:
             ):
                 named = "/".join(parts[1:3])
                 found.add("" if "{" in named or ":" in named else github_name(named))
+    if not found and VISIBILITY_SAID.search(command):
+        found.add("")
     return found
 
 
@@ -1386,8 +1474,10 @@ def gh_checks(arguments: list[str]) -> bool:
     """gh's arguments that only read: a group of GH_CHECKED and one of GH_CHECKS right after it
     (an option between them is read as no verb), or `gh api` with no method but GET or HEAD, no
     field and no input, of no GraphQL."""
+    if any(NAMES_ENV.search(value) for value in gh_formats(arguments)):
+        return False
     if len(arguments) >= 2 and arguments[0] in GH_CHECKED:
-        return arguments[1] in GH_CHECKS
+        return arguments[1] in GH_CHECKS or tuple(arguments[:2]) in GH_CHECKS_MORE
     if arguments[:1] == ["api"]:
         method, endpoint, fields, _, inputs, _ = gh_api_options(arguments[1:])
         return (

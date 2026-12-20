@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.1.79 (unreleased)
+
+- **More honest checks run on the command you allowed, and none that writes.** A worker that
+  checks the result on the same line as the command you allowed (P-1 in 0.1.78) no longer asks
+  you again for `printf`, `date`, `git ls-remote`, `sha256sum`, `shasum`, `md5`, `du`, `whoami`,
+  `uname` or `gh run watch`, in their forms that only read (not `printf -v`, `date -s`, a
+  checksum's `-c` or `git ls-remote --upload-pack`). A check that writes a file through `uniq`'s
+  output (`uniq - FILE`) or prints the environment through `jq` or gh's `--jq` (`jq -n env`) asks
+  again; Claude's plan mode no longer counts `uniq - FILE` as only reading either.
+- **A repository made public on your OK counts as public, however the command said it.** A change
+  of visibility you allowed through GitHub's full API URL, inside `sh -c` or `bash -c`, or with
+  `eval`, still left a repository the worker's task created recorded as private, so its releases
+  ran without asking. They ask you again now; where Chief of Staff can't tell which repository
+  changed, every one the worker's tasks created counts as public.
+- **A card closed because its command already ran says so.** An *Allow once* tapped on a card
+  that was withdrawn meanwhile (the same command, allowed on another card, had just run) said
+  "This draft was already handled."; it now says the same command already ran, and on which card.
+  At phone width, the withdrawn card's line in the worker's chat wraps instead of being cut.
+
 ## 0.1.78 (2026-12-19)
 
 - **A gh after a command that changes its own folder runs again.** In 0.1.77,

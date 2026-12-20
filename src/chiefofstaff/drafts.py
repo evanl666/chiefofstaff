@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 from . import threads
+from .approvals import handled_why
 from .asks import REQUEST_KINDS
 from .envelope import short, wrap
 from .learning import SENSITIVE
@@ -258,7 +259,7 @@ class Drafts:
         for them, in the thread of a message they handed over (resolve)."""
         draft = self.store.draft(draft_id)
         if draft["status"] != "pending":
-            raise ValueError("This draft was already handled.")
+            raise ValueError(handled_why(draft) or "This draft was already handled.")
         if draft["kind"] == "workspace":
             return await self.answer_workspace(draft, decision)
         if draft["kind"] == "command":

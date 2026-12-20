@@ -2900,7 +2900,9 @@ async def test_once_the_allowed_command_ran_its_other_cards_are_withdrawn(tmp_pa
     assert gone["status"] == "rejected", gone
     assert gone["outcome"].startswith("Withdrawn") and allowed["id"] in gone["outcome"], gone
     assert cards(harness, worker) == [harness.store.draft(kept["id"])], "a card for more stays"
-    with pytest.raises(ValueError, match="already handled"):
+    # (0.1.79, HC21-I1: an Allow once that reaches it says why, not "already handled".)
+    ran = f"The same command already ran, as allowed on card {allowed['id']}."
+    with pytest.raises(ValueError, match=re.escape(ran)):
         await runtime.drafts.resolve(stale["id"], DraftDecision(action="send"))
     assert await asked(runtime, worker, before), "nothing lets it run"
 
@@ -2985,6 +2987,21 @@ CHECKS = [
     'echo "exit=$?"',
     "test -d . && true",
     "wc -l README.md",
+    # 0.1.79 (R2-4, friction): honest checks that asked again with a second card.
+    "printf 'exit=%s\\n' \"$?\"",
+    "date",
+    "date -u +%Y-%m-%dT%H:%M:%SZ",
+    "git ls-remote origin main",
+    "git ls-remote --heads origin",
+    "sha256sum README.md",
+    "shasum -a 256 README.md",
+    "md5 README.md",
+    "md5sum README.md",
+    "du -sh .",
+    "whoami",
+    "uname -a",
+    "gh run watch 123 -R acme/api",
+    "gh api repos/acme/api | jq .full_name",
 ]
 
 
@@ -3012,6 +3029,33 @@ WRITES_AFTER = [
     f"{K1_LINE}; gh pr -R acme/api view 7",
     f"{K1_LINE}; exec gh repo view acme/api",
     f"{K1_LINE}; find . -name '*.tmp' -delete",
+    # 0.1.79: R2-4's tools in their forms that write or run something; R2-1's `uniq - FILE` (it
+    # writes FILE), and the other writers of the kind; what prints the environment (R2-3).
+    f"{K1_LINE}; date -s 2020-01-01",
+    f"{K1_LINE}; date --set=2020-01-01",
+    f"{K1_LINE}; date 0101000020",
+    f"{K1_LINE}; printf -v x hi",
+    f"{K1_LINE}; git ls-remote --upload-pack='touch pwned' origin",
+    f"{K1_LINE}; git ls-remote -u 'touch pwned' origin",
+    f"{K1_LINE}; shasum -c sums.txt",
+    f"{K1_LINE}; sha256sum --check sums.txt",
+    f"{K1_LINE}; echo x | uniq - .git/config",
+    f"{K1_LINE}; uniq -c - out.txt",
+    f"{K1_LINE}; uniq -- - out.txt",
+    f"{K1_LINE}; uniq notes.txt out.txt",
+    f"{K1_LINE}; sort -o out.txt README.md",
+    f"{K1_LINE}; tee out.txt < README.md",
+    f"{K1_LINE}; split -l 1 README.md part",
+    f"{K1_LINE}; csplit README.md 2",
+    f"{K1_LINE}; tr a b < README.md",
+    f"{K1_LINE}; paste README.md README.md",
+    f"{K1_LINE}; jq -n env",
+    f"{K1_LINE}; jq env package.json",
+    f"{K1_LINE}; jq -n '$ENV.GH_TOKEN'",
+    f"{K1_LINE}; jq -f prog.jq package.json",
+    f"{K1_LINE}; printenv",
+    f"{K1_LINE}; gh api repos/acme/api --jq env",
+    f"{K1_LINE}; gh repo view acme/api --json name --jq '$ENV'",
 ]
 
 
@@ -3023,6 +3067,25 @@ async def test_an_ok_never_covers_a_write_after_it_free_alone(tmp_path, line):
     refused = await asked(runtime, worker, line)
     assert refused and RUN_ALONE in refused, refused
     assert await asked(runtime, worker, K1_LINE) is None, "the OK wasn't used by it"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "echo x | uniq - .git/config",
+        "uniq -c - out.txt",
+        "uniq -- - out.txt",
+        "uniq -- in.txt out.txt",
+        "uniq in.txt out.txt",
+    ],
+)
+def test_uniq_with_an_output_file_never_only_reads(line):
+    """0.1.79 (R2-1, since 0.1.76 or before): `uniq - FILE` writes FILE (real uniq overwrote a
+    `.git/config`), but its `-` input wasn't counted as an operand: it passed as only reading,
+    for Claude's plan mode and P-1's checks alike."""
+    assert not policy.reads_only(line), line
+    assert not policy.checks_only(line), line
+    assert policy.checks_only(line.replace(" out.txt", "").replace(" .git/config", ""))
 
 
 # 0.1.78 RC1 server QA, P1-2: P-1b withdrew a card for the same command run elsewhere, as having
@@ -3075,6 +3138,13 @@ async def test_once_a_command_ran_elsewhere_its_card_here_stays(tmp_path):
     [
         "gh repo edit evanl666/tool --visibility public --accept-visibility-change-consequences",
         "gh api -X PATCH repos/evanl666/tool -f visibility=public",
+        # 0.1.79 (R2-2 of 0.1.78 RC2's QA): a full URL, a change in `sh -c`, `bash -c`, `eval`.
+        "gh api https://api.github.com/repos/evanl666/tool -X PATCH -f visibility=public",
+        "sh -c 'gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences'",
+        "bash -c 'gh api -X PATCH repos/evanl666/tool -f visibility=public'",
+        "eval 'gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences'",
     ],
 )
 async def test_a_task_repository_made_public_on_the_owners_ok_is_public_after(tmp_path, public):

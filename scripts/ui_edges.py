@@ -6978,6 +6978,7 @@ async def main():
                           round_needs_hold_off_busy_page,
                           round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
                           round_long_command_card, round_p77_notes_and_write_card,
+                          round_p1_withdrawn_card,
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS, *READING_ROUNDS,
                           round_report_open_waits,
@@ -23995,6 +23996,105 @@ async def round_p77_notes_and_write_card(runtime, browser, failures: list[str]):
     log(
         "P77: the one-time Home notes open whole at 1280 and 390 px, with Open Settings; a "
         "write's card says its folder, a move's direction and what it shows of a long write"
+    )
+
+
+def held_until(gate: asyncio.Event):
+    """A route handler that lets its request go on once `gate` is set (in flight meanwhile)."""
+
+    async def held(route, *_):
+        await gate.wait()
+        await route.continue_()
+
+    return held
+
+
+async def round_p1_withdrawn_card(runtime, browser, failures: list[str]):
+    """0.1.79, from 0.1.78's page QA (HC21): a worker's card withdrawn as the same command, allowed
+    on another card, ran (P-1b). HC21-I1: an Allow once already on its way as it was withdrawn
+    said "This draft was already handled."; its toast says the same command already ran, and as
+    allowed on which card. HC21-I2: at 390 px its record in the worker's chat was one cut line
+    ("Withdrawn: the same command alre…"); its outcome wraps, whole, with its label whole beside
+    it, at 390 and at 1280 px."""
+    store = runtime.store
+    router = store.get("router_id")
+    made = await call_tool(runtime, "spawn_worker", router, title="Delete the old repo",
+                           instructions="Delete the old repo", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    line = 'gh repo delete acme/api --yes 2>&1; echo "exit=$?"'
+    before = f'echo "deleting"; {line}'
+
+    async def asks(command: str) -> str | None:
+        request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    def waiting(command: str) -> list[dict]:
+        return [d for d in store.drafts("pending") if d["kind"] == "command"
+                and d["session_id"] == worker and d["target"]["command"] == command]  # fmt: skip
+
+    try:
+        for width, height in ((390, 844), (1280, 900)):
+            small = width < 600
+            assert await asks(line)
+            [allowed] = waiting(line)
+            await runtime.drafts.resolve(allowed["id"], DraftDecision(action="send"))
+            await settle(runtime)
+            assert await asks(before)
+            [stale] = waiting(before)
+            context = await browser.new_context(
+                viewport={"width": width, "height": height}, has_touch=small, is_mobile=small
+            )
+            page = await context.new_page()
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            gate = asyncio.Event()
+            held = held_until(gate)
+
+            await page.route(f"**/api/drafts/{stale['id']}", held)
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            if small:
+                await page.locator("#home-tabs [data-tab=needs]").click()
+            card = page.locator(f'#needs .card.draft.command[data-id="{stale["id"]}"]')
+            allow = card.get_by_role("button", name="Allow once")
+            await expect(allow).to_be_visible(timeout=15000)
+            await (allow.tap() if small else allow.click())
+            assert await asks(line) is None, "the command allowed runs: its other card withdrawn"
+            await settle(runtime)
+            await expect(card).to_have_count(0, timeout=10000)
+            gate.set()
+            ran = f"The same command already ran, as allowed on card {allowed['id']}."
+            await expect(page.locator("#toasts .toast", has_text=ran)).to_be_visible(timeout=10000)
+            await expect(page.locator("#toasts .toast", has_text="already handled")).to_have_count(
+                0
+            )
+            await page.unroute(f"**/api/drafts/{stale['id']}", held)
+            if small:
+                await page.locator("#sidebar-toggle").click()
+            await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+            record = page.locator(f'#timeline .draft-record[data-draft-id="{stale["id"]}"]')
+            outcome = record.locator(".head .outcome")
+            await expect(outcome).to_have_text(
+                f"Withdrawn: {ran[0].lower()}{ran[1:]}", timeout=15000
+            )
+            await record.scroll_into_view_if_needed()
+            cut = "(node) => node.scrollWidth > node.clientWidth + 1"
+            assert not await outcome.evaluate(cut), (width, "the outcome is cut")
+            assert not await record.locator(".head .label").evaluate(cut), (width, "its label")
+            box = await outcome.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
+            assert await page.evaluate("document.documentElement.scrollWidth") <= width
+            await record.screenshot(path=SHOTS / f"p1-withdrawn-record-{width}.png")
+            await context.close()
+    finally:
+        for draft in store.drafts("pending"):
+            if draft["kind"] == "command" and draft["session_id"] == worker:
+                with contextlib.suppress(Exception):
+                    await runtime.drafts.resolve(draft["id"], DraftDecision(action="reject"))
+        await settle(runtime)
+    log(
+        "P-1b: a card withdrawn as its command ran says so in an Allow once's toast, and its "
+        "record in the chat wraps whole at 390 and 1280 px"
     )
 
 

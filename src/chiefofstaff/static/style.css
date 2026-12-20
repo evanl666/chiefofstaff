@@ -2420,8 +2420,10 @@ button.receipt.changes:hover { text-decoration: underline; }
 .card.draft .moved-on .fresh-label { font-size: var(--small); font-weight: 600; color: var(--amber); margin-bottom: 2px; }
 .card.draft .quoted.fresh { border-left-color: var(--amber); background: var(--amber-soft); border-radius: 0 var(--radius) var(--radius) 0; padding: 4px 12px; }
 .card.draft .warn-note { color: var(--amber); }
-/* A draft gone without being sent, on its line in a timeline. */
-.draft-record .outcome { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-style: italic; font-size: var(--small); }
+/* A draft gone without being sent, on its line in a timeline: whole, wrapped where narrow (at 390
+   px it was one cut line, "Withdrawn: the same command alre…"), its short label whole beside it. */
+.draft-record .outcome { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-style: italic; font-size: var(--small); }
+.draft-record .head:has(.outcome) .label { flex-shrink: 0; }
 #watch-resting { display: block; color: var(--amber); }
 .card.draft .inline-comment { margin: 8px 0 0; }
 .card.draft .inline-comment textarea { padding: 4px 10px; }
