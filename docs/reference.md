@@ -2142,17 +2142,29 @@ only words to the worker: the card stays as it is. A yes that allows closes the 
 and says so in the chat (*You allowed once: …*); with two waiting, nothing is allowed and the chat
 says so. Allowed, that exact command may run once, in that worker's session and folder, within
 half an hour; the worker is told to run it now. It may run with a check of the worker's own after
-it, on the same line, joined by `;`, `&&` or `||`: commands that would run at once without asking
-on their own, for the floor and with Ask first alike, read in the folder the line runs in; still
-once. Anything else asks again: anything before the command, a part after it that needs your OK
-or asks first, a job in the background, a trap, a coprocess, a subshell, a group or a
-substitution after it, anything in the line that moves what follows (a `cd`, a variable
-exported, git or gh changing their repository) or re-points gh's repository, another folder,
-other words (a comment from a file runs alone in its line in any case). The worker is then told
-to run the command you allowed on its own and check its result separately. Once that command
-has run, the worker's other cards waiting for that same command (each part of theirs that needs
-your OK that command, in the same folder with the same words) close as withdrawn, saying it
-already ran, and another OK of one is spent: allowing one can't run it twice. *Don't allow*
+it, on the same line, joined by `;`, `&&` or `||`: commands that only read (gh's `view`, `list`,
+`status`, `diff` and `checks` of its repository, PR, issue, release, run, workflow, label and
+gist commands, with the command right after the group; `gh api` with no method but GET or HEAD,
+no field and no input, never GraphQL; git's reading commands; `ls`, `cat`, `head`, `tail`,
+`grep`, `wc`, `echo`, `test`, `true`, `pwd`, `sleep`, `jq` and the like, with no option that
+writes), with no output written to a file (only to `/dev/null` or another of its outputs), and
+that would also run at once without asking on their own, for the floor and with Ask first alike,
+read in the folder the line runs in; still once. Anything else asks again, even what would run
+at once on its own: the command you allowed may change what it does (made public, a repository's
+release must ask). So do anything before the command, a job in the background, a trap, a
+coprocess, a subshell, a group or a substitution after it, anything in the line that moves what
+follows (a `cd`, a variable exported, git or gh changing their repository) or re-points gh's
+repository, another folder, other words (a comment from a file runs alone in its line in any
+case). The worker is then told to run the command you allowed on its own and check its result
+separately (only where its line runs that command among its own). Once that command has run, the
+worker's other cards waiting for that same command close as withdrawn, saying it already ran,
+and another OK of one is spent: allowing one can't run it twice. That is a card each part of
+which that needs your OK is that command, asked in the same folder with the same words, where
+nothing in its line or the one that ran moves where it runs or what it acts on (a `cd`, `pushd`,
+a variable exported, a changed remote, git or gh changing their repository); any other card
+stays, as it is when in doubt. Once a change of a repository's visibility you allowed runs, the
+floor counts that repository as public if a worker's task created it (it was recorded private
+as created), and asks GitHub again of others. *Don't allow*
 tells it so (a closed worker hears
 it with its next message, and isn't reopened for it), and the same command doesn't ask again for
 half an hour. This tier is:
@@ -2894,8 +2906,8 @@ the model.
   next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
   records a grant for that exact command (runs of spaces aside; a no-break space or any other
   character is part of it), that session and folder, used by its
-  next run or gone after half an hour (that run may be the command with a check after it that
-  needs nothing on its own: see *What still needs you waits for one OK*); the checks that wait for
+  next run or gone after half an hour (that run may be the command with a check after it that only
+  reads: see *What still needs you waits for one OK*); the checks that wait for
   an OK let that one run through and every other check still reads it (a line with your OK that
   also reads a credential is refused).
   A yes is read from your own words only, the whole message one bare yes: never from

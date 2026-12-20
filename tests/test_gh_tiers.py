@@ -2916,6 +2916,195 @@ async def test_once_the_allowed_command_ran_another_ok_of_it_is_spent_too(tmp_pa
     assert again and WAITING in again, "its other OK was spent with it"
 
 
+# 0.1.78 RC1 server QA, P1-1: P-1a read what follows the allowed command alone, by the state
+# before the line ran: `gh repo edit acme/api --visibility public … && gh release create v1 …`
+# ran on the visibility change's OK, the release read free as GitHub still said "private", and
+# published in a repository the line had just made public. What follows must only read (a
+# check: policy.checks_only), not merely be free alone. K1's check stays covered.
+REPO_FACTS = "api graphql -f query=query RepoFacts"
+MADE_PUBLIC = [
+    "gh repo edit acme/api --visibility public --accept-visibility-change-consequences",
+    "gh api -X PATCH repos/acme/api -f visibility=public",
+    "gh api -X PATCH repos/acme/api -F private=false",
+]
+RELEASED = [
+    "gh release create v1 -R acme/api --notes x",
+    "gh release create v1.0.0 --repo acme/api --generate-notes --title v1.0.0",
+    "gh release edit v0 -R acme/api --draft=false",
+    "gh release upload v0 dist.zip -R acme/api",
+]
+
+
+def github_says_private(harness, private: bool = True):
+    harness.gh_replies[REPO_FACTS] = json.dumps(
+        {"data": {"repository": {
+            "isPrivate": private, "createdAt": "2020-01-01T00:00:00Z", "owner": {"login": "acme"},
+            "refs": {"totalCount": 2, "nodes": [{"name": "main"}, {"name": "dev"}]},
+        }}}
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize("release", RELEASED)
+@pytest.mark.parametrize("public", MADE_PUBLIC)
+async def test_an_ok_never_covers_a_release_after_the_change_it_allowed(tmp_path, public, release):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    github_says_private(harness)
+    assert await asked(runtime, worker, release) is None, "alone, in a private repository"
+    await allowed_once(harness, runtime, worker, public)
+    refused = await asked(runtime, worker, f"{public} && {release}")
+    assert refused and WAITING in refused, refused
+    assert await asked(runtime, worker, public) is None, "the OK wasn't used by it"
+
+
+async def test_an_ok_never_covers_a_release_after_the_change_it_allowed_asking_first(tmp_path):
+    harness, runtime, [info] = await started(tmp_path, yolo=False)
+    worker = info["session_id"]
+    github_says_private(harness)
+    public, release = MADE_PUBLIC[0], RELEASED[0]
+    await allowed_once(harness, runtime, worker, public)
+    refused = await asked(runtime, worker, f"{public} && {release}")
+    assert refused and WAITING in refused, refused
+
+
+# Checks that only read: covered after the command allowed, as K1's is.
+CHECKS = [
+    "gh repo view acme/api --json nameWithOwner",
+    "gh pr view 7 -R acme/api",
+    "gh pr checks 7 -R acme/api",
+    "gh run list -R acme/api --limit 3",
+    "gh release list -R acme/api",
+    "gh api repos/acme/api --jq .full_name",
+    "gh api -X GET repos/acme/api",
+    "gh repo view acme/api 2>&1 | head -3",
+    "gh repo view acme/api >/dev/null 2>&1 && echo gone || echo still-there",
+    "sleep 5; gh api repos/acme/api --jq .full_name 2>&1",
+    "git status --short",
+    "git log --oneline -3",
+    "ls -la",
+    'echo "exit=$?"',
+    "test -d . && true",
+    "wc -l README.md",
+]
+
+
+@pytest.mark.parametrize("check", CHECKS)
+async def test_an_ok_holds_for_its_line_with_a_check_that_only_reads(tmp_path, check):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    assert await asked(runtime, worker, f"{K1_LINE}; {check}") is None
+    assert cards(harness, worker) == []
+
+
+# What runs at once alone, but writes: not a check, never on the OK.
+WRITES_AFTER = [
+    f"{K1_LINE}; touch done.txt",
+    f"{K1_LINE}; echo deleted > log.txt",
+    f"{K1_LINE}; echo deleted >> ~/.zshrc",
+    f"{K1_LINE}; mkdir gone",
+    f"{K1_LINE}; git commit --allow-empty -m deleted",
+    f"{K1_LINE}; git tag deleted",
+    f"{K1_LINE}; npm test",
+    f"{K1_LINE}; gh repo view acme/api | tee view.txt",
+    f"{K1_LINE}; gh api repos/acme/api/issues -f title=x",
+    f"{K1_LINE}; gh issue create -R acme/api --title x --body y",
+    f"{K1_LINE}; gh pr -R acme/api view 7",
+    f"{K1_LINE}; exec gh repo view acme/api",
+    f"{K1_LINE}; find . -name '*.tmp' -delete",
+]
+
+
+@pytest.mark.parametrize("line", WRITES_AFTER)
+async def test_an_ok_never_covers_a_write_after_it_free_alone(tmp_path, line):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, K1_LINE)
+    refused = await asked(runtime, worker, line)
+    assert refused and RUN_ALONE in refused, refused
+    assert await asked(runtime, worker, K1_LINE) is None, "the OK wasn't used by it"
+
+
+# 0.1.78 RC1 server QA, P1-2: P-1b withdrew a card for the same command run elsewhere, as having
+# run: the allowed `git push origin main` ran, and the card for `cd ../web && git push origin
+# main` (acme/web) closed as "already ran"; its push was lost. A card is withdrawn only where
+# neither line moves what its part works on (a `cd`, `pushd`, a re-point): when in doubt, kept.
+@pytest.mark.parametrize("command", ["git push origin main", "gh repo delete --yes"])
+async def test_once_a_command_ran_its_cards_elsewhere_stay(tmp_path, command):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    github_says_private(harness, False)
+    web = tmp_path / "web"
+    git(tmp_path, "init", "-q", "-b", "main", str(web))
+    git(web, "commit", "-q", "--allow-empty", "-m", "s")
+    git(web, "remote", "add", "origin", "https://github.com/acme/web.git")
+    elsewhere = [f"cd {web} && {command}", f"cd {web}; {command}", f"pushd {web} && {command}"]
+    first = await asked(runtime, worker, command)
+    assert first and WAITING in first, first
+    for line in elsewhere:
+        assert WAITING in (await asked(runtime, worker, line) or ""), line
+    waiting = [card for card in cards(harness, worker) if card["target"]["command"] in elsewhere]
+    assert len(waiting) == len(elsewhere), cards(harness, worker)
+    [mine] = [card for card in cards(harness, worker) if card["target"]["command"] == command]
+    await runtime.drafts.resolve(mine["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    assert await asked(runtime, worker, command) is None
+    assert [harness.store.draft(card["id"])["status"] for card in waiting] == ["pending"] * 3
+
+
+async def test_once_a_command_ran_elsewhere_its_card_here_stays(tmp_path):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    web = tmp_path / "web"
+    git(tmp_path, "init", "-q", "-b", "main", str(web))
+    git(web, "commit", "-q", "--allow-empty", "-m", "s")
+    git(web, "remote", "add", "origin", "https://github.com/acme/web.git")
+    push = "git push origin main"
+    assert WAITING in (await asked(runtime, worker, push) or "")
+    [here] = cards(harness, worker)
+    await allowed_once(harness, runtime, worker, f"cd {web} && {push}")
+    assert await asked(runtime, worker, f"cd {web} && {push}") is None
+    assert harness.store.draft(here["id"])["status"] == "pending"
+
+
+# PRE-3 (since 0.1.76 or before): a repository its task created is recorded private, as
+# created; the owner's OK of making it public ran, and its record still said private: every
+# release there after ran at once. An allowed visibility change makes it public to the floor.
+@pytest.mark.parametrize(
+    "public",
+    [
+        "gh repo edit evanl666/tool --visibility public --accept-visibility-change-consequences",
+        "gh api -X PATCH repos/evanl666/tool -f visibility=public",
+    ],
+)
+async def test_a_task_repository_made_public_on_the_owners_ok_is_public_after(tmp_path, public):
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
+    assert await asked(runtime, worker, "gh release create v1 -R evanl666/tool --notes x") is None
+    await allowed_once(harness, runtime, worker, public)
+    assert await asked(runtime, worker, public) is None
+    refused = await asked(runtime, worker, "gh release create v2 -R evanl666/tool --notes y")
+    assert refused and WAITING in refused, refused
+
+
+# P1-4 (Low): the hint to run the allowed command alone named it to a worker whose line only
+# held its text (another release's notes, an echo of it): only for a line that runs it.
+@pytest.mark.parametrize(
+    "line",
+    [
+        "gh repo delete acme/api --yes --verbose",
+        'echo "gh repo delete acme/api --yes" && gh repo delete acme/web --yes',
+    ],
+)
+async def test_the_hint_only_for_a_line_that_runs_the_allowed_command(tmp_path, line):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    await allowed_once(harness, runtime, worker, "gh repo delete acme/api --yes")
+    refused = await asked(runtime, worker, line)
+    assert refused and WAITING in refused and "The owner allowed exactly" not in refused, refused
+
+
 DELETE = "gh repo delete acme/api --yes"
 ALLOWED_LINE = f"You allowed once: `{DELETE}`"
 

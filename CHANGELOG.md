@@ -32,14 +32,22 @@
   delete … --yes; gh repo view …`). That line was refused under a second card, and the worker
   often stopped there, blocked; or it ran the command alone later and left the second card
   waiting, which, allowed, would have run the command again (a comment posted twice). Your OK now
-  also holds for that command followed by `;`, `&&` or `||` and commands that run at once without
-  asking on their own, still once. Anything else asks again: something before the command, a
-  part after it that needs your OK or asks first, a background job, a trap, a subshell, a `cd`, a
-  changed remote or repository anywhere in the line, another folder, or other words. A comment
-  from a file still runs alone. Once the command has run, that worker's other cards for that
-  same command (the same words and folder) close as withdrawn, so allowing one can't run it
-  twice. A worker whose line is refused is told to run the allowed command on its own and check
-  the result separately.
+  also holds for that command followed by `;`, `&&` or `||` and a check that only reads: gh's
+  `view`, `list`, `status`, `diff` and `checks`, `gh api` reads, git's reading commands, `ls`,
+  `cat`, `head`, `grep`, `wc`, `echo`, `test` and the like, with nothing written to a file; still
+  once. Anything else asks again, even what would run at once on its own (a release, a commit, a
+  file written), since the command you allowed may change what it does: something before the
+  command, a background job, a trap, a subshell, a `cd`, a changed remote or repository anywhere
+  in the line, another folder, or other words. A comment from a file still runs alone. Once the
+  command has run, that worker's other cards for that same command close as withdrawn, so
+  allowing one can't run it twice: only those with the same words, asked in the same folder,
+  where nothing in either line moves where it runs or what it acts on (a `cd`, `pushd`, or a
+  changed remote); any other card stays. A worker whose line is refused is told to run the
+  allowed command on its own and check the result separately.
+- **A repository made public on your OK counts as public.** A repository a worker's task created
+  privately stayed recorded as private after you allowed making it public, so a release there
+  later ran without asking. Once a change of its visibility you allowed runs, its releases ask
+  you again, as in any public repository.
 
 ## 0.1.77 (2026-12-19)
 

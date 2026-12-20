@@ -3056,6 +3056,22 @@ class TaskActions:
             if entry.get("verified") is not False
         }
 
+    def made_public(self, session_id: str, repos: set[str]):
+        """The owner's OK of a change of visibility ran (PRE-3): the repositories its worker's
+        tasks created that it names (each, for "": one it doesn't name) are public to the floor
+        from now on, not private as created, whatever it was changed to."""
+        for task in self.tasks.for_session(session_id):
+            key = f"repos:{task['id']}"
+            known = json.loads(self.store.get(key) or "{}")
+            changed = False
+            for repo, value in known.items():
+                if "" in repos or repo in repos:
+                    entry = repo_entry(value)
+                    entry["private"] = False
+                    known[repo], changed = entry, True
+            if changed:
+                self.store.set(key, json.dumps(known))
+
     def repo_claims(
         self, session_id: str
     ) -> tuple[dict[str, bool | None], dict[str, tuple[float, float]]]:

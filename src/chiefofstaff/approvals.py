@@ -36,6 +36,7 @@ from .policy import (
     SAYS_FILLED,
     Gated,
     TooComplexError,
+    checks_only,
     gh_later,
     gh_repoint,
     joined_parts,
@@ -215,9 +216,11 @@ def appended(line: str, allowed: str, cwd: str) -> str | None:
     alone, and more of the same; and nothing in it runs later than written or elsewhere (a job,
     a trap, a coprocess, a loop, a function: gh_later), moves what runs after it (part_moves:
     `cd`, `export`, `eval`, git or gh changing what they work on…), re-points gh's repository
-    (gh_repoint, read in all of it), and what follows holds no subshell, group or substitution.
-    None otherwise. That rest must also run at once on its own, as the floor and Ask first read
-    it (Approvals.extended)."""
+    (gh_repoint, read in all of it), and what follows holds no subshell, group or substitution,
+    and only reads: a check (policy.checks_only; 0.1.78 RC1's P1-1, a release read free alone by
+    GitHub's word from before the line, after a change of visibility it allowed). None
+    otherwise. That rest must also run at once on its own, as the floor and Ask first read it
+    (Approvals.extended)."""
     try:
         parts, mine = line_parts(line), line_parts(allowed)
         if not parts or not mine or len(parts) <= len(mine) or mine[-1][1]:
@@ -245,11 +248,47 @@ def appended(line: str, allowed: str, cwd: str) -> str | None:
             )
         ):
             return None
-        if gh_repoint(line, cwd) is not None:
+        if not checks_only(after) or gh_repoint(line, cwd) is not None:
             return None
     except (ValueError, TooComplexError):
         return None
     return after
+
+
+def runs_within(line: str, allowed: str) -> bool:
+    """Whether a line runs the command the owner allowed among its top-level commands, as it was
+    allowed (each of them, runs of spaces aside, joined as they were): not only its text (P1-4:
+    another release's notes, an echo of it)."""
+    try:
+        parts, mine = line_parts(line), line_parts(allowed)
+    except (ValueError, TooComplexError):
+        return False
+    if not parts or not mine:
+        return False
+    size, texts = len(mine), [normalised(text) for text, _ in parts]
+    wanted = [normalised(text) for text, _ in mine]
+    return any(
+        texts[at : at + size] == wanted
+        and all(parts[at + one][1] == mine[one][1] for one in range(size - 1))
+        for at in range(len(parts) - size + 1)
+    )
+
+
+def stays_put(line: str, cwd: str) -> bool:
+    """Whether a card's line runs its parts where it is asked, on what its folder holds (P1-2):
+    no part moves those after it (part_moves: `cd`, `pushd`, `export`, git or gh changing what
+    they work on…), runs later (gh_later) or re-points gh's repository (gh_repoint). False where
+    it can't be read so: a card is kept in doubt."""
+    try:
+        parts = line_parts(line)
+        return (
+            bool(parts)
+            and not gh_later(line)
+            and not any(part_moves(text) for text, _ in parts)
+            and gh_repoint(line, cwd) is None
+        )
+    except (ValueError, TooComplexError):
+        return False
 
 
 def gated_in(target: dict) -> frozenset[str]:
@@ -433,12 +472,13 @@ class Approvals:
         key = self.key(row, request) if getattr(request, "kind", "") == "shell" else None
         if key is None:
             return ""
+        line = str(getattr(request, "full_command_text", "") or "")
         for grant in self.grants(row["id"]):
             if (
                 grant.get("allowed", True)
                 and grant["cwd"] == key[1]
                 and grant["command"] != key[0]
-                and grant["command"] in key[0]
+                and runs_within(line, grant["command"])
             ):
                 return RUN_ALONE.format(command=grant["command"])
         return ""
@@ -466,13 +506,16 @@ class Approvals:
         waiting whose parts that need an OK (gated_in) are all of that same command, in the
         same folder with the same words, are withdrawn, saying so; and another OK of one, not
         used yet, is spent (K1: a second card for the line with a check left waiting; allowed,
-        it would have run the command again, a comment posted twice). A card for more stays."""
+        it would have run the command again, a comment posted twice). Only where neither line
+        moves where those parts run or what they act on (stays_put; 0.1.78 RC1's P1-2: a card
+        for `cd ../web && git push origin main` was withdrawn as the folder's push ran, and its
+        push lost). A card for more, or in doubt, stays."""
         try:
             card = self.store.draft(grant.get("draft") or "")
         except LookupError:
             return
         target = card["target"]
-        if target.get("kind") != "shell":
+        if target.get("kind") != "shell" or not stays_put(target["command"], target.get("cwd", "")):
             return
         ran = gated_in(target)
 
@@ -482,6 +525,7 @@ class Approvals:
                 and other.get("cwd", "") == target.get("cwd", "")
                 and other.get("words", "") == target.get("words", "")
                 and gated_in(other) <= ran
+                and stays_put(other["command"], other.get("cwd", ""))
             )
 
         for draft in self.pending(session_id):

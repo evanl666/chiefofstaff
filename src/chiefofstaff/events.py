@@ -56,6 +56,7 @@ from .policy import (
     repo_new,
     sets_gh_repo,
     settings_write,
+    visibility_changes,
     vouched_labels,
     write_paths,
     written_file,
@@ -2097,6 +2098,15 @@ class Events:
             found[repo] = facts
         return found
 
+    def made_public(self, row: dict, repos: set[str]):
+        """The owner allowed a change of these repositories' visibility, and it runs (PRE-3):
+        public to the floor from now on in the record of those its tasks created, and GitHub's
+        word kept on them dropped (a release asks it again, of the change, not of before)."""
+        self.runtime.task_actions.made_public(row["id"], repos)
+        for repo in list(self.facts_seen):
+            if "" in repos or repo in repos:
+                self.facts_seen.pop(repo, None)
+
     def new_repos(self, row: dict, facts: dict[str, dict], own: Iterable[str]):
         """A line the floor let run as the repositories it writes to are new (no branch but the
         worker's own, none at all for an empty one): each is its task's own from now on (its
@@ -2244,6 +2254,10 @@ class Events:
             return PermissionDecisionReject(feedback=reason)
         if grant:
             self.runtime.approvals.use(row["id"], grant, call)  # (Its call's other asks: F-5.)
+            if getattr(request, "kind", "") == "shell" and (
+                changed := visibility_changes(getattr(request, "full_command_text", "") or "")
+            ):
+                self.made_public(row, changed)
         if row["role"] == WORKER and getattr(request, "kind", "") == "write":
             self.store.record(row["id"], "files", [written_file(row["cwd"], request)])
         return PermissionDecisionApproveOnce()

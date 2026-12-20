@@ -1290,17 +1290,114 @@ def reads_only(command: str) -> bool:
     for _, command_words in parsed[0]:
         name, start = command_name(command_words)
         arguments = command_words[start:]
-        if start != 1 or name not in READING_PROGRAMS:
-            return False
-        if any(names_option(word, WRITING_OPTIONS.get(name, ())) for word in arguments):
-            return False
-        if name == "sort" and any("o" in word for word in short_options(arguments)):
-            return False
-        if name == "uniq" and len([word for word in arguments if not word.startswith("-")]) > 1:
-            return False  # (Its second file is written; a number for -f, -s, -w is taken so too.)
-        if name == "git" and not git_reads(arguments):
+        if start != 1 or name not in READING_PROGRAMS or not reads_with(name, arguments):
             return False
     return True
+
+
+def reads_with(name: str, arguments: list[str]) -> bool:
+    """Whether a reading program's arguments write nothing (reads_only, checks_only): no option
+    that writes (WRITING_OPTIONS; sort's -o however written; uniq's output file), git's reading
+    subcommands."""
+    if any(names_option(word, WRITING_OPTIONS.get(name, ())) for word in arguments):
+        return False
+    if name == "sort" and any("o" in word for word in short_options(arguments)):
+        return False
+    if name == "uniq" and len([word for word in arguments if not word.startswith("-")]) > 1:
+        return False  # (Its second file is written; a number for -f, -s, -w is taken so too.)
+    return name != "git" or git_reads(arguments)
+
+
+# What a worker's check after a command the owner allowed may run on that OK (0.1.78 RC1's P1-1:
+# a release read free alone, by GitHub's word from before the line ran, published after the
+# change of visibility the owner allowed made its repository public): only what reads.
+# READING_PROGRAMS but `cd` (it moves) and `find` (it may run a program), with `test`, `[`,
+# `sleep` and `jq`; gh's commands that only read (GH_CHECKS of GH_CHECKED's groups, the verb
+# right after the group; `gh api` with no method but GET or HEAD, no field, no input, never
+# GraphQL).
+CHECKING_PROGRAMS = (READING_PROGRAMS - {"cd", "find"}) | {"test", "[", "sleep", "jq"}
+GH_CHECKED = frozenset({"repo", "pr", "issue", "release", "run", "workflow", "label", "gist"})
+GH_CHECKS = frozenset({"view", "list", "status", "diff", "checks"})
+
+
+def checks_only(command: str) -> bool:
+    """Whether a line only reads, as a check of what ran before it does (CHECKING_PROGRAMS, as
+    reads_only reads them; gh's reads: GH_CHECKS, `gh api` GETs): nothing assigned or wrapped
+    before a command, no output redirected to a file, no substitution, no heredoc. Anything
+    else, or what does not parse: False."""
+    unheredoc, heredocs = without_heredocs(command)
+    if heredocs or "<(" in command or ">(" in command or len(command) > MOST_LINE:
+        return False
+    parsed = shell_commands(command)
+    if parsed is None or parsed[1]:
+        return False
+    try:
+        words = shell_words(without_comments(unheredoc))
+    except ValueError:
+        return False
+    if not discarded_output(words):
+        return False
+    for _, command_words in parsed[0]:
+        name, start = command_name(command_words)
+        arguments = command_words[start:]
+        if start != 1:
+            return False
+        if name == "gh":
+            if not gh_checks(arguments):
+                return False
+        elif name not in CHECKING_PROGRAMS or not reads_with(name, arguments):
+            return False
+    return True
+
+
+def visibility_changes(command: str) -> set[str]:
+    """The repositories a line changes the visibility of ("owner/repo", lowercase; "" for one it
+    doesn't name, or a line that can't be read so): `gh repo edit … --visibility`, a `gh api`
+    write of `visibility` or `private` (PRE-3: as the owner's OK of one runs, the record of a
+    repository its task created says public, not private as created)."""
+    parsed = shell_commands(command)
+    if parsed is None:
+        return {""} if re.search(r"visibility|private", command) else set()
+    found: set[str] = set()
+    for _, words in parsed[0]:
+        rest = unwrapped(list(words))[0]
+        if not rest or program_of(rest[0]) != "gh":
+            continue
+        arguments = list(rest[1:])
+        if arguments[:2] == ["repo", "edit"]:
+            if any(word.partition("=")[0] == "--visibility" for word in arguments[2:]):
+                named = arguments[2] if len(arguments) > 2 else ""
+                found.add("" if named.startswith("-") else github_name(named))
+        elif arguments[:1] == ["api"]:
+            _, endpoint, fields, _, inputs, _ = gh_api_options(arguments[1:])
+            names = {field.partition("=")[0].lower() for field in fields}
+            parts = endpoint.strip("/").split("/")
+            if (
+                parts[:1] == ["repos"]
+                and len(parts) == 3
+                and (names & {"visibility", "private"} or inputs)
+            ):
+                named = "/".join(parts[1:3])
+                found.add("" if "{" in named or ":" in named else github_name(named))
+    return found
+
+
+def gh_checks(arguments: list[str]) -> bool:
+    """gh's arguments that only read: a group of GH_CHECKED and one of GH_CHECKS right after it
+    (an option between them is read as no verb), or `gh api` with no method but GET or HEAD, no
+    field and no input, of no GraphQL."""
+    if len(arguments) >= 2 and arguments[0] in GH_CHECKED:
+        return arguments[1] in GH_CHECKS
+    if arguments[:1] == ["api"]:
+        method, endpoint, fields, _, inputs, _ = gh_api_options(arguments[1:])
+        return (
+            (not method or method.upper() in GH_API_READS)
+            and not fields
+            and not inputs
+            and bool(endpoint)
+            and endpoint.strip("/") != "graphql"
+        )
+    return False
 
 
 def git_reads(arguments: list[str]) -> bool:
