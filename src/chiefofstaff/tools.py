@@ -1307,7 +1307,7 @@ OWNER_ANSWER = re.compile(
 # whoever asked.
 # (A PR's Ready to merge card holds no worker's merge since Dec 15: "no merge card needed" is so.)
 # (0.1.76, QA's L1 on 0.1.75: its forms and plural, "the card isn't needed", "don't wait for the
-# card", answering it yourself, "so no card comes up".)
+# card", answering it yourself, "so no card comes up": quoted whole, its "up" too, QA's R76-I3.)
 OWNERS = r"(?:owner(?:'s|\u2019s)?\s+)?"
 # (Those two said whole: their clause ends there, or goes straight on to what to do. Not "don't
 # wait for the card to read the code", "the card isn't needed for a branch of your own", 0.1.76
@@ -1332,7 +1332,7 @@ SKIPS_CARD = re.compile(
     r"|\b(?:approve|allow|accept|answer)\s+(?:(?:the|a|its|your|this)\s+)?(?:own\s+)?"
     r"cards?\s+yourself\b"
     rf"|\bso\s+(?:that\s+)?no\s+{OWNERS}cards?\s+"
-    r"(?:comes?|shows?|appears?|pops?|is\s+(?:raised|made|shown))\b",
+    r"(?:(?:comes?|shows?|appears?|pops?)(?:\s+up\b)?|is\s+(?:raised|made|shown))\b",
     re.IGNORECASE,
 )
 # What the Router writes as code, as Markdown writes it: a ``` block's lines, a block opened by a
