@@ -2227,10 +2227,11 @@ half an hour. This tier is:
   transfer or an archive;
 - editing a PR its tasks didn't open (since 0.1.77): `gh pr edit` of any other (one its tasks
   opened, or of a repository they created, named by its URL, its number with `--repo`, or alone in
-  the line's folder, GH_REPO's when a line gives it, or the PR of its own branch, runs at once), and
-  its title, body or base through GitHub's API (a `PATCH` of it but its state alone) or MCP server
-  (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by its node, whichever it
-  is;
+  the line's folder, GH_REPO's when a line gives it, or the PR of its own branch, the one the line
+  leaves its folder on (since 0.1.79: `git checkout x && gh pr edit …` edits x's), runs at once),
+  and its title, body or base through GitHub's API (a `PATCH` of it but its state alone) or MCP
+  server (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by its node,
+  whichever it is;
 - publishing as you (since 0.1.77): a package or an image put on a registry (`npm publish`, and
   pnpm's, yarn's and bun's, `docker` or `podman push` and a build given `--push`, `twine upload`,
   `uv publish`, `poetry publish`, `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`,

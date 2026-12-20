@@ -8160,12 +8160,146 @@ def pr_edit_refusal(words: list[str]) -> str | None:
             not named
             and folder
             and not gh_line_repointed()  # (GIT_DIR, a .git swapped: another's branch too.)
-            and (current_branches(folder) & OWN_BRANCHES.get() or here_repo() in OWN_REPOS.get())
+            and (heads_own(folder) or here_repo() in OWN_REPOS.get())
         ):
             return None  # (The PR of its own branch, or of a repository its tasks created.)
         if len(named) == 1 and named[0] in OWN_BRANCHES.get():
             return None
     return pr_edited(label)
+
+
+# 0.1.79 (QA's G-2 on 0.1.77 RC3): gh's command that names no PR works on the PR of the branch its
+# folder's checkout is on as it runs: the one the line leaves it on before it (gh_heads), not the
+# one it was on before the line (`git checkout feature && gh pr edit --title x`, from the worker's
+# own branch, edited feature's PR at once). What gh_heads says of a branch: the folder's own, as
+# it was (HEAD_HERE); the PR the line's own `gh pr create` opened since (HEAD_MADE); the PR `gh
+# pr checkout` names, by its words after "#" (PR_CHECKOUT_VALUED); and command_head, the branch
+# before the line's last switch (HEAD_BACK: `git checkout -`).
+HEAD_HERE, HEAD_MADE, HEAD_BACK = "\x00", "\x01", "\x02"
+PR_CHECKOUT_VALUED = (frozenset({"--branch", "--repo"}), "bR")
+GH_HEADS_SAID = re.compile(r"\b(?:checkout|switch|branch|symbolic-ref)\b")
+
+
+def heads_own(folder: str) -> bool:
+    """Whether the PR of the branch a gh that names none finds its folder on is the worker's
+    own: the folder's branch (current_branches) one of OWN_BRANCHES, or each the line may leave
+    it on (gh_heads) its own."""
+    line = GH_LINE.get()
+    heads = gh_heads(line[0], folder) if line is not None else None
+    if heads is None:
+        return bool(current_branches(folder) & OWN_BRANCHES.get())
+    for head in heads:
+        if head == HEAD_HERE:
+            mine = bool(current_branches(folder) & OWN_BRANCHES.get())
+        elif head.startswith("#"):
+            mine = checked_out_own(head[1:].split("\x1f") if head[1:] else [])
+        else:
+            mine = head == HEAD_MADE or head in OWN_BRANCHES.get()
+        if not mine:
+            return False
+    return True
+
+
+def checked_out_own(words: list[str]) -> bool:
+    """Whether the PR `gh pr checkout` names by these words is the worker's own (pr_edited):
+    named plainly, or by its number alone in the line's folder's repository."""
+    named, repo, _ = pr_words(words, PR_CHECKOUT_VALUED)
+    label = pr_label(named, repo)
+    if not label and not repo and len(named) == 1 and (number := PR_NUMBERED.fullmatch(named[0])):
+        label = f"{here}#{int(number[1])}".lower() if (here := here_repo()) else ""
+    return bool(label) and pr_edited(label) is None
+
+
+@functools.lru_cache(maxsize=16)
+def gh_heads(command: str, folder: str) -> frozenset[str] | None:
+    """The branches a line's gh may find its folder's checkout on (HEAD_HERE, HEAD_MADE, "#…":
+    as said above): None where the line switches none before its last gh (in all of it where it
+    may run a gh later: gh_later). A switch (`git checkout`, `switch`, `branch -m`,
+    `symbolic-ref`; `gh pr checkout`) or a PR opened plainly (`gh pr create`, no other head
+    named) leaves it there where it is a command of its own, joined to the gh by `&&` alone;
+    where it may not have run first, there or where it was. A checkout of a name that is a file
+    or a folder there restores it (git switches to no branch then); `git checkout -` goes back
+    to where the line's switch before it left; a switch to one that can't be read (`-` before
+    any, a variable's, git given another folder) is to "": not known."""
+    if not GH_HEADS_SAID.search(command) and not GH_HEADS_SAID.search(squashed(command)):
+        return None
+    parts = line_parts(command)
+    if parts is None:
+        return frozenset({""})
+    ghs = [at for at, (text, _) in enumerate(parts)
+           if GH_WORD.search(text) or GH_WORD.search(squashed(text))]  # fmt: skip
+    if not ghs:
+        return None
+    later = gh_later(command)
+    end = len(parts) if later else ghs[-1] + 1
+    heads: set[str] | None = None
+    back: set[str] = {""}  # (Where `git checkout -` goes: before the line, not known.)
+    for at, (text, _) in enumerate(parts[:end]):
+        try:
+            commands = line_commands(text)
+        except TooComplexError:
+            return frozenset({""})
+        alone = len(commands) == 1 and not later
+        alone = alone and all(joiner == "&&" for _, joiner in parts[at : end - 1])
+        for _, rest in commands:
+            head, sure = command_head(rest, folder)
+            if head is None:
+                continue
+            was, going = heads or {HEAD_HERE}, back if head == HEAD_BACK else {head}
+            heads, back = set(going) if alone and sure else was | going, was
+    return None if heads is None else frozenset(heads)
+
+
+def gh_given(words: Sequence[str], name: str, letter: str) -> bool:
+    """Whether gh's words give an option, by its name (`--head x`, `--head=x`) or its letter,
+    alone or among others (`-H x`, `-Hx`, `-dH x`; a value of another's that holds it too)."""
+    return any(
+        word == f"--{name}"
+        or word.startswith(f"--{name}=")
+        or (word[:1] == "-" and word[1:2] not in {"-", ""} and letter in word[1:])
+        for word in words
+    )
+
+
+def command_head(rest: Sequence[str], folder: str) -> tuple[str | None, bool]:
+    """Where a command (its words past what it sets) leaves its folder's checkout, as gh_heads
+    reads it: None where it switches none; and whether it is there for sure where the command
+    ran (`git checkout <name>` of no file there, `switch`, a branch made and switched to,
+    gh's `pr checkout` and `pr create` of the branch, in its repository), not where it may be
+    (`git checkout -t`, `branch -m` of a branch it names, `symbolic-ref`)."""
+    program = program_of(rest[0]) if rest else ""
+    if program == "gh":
+        path, after = gh_path(list(rest[1:]))
+        given = [*leading_options(list(rest[1 : len(rest) - len(after)])), *after]
+        if path == ["pr", "checkout"]:
+            return "#" + "\x1f".join(given), True
+        if path != ["pr", "create"] or gh_given(given, "head", "H") or gh_given(given, "repo", "R"):
+            return None, False  # (A PR opened for another branch, or another repository's.)
+        return HEAD_MADE, True
+    if program != "git":
+        return None, False
+    command, given, own = git_command_given(rest)
+    if command in {"checkout", "switch"} and [w for w in own if w not in SWITCH_FLAGS] in (
+        ["-"],
+        ["@{-1}"],
+    ):
+        return (HEAD_BACK, True) if not {"-C", "--git-dir"} & set(given) else ("", False)
+    if command in {"checkout", "switch"}:
+        what = switch_of([command, *own])
+    elif command == "branch":
+        what = renamed_or_made([command, *own])
+    elif command == "symbolic-ref":
+        what = pointed([command, *own])
+    else:
+        return None, False
+    if what is None or what[0] == "made":
+        return None, False
+    kind, name = what
+    if kind == "branch?" and lexists(folder, name):
+        return None, False  # (A file or a folder of that name: git restores it.)
+    if kind == "unknown" or not BRANCH_NAME.fullmatch(name) or {"-C", "--git-dir"} & set(given):
+        return "", False
+    return name, kind in {"new", "switched", "branch?"}
 
 
 def pr_edited(label: str) -> str | None:

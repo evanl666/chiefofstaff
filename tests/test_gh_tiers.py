@@ -1323,6 +1323,60 @@ def test_the_pr_of_a_branch_not_its_own_is_edited_with_the_owners_ok(checkout):
     assert isinstance(reason, policy.Gated) and "editing a PR" in reason, reason
 
 
+# 0.1.79 (QA's G-2 on 0.1.77 RC3): a PR not named is the PR of the branch the line leaves its
+# folder on before its gh, not of the one it was on: from the worker's own branch, `git checkout
+# feature && gh pr edit --title x` edited feature's PR at once. A branch it may switch to that
+# can't be read (`-`, a variable's, a switch that may not have run first) is not known: a card.
+SWITCHED_AWAY = [
+    "git checkout feature/x && gh pr edit --title x",
+    "git switch feature/x && gh pr edit --add-label x",
+    "git checkout -q feature/x && gh pr edit --title x",
+    "git checkout feature/x; gh pr edit --title x",
+    "git checkout feature/x && cd . && gh pr edit --title x",
+    "(git checkout feature/x) && gh pr edit --title x",
+    "sh -c 'git checkout feature/x' && gh pr edit --title x",
+    "git checkout feature/x & gh pr edit --title x",
+    "git checkout - && gh pr edit --title x",
+    'git checkout "$B" && gh pr edit --title x',
+    "git checkout -t origin/feature/x && gh pr edit --title x",
+    "git switch -c feature/x origin/feature/x && gh pr edit --title x",
+    "git branch -m feature/x && gh pr edit --title x",
+    "gh pr checkout 8 && gh pr edit --title x",
+    "git checkout wb/x; git checkout feature/x; gh pr edit --title x",
+    "git checkout wb/x && git checkout feature/x && git switch - && git switch - && gh pr edit",
+    "git checkout feature/x && gh pr create --head wb/x --fill && gh pr edit --title x",
+    "git checkout feature/x && gh pr create -dHwb/x && gh pr edit --title x",
+    "git checkout feature/x && gh pr create -R acme/other --fill && gh pr edit --title x",
+    "gh pr -R acme/other checkout 7 && gh pr edit --title x",
+]
+SWITCHED_OWN = [
+    "git checkout wb/x && gh pr edit --title x",
+    "git switch wb/x && gh pr edit --title x",
+    "git checkout feature/x && git checkout wb/x && gh pr edit --title x",
+    "git checkout main && git pull && git checkout - && gh pr edit --title x",
+    "git checkout -b feat2 && git push -u origin feat2 && gh pr create --fill"
+    " && gh pr edit --add-label x",
+    "gh pr checkout 7 && gh pr edit --title x",
+    "gh -R acme/api pr checkout 7 && gh pr edit --title x",
+    "gh pr edit --title x && git checkout main",
+    "git checkout -- README.md && gh pr edit --title x",
+    "git checkout . && gh pr edit --title x",
+    "git stash && git pull && gh pr edit --title x",
+    "git branch feat3 && gh pr edit --title x",
+]
+
+
+@pytest.mark.parametrize("command", SWITCHED_AWAY)
+def test_the_pr_of_a_branch_the_line_switches_to_is_edited_with_the_owners_ok(command, checkout):
+    reason = floor(command, checkout, prs=frozenset({"acme/api#7"}))
+    assert isinstance(reason, policy.Gated) and "editing a PR" in reason, (command, reason)
+
+
+@pytest.mark.parametrize("command", SWITCHED_OWN)
+def test_the_pr_of_its_own_branch_after_a_switch_is_edited_at_once(command, checkout):
+    assert floor(command, checkout, prs=frozenset({"acme/api#7"})) is None, command
+
+
 def test_a_pr_of_a_repository_its_task_created_is_edited_at_once(america):
     """Any PR of a repository its tasks created is its own: by number, or not named (the PR of
     the folder's branch, its `main` there too)."""

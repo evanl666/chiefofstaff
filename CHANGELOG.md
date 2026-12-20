@@ -24,6 +24,13 @@
   waited for your OK (a merge, on its *Ready to merge* card): the check found a close, a merge, a
   comment or an issue's edit only right after `gh pr` or `gh issue`. It reads past gh's options
   now, as gh does. A plain close of the worker's own PR or issue still runs.
+- **Editing the PR of a branch the line switches to waits for your OK.** From the worker's own
+  branch, `git checkout feature && gh pr edit --title x` edited `feature`'s PR at once: the floor
+  read the PR of the branch the folder was on before the line ran. It reads the branch the line
+  leaves the folder on now (`git checkout`, `git switch`, `gh pr checkout`); where that can't be
+  told (`git checkout -`, a branch in a variable), the edit waits for your OK, as for any PR not
+  named plainly. Switching to the worker's own branch, or opening a PR and editing it in the same
+  line, runs as before.
 
 ## 0.1.78 (2026-12-19)
 
