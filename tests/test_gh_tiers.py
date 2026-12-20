@@ -5054,12 +5054,62 @@ def test_a_close_of_its_own_doesnt_cover_another_run_otherwise(repointed):
         ("cd task && gh pr close 3", "ws"),
         ('echo "gh pr close 99"', "owner"),
         ("grep -n 'gh issue close' notes.md", "owner"),
+        ("gh pr -R evanl666/newrepo close 3", "owner"),
+        ("gh --repo evanl666/newrepo pr close 3", "owner"),
+        ("gh issue --repo=evanl666/newrepo close 5", "owner"),
     ],
 )
 def test_a_plain_close_of_its_own_runs_with_ask_first_as_before(line, where, repointed):
     cwd = {"task": repointed.task, "owner": repointed.ws / "owner", "ws": repointed.ws}[where]
     assert answered(line, cwd) == "free", line
     assert answered(line, cwd, True) == "free", line
+
+
+# 0.1.79 (QA's PRE-1 on 0.1.78): Ask first found a close, a merge or an issue's edit only with
+# its command next to its group, so `gh pr -R acme/api close 9` ran unasked where `gh pr close 9
+# -R acme/api` asked (gh reads an option before its command, its value with it, as gh_path does).
+# Its command is read past gh's options, before its group too, as the floor reads it.
+ASKED_AS_WRITTEN = [
+    ("pr", "close 9", "gh pr close 9 -R acme/api"),
+    ("pr", "merge 9 --squash", "gh pr merge 9 --squash -R acme/api"),
+    ("pr", "comment 9 --body hi", "gh pr comment 9 --body hi -R acme/api"),
+    ("issue", "close 9", "gh issue close 9 -R acme/api"),
+    ("issue", "edit 9 --title x", "gh issue edit 9 --title x -R acme/api"),
+]
+
+
+def ask_first_said(line, cwd):
+    """Ask first's whole answer for a line, and its card's words."""
+    row = {"id": "w1", "role": "worker", "slack": 0, "cwd": str(cwd)}
+    request = SimpleNamespace(kind="shell", full_command_text=line, shell="", possible_urls=[])
+    own = policy.OwnWork(prs=frozenset(REPOINT_PRS), repos=frozenset(REPOINT_REPOS))
+    found = policy.permission_denial(row, request, own=own)
+    return found, getattr(found, "reason", "")
+
+
+@pytest.mark.parametrize("flag", ["-R acme/api", "--repo acme/api", "--repo=acme/api"])
+@pytest.mark.parametrize(("group", "rest", "after"), ASKED_AS_WRITTEN)
+def test_ghs_command_after_its_options_asks_first_as_after_its_group(
+    group, rest, after, flag, repointed
+):
+    expected = ask_first_said(after, repointed.task)
+    assert expected[0], after
+    for line in (f"gh {group} {flag} {rest}", f"gh {flag} {group} {rest}"):
+        assert answered(line, repointed.task) == answered(after, repointed.task), line
+        assert ask_first_said(line, repointed.task) == expected, line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "uv run gh pr -R acme/api close 9",
+        "sh -c 'gh issue --repo acme/api close 9'",
+        "gh pr -R evanl666/newrepo close 3 && uv run gh pr -R acme/api close 9",
+        "gh pr -R evanl666/newrepo merge 3 --squash",
+    ],
+)
+def test_ghs_command_after_its_options_is_never_the_workers_own_unread(line, repointed):
+    assert answered(line, repointed.ws / "owner", True) != "free", line
 
 
 # 0.1.78 (QA's G-3 on 0.1.77 RC3): `gh repo set-default <repo>; gh …` may run gh on the repository

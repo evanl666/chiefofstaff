@@ -18,6 +18,12 @@
   that was withdrawn meanwhile (the same command, allowed on another card, had just run) said
   "This draft was already handled."; it now says the same command already ran, and on which card.
   At phone width, the withdrawn card's line in the worker's chat wraps instead of being cut.
+- **With *Ask first*, gh's options written before its command no longer skip the check.**
+  `gh pr -R acme/api close 9`, `gh -R acme/api pr merge 9 --squash` or
+  `gh issue --repo acme/api edit 9 --title x` ran without asking, where `gh pr close 9 -R acme/api`
+  waited for your OK (a merge, on its *Ready to merge* card): the check found a close, a merge, a
+  comment or an issue's edit only right after `gh pr` or `gh issue`. It reads past gh's options
+  now, as gh does. A plain close of the worker's own PR or issue still runs.
 
 ## 0.1.78 (2026-12-19)
 

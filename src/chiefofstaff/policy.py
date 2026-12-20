@@ -5202,6 +5202,75 @@ def matches(pattern: str) -> Callable[[str, str], bool]:
     return lambda command, cwd="": found.search(command) is not None
 
 
+# 0.1.79 (QA's PRE-1 on 0.1.78): what Ask first holds of gh's (a PR's merge, close, review or
+# comment; an issue's close, comment, deletion or edit) is found in a line's words as a regular
+# expression finds `\bgh\s+pr\s+close\b`, and past gh's options before its command too, as
+# gh_path reads them: `gh pr -R acme/api close 9` and `gh -R acme/api pr close 9`, which gh runs
+# as `gh pr close 9 -R acme/api`, ran unasked. An option takes the word after it as its value
+# but `-h`, `--help`, `--version` (GH_FLAGS) and one written with `=`; `--` ends them.
+GH_SAID = re.compile(r"\bgh\Z")
+GH_SAID_FLAGS = frozenset({"-h", "--help", "--version"})
+
+
+@functools.lru_cache(maxsize=8)
+def gh_said_command(commands: frozenset[str]) -> re.Pattern[str]:
+    return re.compile(rf"(?:{'|'.join(sorted(commands))})\b")
+
+
+def gh_spoken(text: str, group: str, commands: frozenset[str], first: bool = False) -> list[str]:
+    """Each `gh <group> <command>` of `commands` a line's words say (GH_SAID: a word that ends
+    in `gh`, its group's word whole, a word its command starts), none inside another, in order:
+    the commands; `first`, the first only. In time linear in the line (gh_reached)."""
+    if "gh" not in text or group not in text:
+        return []
+    words, said = text.split(), gh_said_command(commands)
+    reached: dict[tuple[int, bool], int] = {}
+    found: list[str] = []
+    at = 0
+    while at < len(words) and not (first and found):
+        end = gh_reached(words, at + 1, group, said, reached) if GH_SAID.search(words[at]) else 0
+        if end and (command := said.match(words[end])):
+            found.append(command[0])
+            at = end  # (A word that is its command may end in `gh` again: `close;gh pr close`.)
+        else:
+            at += 1
+    return found
+
+
+def gh_reached(
+    words: list[str],
+    start: int,
+    group: str,
+    said: re.Pattern[str],
+    reached: dict[tuple[int, bool], int],
+) -> int:
+    """Where gh's command is among a line's words (`said` matches it), read from `start` past
+    gh's options to its group, then past them to its command: 0 where it isn't there. Each
+    word's reading, before the group and after it, is read once (`reached`: where it ended)."""
+    at, grouped, passed, end = start, False, list[tuple[int, bool]](), 0
+    while at < len(words):
+        if (at, grouped) in reached:
+            end = reached[at, grouped]
+            break
+        passed.append((at, grouped))
+        word = words[at]
+        if word[:1] == "-" and len(word) > 1 and word != "--":
+            at += 1 if "=" in word or word in GH_SAID_FLAGS else 2
+        elif word == group and not grouped:
+            at, grouped = at + 1, True
+        else:
+            end = at if grouped and said.match(word) else 0
+            break
+    for each in passed:
+        reached[each] = end
+    return end
+
+
+def gh_says(group: str, commands: frozenset[str]) -> Callable[[str, str], bool]:
+    """Whether a line says one of gh's `commands` of `group` (gh_spoken), as DANGEROUS asks."""
+    return lambda command, cwd="": bool(gh_spoken(command, group, commands, first=True))
+
+
 PR_WRITES = "merging, closing or commenting on PRs as the owner"
 # A merge refused with Ask first, of a PR the worker opened too (as a force push of its own
 # branch is): the owner merges it from its Ready to merge card (Events.merge_card), which no
@@ -5222,8 +5291,11 @@ DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
     (pushes_default, "push to the default branch"),
     (pushes_unknown, UNREADABLE_PUSH),
     (fed_script, FED_SCRIPT),
-    (matches(r"\bgh\s+pr\s+(merge|close|review|comment)\b"), PR_WRITES),
-    (matches(r"\bgh\s+issue\s+(close|comment|delete|edit)\b"), "changing issues as the owner"),
+    (gh_says("pr", frozenset({"merge", "close", "review", "comment"})), PR_WRITES),
+    (
+        gh_says("issue", frozenset({"close", "comment", "delete", "edit"})),
+        "changing issues as the owner",
+    ),
     (piped_download, "piping a download into a shell"),
     (download_run, "running a download in a shell"),
     (matches(r"\b(mkfs|diskutil\s+erase|shutdown|reboot)\b"), "system-level destructive command"),
@@ -6663,7 +6735,7 @@ def permission_denial(
             reason = shell_denial(command, run_folder(row, request), reads_slack, request, own)
         except Exception as exc:  # Any failure to check refuses, saying so.
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
-        if reason == PR_WRITES and GH_PR_MERGE.search(spoken(command)):
+        if reason == PR_WRITES and gh_spoken(spoken(command), "pr", PR_MERGES, first=True):
             return None if lifted else f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
         if reason and (reason in ASK_FIRST_PLAIN or reason.startswith(NOT_CHECKED)):
             return plain_said(reason)
@@ -6719,7 +6791,7 @@ class OwnWork:
         found = plain_gh(command, group, held)
         if found is None or other_host(command):
             return False  # (Another host's repository of that name: not the task's, QA's I7-1.)
-        if len(gh_named(group, held).findall(spoken(command))) > len(found):
+        if len(gh_spoken(spoken(command), group, held)) > len(found):
             return False  # (One run otherwise: through `uv run`, `npx`, `find -exec`, a script.)
         here = line_folder(command, cwd)  # (Where its `cd`s take it, as the floor reads gh.)
         for verb, words in found:
@@ -6762,12 +6834,6 @@ def gh_candidates(command: str, cwd: str, here: str) -> list[str]:
     finally:
         GH_PICK_FOLDER.reset(token)
     return [folder] if chosen is None else [chosen[1:], folder]
-
-
-@functools.lru_cache(maxsize=8)
-def gh_named(group: str, held: frozenset[str]) -> re.Pattern[str]:
-    """`gh <group> <command>` of `held`, as Ask first's check finds it in a line (DANGEROUS)."""
-    return re.compile(rf"\bgh\s+{group}\s+(?:{'|'.join(sorted(held))})\b")
 
 
 # What a card adds where it waits as gh's repository may not be the worker's own, and the line
@@ -7058,7 +7124,7 @@ REWRITE = (
 # --admin as well, by gh, GitHub's API or its MCP server: GitHub's protection of the branch decides
 # whether it merges. With Ask first its Ready to merge card waits for the owner (MERGING_ASKS),
 # made for the PR the merge names plainly (merge_labels).
-GH_PR_MERGE = re.compile(r"\bgh\s+pr\s+merge\b")
+PR_MERGES = frozenset({"merge"})
 MERGE_VALUED = frozenset(
     {"--author-email", "--body", "--body-file", "--match-head-commit", "--subject", "--repo"}
 )
