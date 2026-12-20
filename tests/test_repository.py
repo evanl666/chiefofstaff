@@ -2,6 +2,7 @@
 
 import re
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -88,3 +89,12 @@ def test_the_docs_links_land_where_they_point():
         if anchor not in anchors(ROOT / "docs" / "guide.md"):
             broken.append(f"docs/guide.md#{anchor}")
     assert not broken, broken
+
+
+def test_the_project_urls_are_https_as_pypi_takes_them():
+    """0.1.78's upload was refused: PyPI takes only http(s) project URLs (a `Contact =
+    "mailto:…"` got 400 "not a valid url"). The maintainer's email is in `maintainers`, shown on
+    PyPI as its Maintainer-email."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    urls = project["urls"]
+    assert urls and all(url.startswith("https://") for url in urls.values()), urls

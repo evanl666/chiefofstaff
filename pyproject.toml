@@ -48,7 +48,6 @@ Source = "https://github.com/evanl666/chiefofstaff"
 Documentation = "https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md"
 Changelog = "https://github.com/evanl666/chiefofstaff/blob/main/CHANGELOG.md"
 Issues = "https://github.com/evanl666/chiefofstaff/issues"
-Contact = "mailto:liut9012@outlook.com"
 
 [project.optional-dependencies]
 # Claude workers (more-agents.md 5.12): the SDK drives the owner's installed `claude`, never the
