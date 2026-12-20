@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.78 (unreleased)
+## 0.1.78 (2026-12-19)
 
 - **A gh after a command that changes its own folder runs again.** In 0.1.77,
   `uv run --directory docs mkdocs gh-deploy && gh release create v1 --notes x` or
