@@ -6353,15 +6353,22 @@ def checkout_find(guard: CheckoutWrites, rest: list[str], positional: list[str],
     places = [guard.place(root, folder) for root in roots] or [folder]
     if not any(guard.there(place) for place in places):
         return
+    # (Where each word's run of words ends, its next ";" or "+", and the next word that may edit
+    # in place, read once: each run copied and read to its end was quadratic, 0.1.79's `find .
+    # -exec sed -exec sed …`, 27 s at 200,000 characters.)
+    ends, edits = [len(rest)] * (len(rest) + 1), [len(rest)] * (len(rest) + 1)
+    for at in reversed(range(len(rest))):
+        part = rest[at]
+        ends[at] = at if part in {";", "+"} else ends[at + 1]
+        editing = part[:1] == "-" and part[:2] != "--" and "i" in part
+        edits[at] = at if editing else edits[at + 1]
     for at, word in enumerate(rest):
         if word in {"-delete", "-fprint", "-fprint0", "-fprintf", "-fls"}:
             guard.write()
         elif word in {"-exec", "-execdir", "-ok", "-okdir"}:
-            run = list(itertools.takewhile(lambda part: part not in {";", "+"}, rest[at + 1 :]))
-            name = run[0].rsplit("/", 1)[-1] if run else ""
-            in_place = name in {"sed", "perl"} and any(
-                part[:1] == "-" and part[:2] != "--" and "i" in part for part in run[1:]
-            )
+            end = ends[at + 1]
+            name = rest[at + 1].rsplit("/", 1)[-1] if at + 1 < end else ""
+            in_place = name in {"sed", "perl"} and edits[at + 2] < end
             if name in CHECKOUT_MAKERS | CHECKOUT_MODES | CHECKOUT_COPIERS or in_place:
                 guard.write()
             elif name not in CHECKOUT_READERS | {"sed"}:
@@ -9390,6 +9397,7 @@ def names_unread(
     made-up word whose next words push or write to GitHub (`caffeinate $G push`) too."""
     known: dict[str, list[str]] = {}
     before = None
+    reads = ToolReads()
     for words, rest in commands:
         if words is before:
             continue  # (The same again, line_commands' one entry: what it sets, set already.)
@@ -9408,12 +9416,13 @@ def names_unread(
             a == "command" and b in {"-v", "-V"} for a, b in itertools.pairwise(words)
         ):
             continue  # (`command -v $X`: a lookup, nothing run.)
-        if reason := name_refusal(rest[0], rest[1:], known, check):
+        reads.anew()
+        if reason := name_refusal(rest[0], rest, known, check, reads, 1):
             return reason
         if program in TEXT_ONLY or program in {"gh", "git"}:
             continue  # (gh's and git's own words are read as theirs.)
         for at in runs_at(rest, program):
-            if reason := name_refusal(rest[at], rest[at + 1 :], known, check):
+            if reason := name_refusal(rest[at], rest, known, check, reads, at + 1):
                 return reason
         # (`caffeinate $G push`: a program a variable names; a word with no `$` or substitution
         # names none, so a command's words are looked through once first.)
@@ -9421,39 +9430,77 @@ def names_unread(
             continue
         for at, word in enumerate(rest[1:], 1):
             if NAME_VARIABLE.fullmatch(word) and (
-                reason := maybe_tool(list(rest[at + 1 :]), named=False)
+                reason := maybe_tool(rest, named=False, reads=reads, start=at + 1)
             ):
                 return reason
     return None
 
 
+# The words of a line names_unread hands gh's readers, or the floor (tool_named), whole, each a
+# command's words past one a variable names, to its end: so many in all, at most (0.1.79: `rm -rf
+# $a api $a api …`, each `api`'s words read whole by gh's reader, 55 s at 200,000 characters).
+# Past them, the line is too complex to check.
+MOST_TOOL_WORDS = 2 * MOST_TOKENS
+
+
+@dataclass
+class ToolReads:
+    """What names_unread found already of a command's words: from each word maybe_tool read them
+    from, as it read them (`found`), each read once (0.1.79: from each `$a` of `rm -rf $a $a …`
+    the words after it were copied and read anew, 14.8 s at 200,000 characters), and where its
+    last `push` is (`pushes`, -1 for none: a subtree's); and how many more of the line's words
+    may be handed whole to gh's readers or the floor (`left`: MOST_TOOL_WORDS)."""
+
+    found: dict[tuple[int, bool, bool], str | None] = field(default_factory=dict)
+    pushes: int | None = None
+    left: int = MOST_TOOL_WORDS
+
+    def anew(self) -> None:
+        """For a command's words: none read yet."""
+        self.found, self.pushes = {}, None
+
+    def handed(self, count: int) -> bool:
+        """Whether so many more words may be read whole (MOST_TOOL_WORDS), counted."""
+        self.left -= count
+        return self.left >= 0
+
+
 def name_refusal(
     name: str,
-    given: Iterable[str],
+    words: Sequence[str],
     known: dict[str, list[str]],
-    check: Callable[[str], str | None] | None = None,
+    check: Callable[[str], str | None] | None,
+    reads: ToolReads,
+    start: int,
 ) -> str | None:
-    """Why a command named so may not run with these words (names_unread): one of variables
-    the line set to literal values is read with them (with_values); as git or gh, the command
-    they make is read whole (tool_named)."""
+    """Why a command named so may not run with the words it is given (`words` from `start`:
+    names_unread's command's own, never copied): one of variables the line set to literal values
+    is read with them (with_values); as git or gh, the command they make is read whole
+    (tool_named)."""
     if not made_up(name):
         return None
     if (programs := with_values(name, known)) is not None:
         if any(made_up(program) for program in programs):
             return UNREAD_NAME
         if any(program_of(program) in {"gh", "git"} for program in programs):
-            return UNREAD_NAME if check is None else tool_named(name, given, known, check)
+            if check is None:
+                return UNREAD_NAME
+            return tool_named(name, words[start:], known, check, reads)
         return None
     base = name.rsplit("/", 1)[-1]
     if not NAME_VARIABLE.fullmatch(base):
         return UNREAD_NAME
     # (Unquoted, it may be several words, gh's group too: `$G delete x` with G="gh repo".)
     split = isinstance(name, Splitting) and "/" not in name
-    return maybe_tool(list(given), split)
+    return maybe_tool(words, split, reads=reads, start=start)
 
 
 def tool_named(
-    name: str, given: Iterable[str], known: dict[str, list[str]], check: Callable[[str], str | None]
+    name: str,
+    given: Sequence[str],
+    known: dict[str, list[str]],
+    check: Callable[[str], str | None],
+    reads: ToolReads,
 ) -> str | None:
     """A variable the line set to git or gh in plain words, a command's whole name (`G="git -c
     user.email=t@t"; $G commit -qm x`): the command its words make, read by the floor (check);
@@ -9463,9 +9510,11 @@ def tool_named(
         return UNREAD_NAME
     for value in known[used[1] or used[2]]:
         words = value.split() if isinstance(name, Splitting) else [value]
-        if program_of(words[0]) in {"gh", "git"} and (
-            reason := check(shlex.join([*words, *given]))
-        ):
+        if program_of(words[0]) not in {"gh", "git"}:
+            continue
+        if not reads.handed(len(given)):
+            return TOO_COMPLEX
+        if reason := check(shlex.join([*words, *given])):
             return reason
     return None
 
@@ -9503,44 +9552,71 @@ def runs_at(rest: tuple[str, ...], program: str | None = None) -> list[int]:
     return [at + 1 for at, word in enumerate(rest[:-1]) if at and word in after]
 
 
-def maybe_tool(words: list[str], split: bool = False, named: bool = True) -> str | None:
+def maybe_tool(
+    words: Sequence[str],
+    split: bool = False,
+    named: bool = True,
+    reads: ToolReads | None = None,
+    start: int = 0,
+) -> str | None:
     """Why a program that may be git or gh (its name a variable's, or found on a PATH the line
-    makes that can't be read) may not run with these words: gh's command that writes and would
-    not run at once (GH_WRITES, or `api`'s), or git's push, a setting that runs a command (`-c`), or
-    `config` that sets one; None for other words (`$P -m pip`, `$E --version`). `split`: the
-    name may be several words: its next is any group's command that writes too. `named`: the
-    program is a command's name (not a word of another's): a command word it can't read
-    refuses too."""
-    at, command = 0, None
+    makes that can't be read) may not run with these words (from `start`): gh's command that
+    writes and would not run at once (GH_WRITES, or `api`'s), or git's push, a setting that runs
+    a command (`-c`), or `config` that sets one; None for other words (`$P -m pip`, `$E
+    --version`). `split`: the name may be several words: its next is any group's command that
+    writes too. `named`: the program is a command's name (not a word of another's): a command
+    word it can't read refuses too. `reads`: names_unread's, what it found from each word
+    already (read once), and the words gh's readers may still be handed whole."""
+    found: dict[tuple[int, bool, bool], str | None] = {} if reads is None else reads.found
+    at, passed, reason = start, list[int](), None
     while at < len(words):
+        if (at, split, named) in found:
+            reason = found[at, split, named]
+            break
+        passed.append(at)
         word = words[at]
         at += 1
         if word in {"-c", "--config-env"} and at < len(words):
             key, given, value = words[at].partition("=")
             at += 1
             if given and GIT_KEY.fullmatch(key) and (reason := git_setting(key, value)):
-                return reason
+                break
         elif word.startswith("--config-env="):
-            return GIT_RUNS.format(key="--config-env")
+            reason = GIT_RUNS.format(key="--config-env")
+            break
         elif word in TOOL_VALUED:
             at += 1
         elif word[:1] != "-":
-            command = word
+            reason = tool_command(words, at, split, named, reads)
             break
-    if command is None:
-        return None
-    rest = words[at:]
+    for each in passed:
+        found[each, split, named] = reason
+    return reason
+
+
+def tool_command(
+    words: Sequence[str], at: int, split: bool, named: bool, reads: ToolReads | None
+) -> str | None:
+    """maybe_tool's reading of the command word before `at` and the words after it."""
+    command = words[at - 1]
     if made_up(command):
         return MAYBE_TOOL if named else None
-    if command in {"push", "send-pack"} or (command == "subtree" and "push" in rest):
+    if command in {"push", "send-pack"} or (command == "subtree" and pushed(words, at, reads)):
         return MAYBE_TOOL
     if command == "config":
-        return git_config_sets(list(rest))
-    if command == "api":
-        return MAYBE_TOOL if unlifted(lambda: gh_api_refusal(list(rest))) else None
+        return git_config_sets(words, at)
     writes = GH_WRITES.get(command)
-    following = next((word for word in rest if word[:1] != "-"), None)
-    if writes and following in writes:
+    following = (
+        next((words[each] for each in range(at, len(words)) if words[each][:1] != "-"), None)
+        if writes
+        else None
+    )
+    if command == "api" or (writes and following in writes):
+        if reads is not None and not reads.handed(len(words) - at):
+            return TOO_COMPLEX
+        rest = list(words[at:])
+        if command == "api":
+            return MAYBE_TOOL if unlifted(lambda: gh_api_refusal(rest)) else None
         # (gh's command that runs at once may run so; one that waits for the owner's OK, or never
         # runs, is refused: its program may not be gh, and no OK is for a name not read.)
         return (
@@ -9551,6 +9627,16 @@ def maybe_tool(words: list[str], split: bool = False, named: bool = True) -> str
     if split and command not in PACKAGE_VERBS and any(command in g for g in GH_WRITES.values()):
         return MAYBE_TOOL
     return None
+
+
+def pushed(words: Sequence[str], at: int, reads: ToolReads | None) -> bool:
+    """Whether a command's words from `at` say `push` (a subtree's push), where names_unread asks
+    once a command (ToolReads.pushes)."""
+    if reads is None:
+        return "push" in words[at:]
+    if reads.pushes is None:
+        reads.pushes = max((each for each, word in enumerate(words) if word == "push"), default=-1)
+    return reads.pushes >= at
 
 
 def path_folders(value: str, cwd: str) -> list[str] | None:
@@ -9974,11 +10060,11 @@ def git_once(key: str, value: str, check: Callable[[str], str | None]) -> str | 
     return git_setting(key, value)
 
 
-def git_config_sets(words: list[str]) -> str | None:
-    """Why `git config <words>` may not run: it sets what git_setting refuses, or opens git's
-    configuration in an editor."""
-    positional, options, at = [], set(), 0
-    while at < len(words):
+def git_config_sets(words: Sequence[str], start: int = 0) -> str | None:
+    """Why `git config <words>` (from `start`) may not run: it sets what git_setting refuses, or
+    opens git's configuration in an editor. Read up to its third word but options (`set k v`)."""
+    positional, options, at = [], set(), start
+    while at < len(words) and len(positional) < 3:
         word = words[at]
         at += 1
         if word.startswith("-") and len(word) > 1 and not positional[1:]:
@@ -10131,8 +10217,14 @@ def credential_files(command: str) -> bool:
     if not any(hint in line for line in (command, unquoted) for hint in CREDENTIAL_HINTS):
         return False
     room = [LINE_FORMS]
+    # (A chunk read with so much room left, naming none: the room it left, as credential_paths
+    # reads a word given again: 0.1.79.)
+    read: dict[tuple[str, int], int] = {}
     for line in {command, unquoted}:
         for chunk in CREDENTIAL_WORDS.split(line):
+            if (key := (chunk, room[0])) in read:
+                room[0] = read[key]
+                continue
             for form in brace_forms(chunk, room):
                 for word in form.split(","):
                     parts = path_parts(word)
@@ -10153,6 +10245,7 @@ def credential_files(command: str) -> bool:
                         for folder, name in SIGN_IN_FILES
                     ):
                         return True  # (RC4-3: `cat < ~/.codex/auth.json`, `${HOME}/…`.)
+            read[key] = room[0]
     return False
 
 
@@ -11220,6 +11313,10 @@ def home_deleted(command: str, cwd: str) -> str | None:
     here = path_reached(cwd, None) if cwd.startswith("/") else None
     home = Path.home()
     room = [LINE_FORMS]
+    # (A word read from this folder with so much room left, none of its forms reaching the home
+    # folder: the room it left. Read again so, it reaches none again: 0.1.79, `x/../{a,b}` read
+    # each time.)
+    read: dict[tuple[str, int], int] = {}
     for _, rest in commands:
         if not rest:
             continue
@@ -11229,9 +11326,11 @@ def home_deleted(command: str, cwd: str) -> str | None:
             here = None if target == "-" else path_reached(owners_home(target, home), here)
             if here is not None and (len(here) > MOST_DEPTH or sum(map(len, here)) > MOST_HERE):
                 here = None  # (Too deep to follow, as credential_paths takes it.)
+            read.clear()
             continue
         if name == "popd":
             here = None
+            read.clear()
             continue
         if PYTHONS.fullmatch(name) and python_deletes_home(given, here, home):
             return HOME_DELETED.format(what="rmtree")
@@ -11241,12 +11340,16 @@ def home_deleted(command: str, cwd: str) -> str | None:
             word = owners_home(word, home)
             if not high and not HOME_REACH.search(word) and not dots_maybe(word):
                 continue  # (A name in a folder below the home folder: deeper still, S-1.)
+            if (key := (word, room[0])) in read:
+                room[0] = read[key]
+                continue
             for form in brace_forms(word, room):
                 if beneath(form, high):
                     continue
                 path = path_reached(form, here)
                 if path is not None and home_or_above(path, home):
                     return HOME_DELETED.format(what=what)
+            read[key] = room[0]
     return None
 
 

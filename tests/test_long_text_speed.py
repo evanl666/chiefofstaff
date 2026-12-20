@@ -1001,6 +1001,15 @@ LINE_SHAPES = {
     # for what it publishes.)
     "an rm of paths in the home folder": lambda n: "rm -rf " + repeated("~/a ", n - 7),
     "a line of publishes": lambda n: repeated("npm publish; ", n),
+    # (0.1.79: what a command's words a variable names may run, read from each of them, the words
+    # after it copied each time, and read again: 14.8 s for `$a` words at 200,000 characters,
+    # 4.4 s for a find's runs, 55 s for `$a api`, each read whole by gh's reader; and what a
+    # find runs where a checkout is read-only, each run copied to its end: 27 s for `-exec sed`.)
+    "an rm of variables' words": lambda n: "rm -rf " + repeated("$a ", n - 7),
+    "variables' words, each an option's value": lambda n: "rm -rf $a " + repeated("-c $a ", n - 10),
+    "variables' words, each before gh's api": lambda n: "rm -rf " + repeated("$a api ", n - 7),
+    "a find's runs of a variable's command": lambda n: "find . " + repeated("-exec $a \\; ", n - 7),
+    "a find's runs, none ended": lambda n: "find . " + repeated("-exec sed ", n - 7),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
@@ -1234,6 +1243,37 @@ def test_an_rms_words_are_read_for_the_home_folder_only_where_they_may_reach_it(
     line = "rm -rf " + repeated(unit, 50_000)
     assert policy.home_deleted(line, "/private/var/empty/build") is None
     assert counted["path_reached"] <= 2 and counted["home"] <= 2, (unit, counted)
+
+
+@pytest.mark.parametrize("unit", ["x/../{a,b} ", "../../../../a ", "a/../{.,..}/b "])
+def test_an_rms_word_given_again_is_read_once(unit, monkeypatch):
+    """0.1.79: an `rm` of words that may climb (`..`), from a folder below the home folder, had
+    each of its words' forms read for where it reaches, and for a credential's file, anew:
+    `x/../{a,b}` the slowest of the brace and path shapes at 499,000 characters. A word read
+    already, with as much room left for its braces, is read once, as credential_paths reads
+    one: ten times the words, no more read. Counted, whatever the machine."""
+    counted = {"path_reached": 0, "brace_forms": 0}
+    path_reached, brace_forms = policy.path_reached, policy.brace_forms
+
+    def reaching(word, here):
+        counted["path_reached"] += 1
+        return path_reached(word, here)
+
+    def writing(word, room):
+        counted["brace_forms"] += 1
+        return brace_forms(word, room)
+
+    monkeypatch.setattr(policy, "path_reached", reaching)
+    monkeypatch.setattr(policy, "brace_forms", writing)
+
+    def reads(times: int) -> dict[str, int]:
+        counted.update(dict.fromkeys(counted, 0))
+        line = "rm -rf " + unit * times
+        assert policy.home_deleted(line, "/private/var/empty/build/x") is None
+        assert not policy.credential_files(line)
+        return dict(counted)
+
+    assert reads(5_000) == reads(500), unit
 
 
 @pytest.mark.parametrize("shape", [pytest.param(s, marks=FULL_SIZE) for s in LINE_SHAPES])
