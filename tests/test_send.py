@@ -55,10 +55,11 @@ COMMAND = Path(sys.executable).parent / "chiefofstaff"
 # answer to its question; later work of a team's request joins that team, part_of; 0.1.74: a
 # request verified in the owner's Slack self-DM is theirs, never ignored as what they wrote;
 # 0.1.75: a review request is Pull requests' to start, never the Router's; a worker may delete
-# or force-push when the owner asks, never told to skip its card): while Send to Chief is off it
-# must not change by a byte. (Change it here only with a deliberate change to the Router's
-# prompt.)
-ROUTER_PROMPT = (32755, "41f97dfbcbcd891629ddb4d2a0438f3bc148b35cd47ce8431495e023cae78683")
+# or force-push when the owner asks, never told to skip its card; 0.1.78: that card is Chief of
+# Staff's, not GitHub's, named to the owner only once a tool result or a report gives its id):
+# while Send to Chief is off it must not change by a byte. (Change it here only with a
+# deliberate change to the Router's prompt.)
+ROUTER_PROMPT = (32949, "284608d25967793d26f2c32ad9d7c8a1160d18298d718de826d595dea4214bf9")
 
 HELP = """\
 usage: chiefofstaff [-h] [--version] [--port PORT] [--data-dir DATA_DIR] [--no-browser] [--demo]
