@@ -58,6 +58,12 @@
   doesn't is named in the log and left behind, and every agent's processes are ended. A stop that
   still runs past its deadline (about 45 seconds) ends at once, and so does a second Ctrl+C or
   SIGTERM; an update then starts the new version as usual.
+- **Slack's "too many requests" is waited out.** When Slack answers 429, Chief of Staff waits as
+  long as Slack asks before calling that tool again, reads nothing from Slack between checks
+  until a check works again, and for half an hour searches for your delegate reaction every five
+  minutes instead of at each check (Slack's search shows a reaction only minutes after it is
+  made; one in your own conversations is still read within seconds). New messages show up as
+  soon as before. The log says how long Slack asked it to wait.
 
 ## 0.1.79 (2026-12-25)
 

@@ -9,6 +9,7 @@ Chief of Staff uses the owner's Slack *user* token in two places:
 """
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -103,6 +104,23 @@ CALL_SECONDS = 60
 # After a poll that failed the next waits twice as long as the last, up to this (seconds); one
 # that works brings back the owner's pace (Settings).
 BACKOFF_SECONDS = 30 * 60
+# Slack's rate limits (r80-slack-429: 56 streaks of 429 in 6.5 hours of the owner's 0.1.79). A
+# 429 says how long to wait (Retry-After, seconds): nothing is asked of that tool or method
+# before then (SlackMcp), and nothing is read between polls while they fail (loop). Its search
+# allows a user 10 requests a minute (assistant.search.context; sustained use near it hits daily
+# limits), workers' searches through Chief of Staff included: for COOL_SECONDS after a 429 the
+# watcher searches for the owner's delegate reaction (hasmy::, which Slack's search lists only
+# minutes after it is made; read sooner where they are: poll_hot) every DELEGATED_SEARCH_SECONDS
+# rather than each poll.
+COOL_SECONDS = 30 * 60
+DELEGATED_SEARCH_SECONDS = 300
+RETRY_UNSAID = 60.0  # A 429 that says no Retry-After: wait this long (seconds).
+RETRY_MOST = 3600.0
+# The 429s a call to Slack's MCP server gets, each how long it asks to wait (SlackMcp.connect's
+# requests, mcp's own tasks too: they copy the call's context).
+HEARD_429: contextvars.ContextVar[list[float] | None] = contextvars.ContextVar(
+    "slack_429", default=None
+)
 # How long polls fail before the owner hears once on Home that Slack isn't answering (seconds).
 DOWN_TOLD_AFTER = 30 * 60
 HOT_SECONDS = 15 * 60
@@ -123,6 +141,28 @@ BASE = re.compile(r"(https://[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)?\.slack\.com)/ar
 
 class SlackError(RuntimeError):
     pass
+
+
+class SlackRateLimitError(SlackError):
+    """Slack answered 429: it asks that this tool or method ("web:<method>" for its Web API's)
+    is not called again for `seconds` (its Retry-After)."""
+
+    def __init__(self, method: str, seconds: float):
+        self.method, self.seconds = method, seconds
+        super().__init__(
+            f"Slack asked Chief of Staff to wait {seconds:.0f} s before "
+            f"{method.removeprefix('web:')} again (rate limited)"
+        )
+
+
+def retry_after(headers: httpx.Headers) -> float:
+    """How long a 429 asks to wait (its Retry-After, in seconds; RETRY_UNSAID when it says none
+    that reads as seconds), within 1 s and RETRY_MOST."""
+    try:
+        seconds = float((headers.get("retry-after") or "").strip())
+    except ValueError:
+        seconds = RETRY_UNSAID
+    return min(max(seconds, 1.0), RETRY_MOST)
 
 
 def refused(error: BaseException) -> int:
@@ -224,6 +264,20 @@ class SlackMcp:
         self.api = (
             api or SLACK_API_URL or ("https://slack.com/api" if url == OFFICIAL_MCP_URL else "")
         )
+        # By tool or method: until when (monotonic) Slack asked not to call it (Retry-After).
+        self.quiet: dict[str, float] = {}
+
+    def held(self, method: str):
+        """While Slack asks that `method` is not called (a 429's Retry-After): SlackRateLimitError,
+        with how long is left, and nothing sent to Slack."""
+        left = self.quiet.get(method, 0.0) - time.monotonic()
+        if left > 0:
+            raise SlackRateLimitError(method, round(left, 1))
+
+    def rate_limited(self, method: str, seconds: float) -> SlackRateLimitError:
+        """Slack answered 429 for `method`: not called again for `seconds`."""
+        self.quiet[method] = max(self.quiet.get(method, 0.0), time.monotonic() + seconds)
+        return SlackRateLimitError(method, seconds)
 
     async def scopes(self) -> set[str] | None:
         """The token's scopes, as Slack's Web API says them (`x-oauth-scopes` on auth.test);
@@ -252,6 +306,7 @@ class SlackMcp:
         token = self.token()
         if not (token and self.api):
             raise SlackError("Slack's Web API is not reachable from here.")
+        self.held(f"web:{method}")
         async with httpx.AsyncClient(timeout=WEB_TIMEOUT) as http:
             response = await http.post(
                 f"{self.api.rstrip('/')}/{method}",
@@ -259,9 +314,7 @@ class SlackMcp:
                 data={key: str(value) for key, value in params.items()},
             )
         if response.status_code == 429:
-            raise SlackError(
-                f"Slack's {method} is rate limited for {response.headers.get('retry-after', '?')}s"
-            )
+            raise self.rate_limited(f"web:{method}", retry_after(response.headers))
         try:
             data = response.json()
         except ValueError as exc:
@@ -273,13 +326,22 @@ class SlackMcp:
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[ClientSession]:
+        """A session of Slack's MCP server; each 429 its requests get, how long it asks to wait,
+        goes into the call's HEARD_429 (mcp raises one on a request, and only logs one on its
+        session's own notifications: post_writer, whose call then fails as BrokenResourceError)."""
         token = self.token()
         if not token:
             raise SlackError("Slack is not connected. Add your Slack user token in Settings.")
+
+        async def heard(response: httpx.Response):
+            if response.status_code == 429 and (limited := HEARD_429.get()) is not None:
+                limited.append(retry_after(response.headers))
+
         async with (
             httpx.AsyncClient(
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=httpx.Timeout(30, read=60),
+                event_hooks={"response": [heard]},
             ) as http,
             streamable_http_client(self.url, http_client=http) as (read, write, _),
             ClientSession(read, write) as session,
@@ -288,17 +350,27 @@ class SlackMcp:
             yield session
 
     async def list_tools(self) -> list:
+        self.held("tools/list")
+        limited: list[float] = []
+        heard = HEARD_429.set(limited)
         try:
             async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
                 return (await session.list_tools()).tools
         except Exception as exc:
             if bounded.cancelled_now():
                 raise asyncio.CancelledError from exc  # (call's: below.)
+            if limited:
+                raise self.rate_limited("tools/list", max(limited)) from exc
             if isinstance(exc, SlackError):
                 raise
             raise SlackError(unreachable(exc)) from exc
+        finally:
+            HEARD_429.reset(heard)
 
     async def call(self, name: str, arguments: dict) -> str:
+        self.held(name)
+        limited: list[float] = []
+        heard = HEARD_429.set(limited)
         try:
             async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
                 result = await session.call_tool(name, arguments)
@@ -308,6 +380,9 @@ class SlackMcp:
                 # error (anyio's ClosedResourceError, BrokenResourceError): still a cancel, never
                 # a failed call a loop goes on from (r80-shutdown-hang).
                 raise asyncio.CancelledError from exc
+            if limited:
+                # Slack's 429, however mcp said it (HTTPStatusError, BrokenResourceError).
+                raise self.rate_limited(name, max(limited)) from exc
             if isinstance(exc, SlackError):
                 raise
             if refused(exc):
@@ -317,6 +392,8 @@ class SlackMcp:
             else:
                 said = describe(exc)
             raise SlackError(f"Slack MCP call {name} failed: {said}"[:500]) from exc
+        finally:
+            HEARD_429.reset(heard)
         text = "\n".join(item.text for item in result.content if isinstance(item, TextContent))
         if result.isError:
             raise SlackError(f"Slack rejected {name}: {text[:400]}")
@@ -1423,6 +1500,12 @@ class SlackSource:
         self.changed = asyncio.Event()
         self.job: asyncio.Task | None = None
         self.stopping = False  # (stop: the loop ends, whatever its poll raised.)
+        # When Slack last answered 429 and it last searched for the owner's delegate reaction
+        # (monotonic: COOL_SECONDS, DELEGATED_SEARCH_SECONDS), and, by the loop's clock, when
+        # that 429 lets it poll again (Retry-After).
+        self.limited_at = float("-inf")
+        self.delegated_at = float("-inf")
+        self.resume_at = 0.0
         # Messages whose delegate reactions were all others', and how many there were then.
         self.not_owners: dict[str, int] = {}
         self.reactions_failed = 0.0  # When Slack's reactions API last failed.
@@ -1507,22 +1590,27 @@ class SlackSource:
         while not self.stopping:
             self.changed.clear()
             every = self.store.settings().slack_poll_seconds
-            full = woken or clock() - polled >= self.poll_every(every) - 1
+            # (Woken or not, nothing before Slack's 429 lets it: resume_at.)
+            due = woken or clock() - polled >= self.poll_every(every) - 1
+            full = due and clock() >= self.resume_at
             try:
                 if full:
                     polled = clock()
                     await self.poll_once()
                     self.poll_worked(clock())
-                else:
+                elif not self.failures:
                     await self.poll_hot()
             except Exception as exc:
                 if self.stopping or bounded.cancelled_now():
                     # Stopping: what the poll raised is the stop's cancel as Slack's client
                     # turned it (ClosedResourceError), not a failed poll to go on from.
                     raise asyncio.CancelledError from exc
-                self.poll_failed(describe(exc)[:500], clock(), full)
-            # Between polls, every FAST_SECONDS: the places active lately, for a reaction.
-            wait = max(1.0, min(FAST_SECONDS, polled + self.poll_every(every) - clock()))
+                self.poll_failed(describe(exc)[:500], clock(), full, getattr(exc, "seconds", 0.0))
+            # Between polls, every FAST_SECONDS: the places active lately, for a reaction; none
+            # while polls fail (r80-slack-429: they went on through 429s), the next poll then
+            # telling whether Slack answers again.
+            upcoming = max(polled + self.poll_every(every), self.resume_at) - clock()
+            wait = max(1.0, upcoming if self.failures else min(FAST_SECONDS, upcoming))
             woken = False
             with suppress(TimeoutError):
                 await asyncio.wait_for(self.changed.wait(), timeout=wait)
@@ -1533,11 +1621,15 @@ class SlackSource:
         fail (poll_failed)."""
         return max(every, self.backoff)
 
-    def poll_failed(self, message: str, now: float, full: bool):
+    def poll_failed(self, message: str, now: float, full: bool, wait: float = 0.0):
         """A poll that failed (`full`: a whole one, not the places read between): said once a
-        streak in a line, the next whole one later each time (up to BACKOFF_SECONDS), and the
-        owner told once on Home when Slack fails for DOWN_TOLD_AFTER (r77-slack-watch-timeout:
-        each failure was a line, at the usual pace, for days)."""
+        streak in a line, the next whole one later each time (up to BACKOFF_SECONDS), never
+        before Slack's 429 lets it (`wait`: its Retry-After), nothing read between polls
+        meanwhile (loop), and the owner told once on Home when Slack fails for DOWN_TOLD_AFTER
+        (r77-slack-watch-timeout: each failure was a line, at the usual pace, for days)."""
+        if wait:  # (Slack's 429.)
+            self.resume_at = max(self.resume_at, now + wait)
+            self.limited_at = time.monotonic()
         self.status.update(connected=False, error=message)
         self.failures += 1
         if self.failing_since is None:
@@ -1889,8 +1981,14 @@ class SlackSource:
         filters = [f"hasmy::{emoji}:"]
         if watched := self.watched():
             filters = [f"hasmy::{emoji}: in:<#{channel}>" for channel in watched]
-        for found in filters:
-            await self.delegated_in(emoji, found, first)
+        # Slack's search lists a reaction only minutes after it is made: after its 429, searched
+        # for every DELEGATED_SEARCH_SECONDS, not each poll, for COOL_SECONDS (Slack's limits).
+        moment = time.monotonic()
+        cooling = moment - self.limited_at < COOL_SECONDS
+        if first or not cooling or moment - self.delegated_at >= DELEGATED_SEARCH_SECONDS:
+            for found in filters:
+                await self.delegated_in(emoji, found, first)
+            self.delegated_at = moment
         if first:
             self.store.set("slack_delegate_emoji", emoji)
 
