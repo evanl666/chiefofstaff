@@ -2712,7 +2712,23 @@ opens the worker it went to.
   *Continue with Copilot* moves it now; *Go on now* is in its **⋯**. Where the agent didn't say
   when, it waits under *Needs you* for *Go on* or *Continue with*. Until the reset, the `@` list
   and chips say so; work you still name that agent for is saved with its card and starts there
-  by itself after the reset. Nothing switches agents by itself.
+  by itself after the reset. Nothing switches agents by itself. Once any Claude worker hears
+  that Claude takes requests again, what Claude's limit held or paused goes on at once, before
+  its reset.
+- **A refusal that isn't a plan's limit** (Claude refusing a request without naming a window of
+  your plan, or while each of them has room): nothing else waits, and the agent stays *Ready*.
+  The worker pauses saying so ("Claude refused a request for a limit it didn't name · tries
+  again 12:13 PM", or the spending limit Claude named: your own spending limit, your team's
+  pooled budget, your organization's monthly cap, or its usage paused) and goes on by itself
+  after 5 minutes; refused again, after 10, 20 and 40 minutes, then each hour. Your own message
+  to it goes at once.
+- **A model that needs usage credits** (Claude refusing a worker's model, Fable say, while your
+  organization has usage credits off): only that worker waits, under *Needs you*, in Claude's
+  words ("Fable requires usage credits, which your organization has turned off. Switch this
+  worker back to Opus, or turn on usage credits."). *Switch to Opus* (its default model) is one
+  click, and it goes on there; with usage credits on, *Go on* is in its **⋯**. Model menus mark
+  that model *needs usage credits* and the Router doesn't choose it for a worker, until a worker
+  runs on it again or you choose it yourself.
 
 ### Chief of Staff's own sessions on another agent
 
@@ -2750,8 +2766,8 @@ In *Who does the work*, each of them runs on any agent on (Copilot by default).
 **Usage.** Each agent's row says how much of its plan's limits is used and when they reset, where
 the agent says it (Copilot its AI credits or premium requests, or its chat requests on a plan
 that counts only those, from CLIs that answer its quota; Codex and Claude Code read their own,
-Claude its 5-hour and weekly limits, and a model's own weekly limit once it is 80% used, or when it
-gives only those), with a chip from 80%. An agent billed by an API key (or Claude through Amazon
+Claude its 5-hour and weekly limits, kept current from each of its workers' requests, and a
+model's own weekly limit once it is 80% used, or when it gives only those), with a chip from 80%. An agent billed by an API key (or Claude through Amazon
 Bedrock or Google Cloud) has no plan limits, and its row says so. *Usage* starts
 with *Plans now*: each agent on, each limit's use and reset, a note from 80%, and where new work
 goes once one is past the point (*Before a plan's limit*, above). A worker's spend is in tokens,

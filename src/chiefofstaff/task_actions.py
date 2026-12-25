@@ -4930,6 +4930,31 @@ class TaskActions:
         self.publish(task)
         return task
 
+    async def default_model(self, task_id: str) -> dict:
+        """Switch back to <its default> (a task its worker's model paused, Claude refusing that
+        model for usage credits: agents.CREDITS): its worker's own model choice dropped for the
+        model it goes back to (Runtime.credits_default), its effort kept where that model takes
+        it, and it goes on there, as the owner's Go on would."""
+        task = self.tasks.get(task_id)
+        if said := self.continued_as(task):
+            raise ValueError(said)
+        row = self.store.find_session(task["session_id"])
+        if not (
+            row
+            and task["status"] == "waiting"
+            and self.store.get(f"stopped:{task_id}") == agents.PLAN_STOP
+            and self.runtime.pause_view(task, row).get("refused") == agents.CREDITS
+        ):
+            raise ValueError("It is not paused for its model's usage credits now.")
+        agent = self.runtime.agent(row["id"])
+        choice, runs = self.runtime.credits_default(row, agent)
+        effort = self.runtime.agent_choice(row["id"]).get("effort") or ""
+        info = self.runtime.agent_model_info(agent, runs)
+        if effort and not (info and effort in info["efforts"]):
+            effort = ""
+        await self.runtime.set_agent_model(row["id"], choice, effort, "")
+        return await self.follow_up(task_id, "Go on where you stopped.")
+
     def go_on_once_reset(self, session_id: str):
         """A worker its agent's plan limit paused, which said when that resets: each task it
         paused goes on by itself then (as Go on at <reset>, unasked), once, unless the owner

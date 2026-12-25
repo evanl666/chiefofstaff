@@ -1722,9 +1722,16 @@ class Events:
         saying until when if its agent said (it goes on by itself then, once; or Continue with
         another agent now), plainly that it did not say else (under Needs you: Go on, or
         Continue with…); not failed nor tried again; never moved elsewhere by itself. Its
-        plan's limit, Settings and the @ list say too."""
+        plan's limit, Settings and the @ list say too. A refusal that is no plan window's goes
+        on by itself in a few minutes (agents.refusal); one of its model, for usage credits,
+        waits for the owner (Claude's words, its default model one click away), its model kept
+        as needing them (Runtime.credits_refused)."""
         agent = self.runtime.agent(row["id"])
         limit = dict(limit) if isinstance(limit, dict) else {}
+        if agents.credits_refused(limit):
+            limit = self.runtime.credits_refused(row, agent, limit)
+        elif agents.refusal(limit) and self.refused_lately(row):
+            limit["again"] = True  # (Its own work, or the owner's message, refused again.)
         line = agents.limit_line(limit, name=agent) or (
             f"{agents.display(agent)} refused it for a limit of its plan or account."
         )
@@ -1734,6 +1741,21 @@ class Events:
             self.runtime.plan_limit_seen(agent, limit)
         # It said when that resets: it goes on by itself then, once (the owner may first).
         self.runtime.task_actions.go_on_once_reset(row["id"])
+
+    def refused_lately(self, row: dict) -> bool:
+        """Whether this worker was paused for a refusal that is no plan window's within the
+        hour (agents.refusal: its pause's facts, kept until it pauses again)."""
+        try:
+            before = json.loads(self.store.get(f"planpause:{row['id']}") or "{}")
+        except ValueError:
+            return False
+        tried = before.get("resets_at") if isinstance(before, dict) else 0
+        return (
+            isinstance(before, dict)
+            and agents.refusal({**before, "status": "rejected"})
+            and isinstance(tried, int | float)
+            and tried > time.time() - 3600
+        )
 
     def retry_turn(self, row: dict, message: str) -> bool:
         """Copilot failed on its side (no answer, overloaded, a dropped connection): the turn is

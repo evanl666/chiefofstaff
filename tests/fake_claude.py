@@ -12,7 +12,8 @@ applied, say); SYSTEM (JSON merged into each turn's system/init: another permiss
 (tools it runs without asking PreToolUse, comma-separated); RUNS (a file each run's arguments are
 appended to); LOG (a file each message from the SDK is appended to); ON_ITS_OWN (a turn it starts
 after each one, past the gate: one no gate admitted); LIMIT (JSON: a rate_limit_event's info, sent
-as each turn's first request is answered); GATE_DELAY (seconds a prompt waits before its gate);
+as each turn's first request is answered; a file limit.json in FAKE_CLAUDE_HOME, when there is
+one, is read instead at each turn); GATE_DELAY (seconds a prompt waits before its gate);
 NO_STEER (notes sent during a turn are taken up after it); MOVES_FOR_MESSAGES (a command a note came
 behind moves to the background, as 2.1.335's); AFTER_COMMAND (seconds before the result of a command
 it moved is given, as behind a slow hook of the owner's); EXIT_DELAY (seconds it takes to end once
@@ -33,7 +34,9 @@ API, as Claude Code's would. A prompt
 saying "Hit the usage limit" (or "rate limit") is refused as for a rate limit (a 429), as 2.1.322
 says it. One saying "Trip the safety classifier" is refused by its model's safety classifier, as
 2.1.335 says it (stop_reason "refusal"); so is every later turn on that model while that message is
-in its conversation, as Anthropic says of its models; another model answers. Resumed with
+in its conversation, as Anthropic says of its models; another model answers. CREDITS (model
+values, comma-separated): models that need usage credits, listed, each turn on one refused as
+2.1.335 refused Fable's while the organization had usage credits off. Resumed with
 --resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
 message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
 changes nothing). A message it is given is its transcript's entry under that message's own uuid.
@@ -50,6 +53,7 @@ code from stdin (another code fails)."""
 
 import asyncio
 import atexit
+import calendar
 import contextlib
 import json
 import os
@@ -100,6 +104,20 @@ MODELS = [
         "supportedEffortLevels": ["low", "medium", "high"],
     },
     {"value": "haiku", "displayName": "Haiku", "supportsEffort": False},
+]
+# Models that need usage credits, which the account's organization has turned off (CREDITS:
+# their values, comma-separated): listed, and each turn on one refused as 2.1.335 refuses it
+# (Fake.credits_refused). Fable's model is claude-fable-5-2.
+CREDITS = set(filter(None, os.environ.get("FAKE_CLAUDE_CREDITS", "").split(",")))
+CREDIT_MODELS = {"fable": ("claude-fable-5-2", "Fable")}
+MODELS += [
+    {
+        "value": value,
+        "displayName": CREDIT_MODELS.get(value, (value, value.title()))[1],
+        "supportsEffort": True,
+        "supportedEffortLevels": ["low", "medium", "high"],
+    }
+    for value in sorted(CREDITS)
 ]
 
 
@@ -701,7 +719,8 @@ class Fake:
         )
         conversation.append({"role": "user", "content": entry["content"]})
         await self.chief_ready()
-        if limit := os.environ.get("FAKE_CLAUDE_LIMIT"):
+        said = HOME / "limit.json"
+        if limit := (said.read_text() if said.is_file() else os.environ.get("FAKE_CLAUDE_LIMIT")):
             # What its first request's answer said of the plan's limits (as Claude says it).
             self.send(
                 {
@@ -711,6 +730,9 @@ class Fake:
                     "session_id": self.session_id,
                 }
             )
+        if self.model in CREDITS:
+            self.credits_refused()
+            return
         if (refused := HOME / "refused.json").is_file():
             # Its provider refusing each request (an account with no credit, a key it does not
             # take): its HTTP `status`, Claude's `error` kind and words, as 2.1.335 says them.
@@ -874,6 +896,88 @@ class Fake:
         for uid in dropped:
             prompts.pop(uid, None)
         note("FAKE_CLAUDE_REWOUND", {"at": at, "dropped": len(dropped)})
+
+    def credits_refused(self):
+        """A turn on a model that needs usage credits, which the organization has turned off
+        (CREDITS), as 2.1.335 refused Fable's (0.1.79, 12-25): its request's rate_limit_event,
+        rejected with no rateLimitType, resetting at the billing month's start; then the
+        request's error, a 429 typed model_requires_usage_credits (credits_required) with the
+        server's body (its model, its name, Claude's notice); then the failed turn."""
+        model, name = CREDIT_MODELS.get(self.model, (self.model, self.model.title()))
+        now = time.gmtime()
+        month = (now.tm_year + now.tm_mon // 12, now.tm_mon % 12 + 1)
+        info = {"status": "rejected", "resetsAt": int(calendar.timegm((*month, 1, 0, 0, 0))),
+                "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+                "isUsingOverage": False}  # fmt: skip
+        self.send(
+            {
+                "type": "rate_limit_event",
+                "rate_limit_info": info,
+                "uuid": str(uuid.uuid4()),
+                "session_id": self.session_id,
+            }
+        )
+        notice = {
+            "title": f"{name} requires usage credits",
+            "text": f"Buy usage credits to keep using {name} or switch models to continue this "
+            "chat.",
+            "cta": {"copy": "Buy credits", "intent": "buy_credit", "redirect_hint": None},
+            "is_dismissible": True,
+        }
+        body = {
+            "type": "error",
+            "error": {
+                "type": "rate_limit_error",
+                "message": "Usage credits are required for this model.",
+                "details": {
+                    "error_code": "credits_required", "can_user_purchase_credits": True,
+                    "has_chargeable_saved_payment_method": True,
+                    "disabled_reason": "org_level_disabled",
+                    "exhausted_included_allowance": False, "model": model,
+                    "model_display_name": name, "notice": notice,
+                },
+            },
+            "request_id": f"req_{uuid.uuid4().hex[:24]}",
+        }  # fmt: skip
+        said = f"{name} requires usage credits. Switch models to continue."
+        self.send(
+            {
+                "type": "assistant",
+                "error": "rate_limit",
+                "is_api_error_message": True,
+                "api_error_status": 429,
+                "api_error": "model_requires_usage_credits",
+                "api_error_code": "credits_required",
+                "api_error_type": "rate_limit_error",
+                "api_error_params": {
+                    "rate_limit_info": {
+                        "status": "rejected",
+                        "overageDisabledReason": "org_level_disabled",
+                        "isUsingOverage": False,
+                        "errorCode": "credits_required",
+                        "canUserPurchaseCredits": True,
+                        "hasChargeableSavedPaymentMethod": True,
+                    }
+                },
+                "error_details": f"429 {json.dumps(body)}",
+                "message": {
+                    "id": str(uuid.uuid4()),
+                    "role": "assistant",
+                    "model": "<synthetic>",
+                    "content": [{"type": "text", "text": said}],
+                },
+                "parent_tool_use_id": None,
+                "session_id": self.session_id,
+                "uuid": str(uuid.uuid4()),
+            }
+        )
+        self.result(
+            turns=1,
+            spent=dict.fromkeys(usage(0), 0),
+            error=said,
+            reason="api_error",
+            api_error_status=429,
+        )
 
     def refuses(self, conversation: list[dict]) -> bool:
         """Its model's safety classifier refuses this turn: a message of its conversation says

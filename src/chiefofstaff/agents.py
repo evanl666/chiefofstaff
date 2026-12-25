@@ -637,6 +637,39 @@ WINDOWS = {
     "seven_day_opus": "weekly Opus limit",
     "seven_day_sonnet": "weekly Sonnet limit",
 }
+# Claude refusing a request for a limit that is no plan window's (backend_claude.limit_seen: a
+# frame rejected naming none, or whose windows all allow; the owner's report on 0.1.79, 12-25),
+# by the spending limit its frame says (`refused`): what follows "refused a request" in its
+# line, and the limit as its paused task's row names it. It holds nothing; what it paused tries
+# again soon (its `resets_at`), as Claude's own reset (a month's start) is not one to wait for.
+REFUSED = {
+    "unnamed": (" for a limit it didn't name", "a limit it didn't name"),
+    "member_monthly": (": your own monthly spending limit is reached", "your spending limit"),
+    "member_weekly": (": your own weekly spending limit is reached", "your spending limit"),
+    "member_daily": (": your own daily spending limit is reached", "your spending limit"),
+    "group_pool": (": your team's pooled budget is used up", "your team's pooled budget"),
+    "org_cap": (
+        ": your organization's monthly spending cap is reached",
+        "your organization's spending cap",
+    ),
+    "org_paused": (": your organization's usage is paused", "your organization's usage paused"),
+}
+# A model Claude refused for usage credits (a 429 typed model_requires_usage_credits): that model
+# for that worker, never Claude's limit (the owner's report on 0.1.79, 12-25: Fable, with the
+# organization's usage credits off). Why its credits are off, as the refusal says.
+CREDITS = "credits"
+CREDITS_OFF = {
+    "org_level_disabled": ", which your organization has turned off",
+    "org_level_disabled_until": ", which your organization has turned off",
+    "org_service_level_disabled": ", which your organization has turned off",
+    "member_level_disabled": ", which your admin has turned off for you",
+    "seat_tier_level_disabled": ", which your seat type doesn't include",
+    "seat_tier_zero_credit_limit": ", which your seat type doesn't include",
+    "out_of_credits": ", and you're out of them",
+}
+# How long a refusal kept by 0.1.79 as Claude's plan's limit (no window) held after it was said,
+# read now (live_limit): its paused work's first wait.
+KEPT_REFUSAL_WAIT = 300
 # A model's own limit (Claude's weekly ones for Opus and Sonnet), shown in Usage once it is this
 # much used (from close: where new work moves on is never below it, FAILOVER_CHOICES); every one
 # weighs where new work goes all the same.
@@ -723,8 +756,60 @@ def until_words(at: float, now: float | None = None) -> str:
 
 def blocked(limit: Any) -> bool:
     """Whether a plan's limit, as last said, refuses its workers' requests: reached, and no
-    extra usage carrying them on."""
-    return isinstance(limit, dict) and limit.get("status") == "rejected" and not limit.get("extra")
+    extra usage carrying them on. A refusal that is no plan window's holds nothing (refusal)."""
+    return (
+        isinstance(limit, dict)
+        and limit.get("status") == "rejected"
+        and not limit.get("extra")
+        and not limit.get("refused")
+    )
+
+
+def refusal(limit: Any) -> bool:
+    """Whether Claude, as last said, refused a request for a limit that is no plan window's
+    (REFUSED): nothing is held for it; what it paused tries again at its `resets_at`."""
+    return (
+        isinstance(limit, dict)
+        and limit.get("status") == "rejected"
+        and isinstance(kind := limit.get("refused"), str)
+        and kind in REFUSED
+    )
+
+
+def credits_refused(limit: Any) -> bool:
+    """Whether a worker's turn was refused as its model needs usage credits (CREDITS)."""
+    return isinstance(limit, dict) and limit.get("refused") == CREDITS
+
+
+def refused_again(facts: dict) -> bool:
+    """Whether Claude refused a request again since what a refusal paused tried again (its
+    `tries`, or `again` in a pause's facts)."""
+    try:
+        return int(facts.get("tries") or 1) > 1 or bool(facts.get("again"))
+    except (TypeError, ValueError):
+        return bool(facts.get("again"))
+
+
+def refused_words(facts: dict, name: str = "claude") -> str:
+    """ "Claude refused a request for a limit it didn't name", or the spending limit its frame
+    named; "refused a request again" once it refused one since what it paused tried again."""
+    words = REFUSED.get(str(facts.get("refused") or ""), REFUSED["unnamed"])[0]
+    return f"{display(name)} refused a request{' again' if refused_again(facts) else ''}{words}"
+
+
+def credits_line(facts: dict) -> str:
+    """A worker's model refused as it needs usage credits, in Claude's words where it gave its
+    notice ("Fable requires usage credits"), why they are off, and what the owner can do: their
+    worker back on its default model, or usage credits on."""
+    model = str(facts.get("model_name") or facts.get("model") or "Its model")
+    title = " ".join(str(facts.get("title") or "").split()).rstrip(".")[:120]
+    reason = str(facts.get("reason") or "")
+    back = str(facts.get("default_name") or "its default model")
+    remedy = "buy usage credits" if reason == "out_of_credits" else "turn on usage credits"
+    return (
+        f"{title or f'{model} needs usage credits'}{CREDITS_OFF.get(reason, '')}. Switch this "
+        f"worker back to {back}, or {remedy}."
+    )
 
 
 def limit_line(limit: Any, now: float | None = None, name: str = "claude") -> str:
@@ -732,10 +817,18 @@ def limit_line(limit: Any, now: float | None = None, name: str = "claude") -> st
     or while nothing is near). Status "rejected": its plan's limit is used up (the window that
     holds it, and when that resets: "Codex's weekly limit is used up · resets tomorrow 11:11
     AM"; plainly when the agent did not say); "limited": its requests were refused for a rate
-    limit (a plan's or an account's) with no plan's limit said."""
+    limit (a plan's or an account's) with no plan's limit said. A refusal that is no plan
+    window's says so, and when what it paused tries again ("" once that came); a model refused
+    for its usage credits, in Claude's words."""
     limit = limit if isinstance(limit, dict) else {}
     now = time.time() if now is None else now
     resets = limit.get("resets_at") if isinstance(limit.get("resets_at"), int | float) else 0
+    if credits_refused(limit):
+        return credits_line(limit)
+    if refusal(limit):
+        if not resets or resets <= now:
+            return ""
+        return f"{refused_words(limit, name)} · tries again {reset_words(resets, now)}"
     if resets and resets <= now:
         return ""
     window = WINDOWS.get(str(limit.get("window") or "")) or str(limit.get("label") or "usage limit")
@@ -779,9 +872,28 @@ def limit_status(limit: Any, name: str, now: float | None = None) -> dict | None
 def pause_facts(limit: Any, name: str) -> dict:
     """What a worker its agent paused for a limit says of it on its row: the agent, when the
     limit resets if the agent said (0: not said), and whether it is a rate limit rather than
-    its plan's."""
+    its plan's. A refusal that is no plan window's: when what it paused tries again (its
+    `resets_at`), the limit its row names, which (`refused`) and whether Claude refused one since
+    its work last tried (`again`); a model refused for usage credits: which, in Claude's words,
+    and the model its worker goes back to (no reset: the owner's to decide)."""
     limit = limit if isinstance(limit, dict) else {}
     resets = limit.get("resets_at")
+    if credits_refused(limit):
+        said = ("model", "model_name", "title", "reason", "default_name")
+        return {
+            "agent": name, "resets_at": 0, "rate": False, "refused": CREDITS,
+            **{key: str(limit[key]) for key in said if limit.get(key)},
+        }  # fmt: skip
+    if refusal(limit):
+        kind = str(limit["refused"])
+        return {
+            "agent": name,
+            "resets_at": int(resets) if isinstance(resets, int | float) and resets > 0 else 0,
+            "rate": False,
+            "window": REFUSED[kind][1],
+            "refused": kind,
+            **({"again": True} if refused_again(limit) else {}),
+        }
     window = WINDOWS.get(str(limit.get("window") or "")) or str(limit.get("label") or "")
     return {
         "agent": name,
@@ -793,17 +905,26 @@ def pause_facts(limit: Any, name: str) -> dict:
 
 def pause_line(facts: dict, now: float | None = None) -> str:
     """A paused task's line, its reset first ("Codex's weekly limit is used up · resets tomorrow
-    11:11 AM"), as its row on Home says it (board.js pauseLine)."""
+    11:11 AM"), as its row on Home says it (board.js pauseLine); a refusal's, when it tries
+    again; a model refused for usage credits, what the owner can do."""
+    if facts.get("refused") == CREDITS:
+        return credits_line(facts)
     name = display(str(facts.get("agent") or ""))
+    resets = int(facts.get("resets_at") or 0)
+    now = time.time() if now is None else now
+    if refusal({**facts, "status": "rejected"}):
+        said = refused_words(facts, str(facts.get("agent") or ""))
+        if not resets:
+            return said
+        tries = "tried again" if resets <= now else "tries again"
+        return f"{said} · {tries} {reset_words(resets, now)}"
     what = (
         f"{name} is refusing requests for a rate limit"
         if facts.get("rate")
         else f"{name}'s {facts.get('window') or 'usage limit'} is used up"
     )
-    resets = int(facts.get("resets_at") or 0)
     if not resets:
         return f"{what}; it didn't say {'for how long' if facts.get('rate') else 'when it resets'}"
-    now = time.time() if now is None else now
     return f"{what} · {'reset at' if resets <= now else 'resets'} {reset_words(resets, now)}"
 
 
@@ -856,13 +977,26 @@ def read_at(said: dict) -> dict:
 
 def live_limit(store: Store, name: str, live: Any = None) -> dict:
     """An agent's plan limit: as its running backend has it, else as last kept (kv
-    `agentlimit:<agent>`)."""
+    `agentlimit:<agent>`). Claude's refusal kept by 0.1.79 as its plan's limit (rejected with no
+    plan window, held until Claude's own reset: a month's start) is read as what it was, a
+    refusal that holds nothing (REFUSED)."""
     if not live:
         try:
             live = json.loads(store.get(f"agentlimit:{name}") or "{}")
         except ValueError:
             live = {}
-    return live if isinstance(live, dict) else {}
+    if not isinstance(live, dict):
+        return {}
+    if (
+        name == "claude"
+        and blocked(live)
+        and str(live.get("window") or "") not in WINDOWS
+        and not live.get("label")
+    ):
+        said = live.get("at")
+        tried = int(said) + KEPT_REFUSAL_WAIT if isinstance(said, int | float) else 0
+        return live | {"window": "", "refused": "unnamed", "resets_at": tried, "tries": 1}
+    return live
 
 
 # Each agent's command, and what to install when it is not found.

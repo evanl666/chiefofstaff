@@ -1066,6 +1066,12 @@ def create_app(
         """Paused for its agent's limit: it goes on by itself once that resets."""
         return runtime.task_actions.view(await runtime.task_actions.go_on_at(task_id))
 
+    @app.post("/api/tasks/{task_id}/default-model")
+    async def default_model(task_id: str):
+        """Paused as Claude refused its worker's model for usage credits: back to its default
+        model, where it goes on."""
+        return fresh(await runtime.task_actions.default_model(task_id))
+
     @app.post("/api/tasks/{task_id}/request-changes")
     async def request_changes(task_id: str, payload: OwnerMessage):
         """The owner does not accept the result: its worker changes it as they say."""

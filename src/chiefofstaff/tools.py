@@ -2795,6 +2795,7 @@ class Tools:
         decisions = self.with_turn_decisions(caller, params.decisions)
         named = agent or getattr(params, "agent", "")
         picked = ""
+        owners_model = ""  # (The model the owner chose with their @agent: chip_model.)
         if not agent and named and getattr(params, "owner_named", None) is False:
             picked, named = named, ""  # The Router's own pick: replaced if it can't run it.
         if (
@@ -2819,6 +2820,7 @@ class Tools:
             named, picked = chip, ""
             if chosen := self.runtime.chip_model(chip):
                 params = params.model_copy(update=chosen)
+                owners_model = chosen.get("model") or ""
         agent, agent_notice = agents.COPILOT, ""
         if fork and fork.native:
             # Its conversation goes on: on that worker's agent. One made from a brief of its work
@@ -2882,7 +2884,9 @@ class Tools:
         if agent == agents.COPILOT:
             await self.runtime.check_model(params.model)
         else:
-            await self.runtime.check_agent_model(agent, params.model)
+            # (A model Claude refused for usage credits: the owner's own pick only.)
+            owners = bool(params.model) and params.model == owners_model
+            await self.runtime.check_agent_model(agent, params.model, router=not owners)
         project = (
             str(resolve_project(params.project, self.workspaces.projects()))
             if (params.project)
@@ -4599,12 +4603,17 @@ class Tools:
 
     async def agents_listed(self, on: list[str]) -> dict:
         """The coding agents new workers can run on, for the Router: who new workers use, the
-        models of those beside Copilot (its own: list_sessions().models), and which of them,
-        Copilot too, can run a new worker now, and why not (turned off in Settings: said so)."""
+        models of those beside Copilot (its own: list_sessions().models; none Claude refused
+        for usage credits: Runtime.credits_needed), and which of them, Copilot too, can run a
+        new worker now, and why not (turned off in Settings: said so)."""
         models = {}
         for name in on:
             try:
-                models[name] = [item["id"] for item in await self.runtime.agent_models(name)]
+                models[name] = [
+                    item["id"]
+                    for item in await self.runtime.agent_models(name)
+                    if not item.get("needs_credits")
+                ]
             except Exception:
                 models[name] = []
         # Which can run a new worker of the owner's now, and why not (the Router chooses only

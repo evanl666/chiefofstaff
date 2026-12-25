@@ -31,6 +31,23 @@
   while it works and while that command runs (*Waiting for background process*), the task itself
   staying finished; once the command ends, it's back under *Recently finished*. A worker between
   tasks with a command still running shows under *Running* too.
+- **A model Claude refuses for usage credits holds only its own worker.** A worker on a model
+  that needs usage credits your organization has turned off (Fable) was refused, and Chief of
+  Staff took that for Claude's usage limit, used up until the next month: Claude was "At its
+  limit", every Claude worker waited, your own messages weren't sent and the task was paused for
+  days, while workers on Claude's default model would have run. Now only that worker waits, in
+  Claude's own words ("Fable requires usage credits, which your organization has turned off"),
+  and one click on its card switches it back to its default model. Model menus mark that model
+  "needs usage credits", and the Router doesn't pick it for new workers.
+- **A refusal that names none of your plan's limits holds nothing.** When Claude refuses a
+  request without naming one of your plan's windows (5-hour, weekly, Opus, Sonnet), or while each
+  of them has room, nothing else waits: the task it paused tries again by itself after 5 minutes
+  (then 10, 20 and 40, then each hour), and your own messages go at once. Settings names the
+  spending limit where Claude says which (your own spending limit, your team's pooled budget,
+  your organization's cap or pause), and never says your usage limit is used up.
+- **What a plan's limit paused goes on once Claude takes requests again,** as soon as any Claude
+  worker hears so, not only at the limit's reset; the 5-hour and weekly meters stay current from
+  every Claude worker's requests.
 
 ## 0.1.79 (2026-12-25)
 

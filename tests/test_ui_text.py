@@ -1707,21 +1707,48 @@ def test_a_waiting_task_says_why_and_until_when_in_one_short_line():
         " resets_at: at(26) } }),\n"
         "  task('rate', { paused: { ...paused, rate: true, resets_at: 0 } }),\n"
         "  task('unsaid', { paused: { ...paused, window: 'weekly limit', resets_at: 0 } }),\n"
+        "  task('refused', { paused: { ...paused, agent_name: 'Claude', refused: 'unnamed',"
+        ' window: "a limit it didn\'t name", resets_at: at(0.1), go_on_at: at(0.1) } }),\n'
+        "  task('credits', { paused: { ...paused, agent_name: 'Claude', refused: 'credits',"
+        " resets_at: 0, line: 'Fable requires usage credits, which your organization has"
+        " turned off. Switch this worker back to Opus, or turn on usage credits.' } }),\n"
         "  task('peer', { status: 'running', stopped: '', waits_on: '“Build the API”' }),\n"
         "];\n"
         "const worker = { status: 'idle' };\n"
         "return { whys: Object.fromEntries(tasks.map((t) => { const p = b.taskPhase(t, worker,"
         " { now }); return [t.id, [p.section, p.why]]; })),"
-        " auto: b.atTime(at(2) * 1000, now), mine: b.atTime(at(26) * 1000, now) };"
+        " auto: b.atTime(at(2) * 1000, now), mine: b.atTime(at(26) * 1000, now),"
+        " soon: b.atTime(at(0.1) * 1000, now) };"
     )
     assert found["whys"] == {
         "auto": ["monitoring", f"Codex continues {found['auto']} · 5-hour limit"],
         "mine": ["needs", f"Claude can go on {found['mine']} · weekly limit"],
         "rate": ["needs", "Codex is rate-limited; it didn't say until when"],
         "unsaid": ["needs", "Codex's weekly limit is used up; it didn't say until when"],
+        # 0.1.80: Claude refusing a request for no plan window's limit (it tries again soon),
+        # and a worker's model refused for usage credits (the owner's to decide).
+        "refused": ["monitoring", f"Claude continues {found['soon']} · a limit it didn't name"],
+        "credits": [
+            "needs",
+            "Fable requires usage credits, which your organization has turned off. Switch this "
+            "worker back to Opus, or turn on usage credits.",
+        ],
         "peer": ["monitoring", "Waiting for “Build the API”"],
     }
     assert found["auto"].startswith("at ") and found["mine"].startswith("tomorrow at ")
+
+
+def test_a_model_claude_refused_for_usage_credits_is_marked_in_its_menus():
+    """0.1.80: a model Claude refused for usage credits (needs_credits, from /api/models) says
+    so wherever a model menu lists it, Claude's or another agent's."""
+    found = run_js(
+        f"const a = await import({json.dumps((STATIC / 'agentpick.js').as_uri())});\n"
+        "return [a.modelText('claude', { id: 'fable', name: 'Fable', needs_credits: true }),"
+        " a.modelText('claude', { id: 'opus', name: 'Opus', resolved: 'claude-opus-5-5' }),"
+        " a.modelText('codex', { id: 'gpt-x', name: 'GPT X', needs_credits: true })];"
+    )
+    assert found == ["Fable · needs usage credits", "Opus (now claude-opus-5-5)",
+                     "GPT X · needs usage credits"]  # fmt: skip
 
 
 def test_a_check_back_says_its_day_when_not_today():

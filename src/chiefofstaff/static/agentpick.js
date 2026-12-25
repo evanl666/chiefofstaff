@@ -132,9 +132,11 @@ export const EFFORT_WORDS = { none: "none", low: "low", medium: "medium", high: 
 // A model as a choice says it. Claude's: an alias (or Claude Code's default) with the exact
 // model it stands for now, as it follows Claude Code's updates; an exact model, pinned.
 export function modelText(agent, model) {
-  if (agent !== "claude") return model.name || model.id;
-  if (model.id.startsWith("claude-")) return `${model.id} (pinned)`;
-  return `${model.name || model.id}${model.resolved ? ` (now ${model.resolved})` : ""}`;
+  // One Claude refused for usage credits (the account has them off): marked wherever it is listed.
+  const credits = model.needs_credits ? " · needs usage credits" : "";
+  if (agent !== "claude") return `${model.name || model.id}${credits}`;
+  if (model.id.startsWith("claude-")) return `${model.id} (pinned)${credits}`;
+  return `${model.name || model.id}${model.resolved ? ` (now ${model.resolved})` : ""}${credits}`;
 }
 // A model menu's choices. Its first ("") is what Settings chose: for Claude, said as what it is
 // ("Settings: Opus (now …)"), or Claude Code's own default where Settings chose none, which is

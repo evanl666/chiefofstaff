@@ -827,6 +827,13 @@ function taskCard(task, phase = phaseOf(task)) {
     } else if (task.status === "waiting" && task.stopped && task.spend_stop && !task.go_on) {
       // Its token limit used: nothing goes on until it is raised (Settings → Agents & models).
       more = [named, worker, cancel];
+    } else if (task.status === "waiting" && task.stopped === PLAN_STOP && task.paused?.refused === "credits") {
+      // Claude refused its worker's model for usage credits (never Claude's limit): back to
+      // its default model in one click, where it goes on; or Go on once credits are on.
+      const back = task.paused.default_name || "its default model";
+      main = el("button", { type: "button", text: back === "its default model" ? "Switch to its default model" : `Switch to ${back}`, "data-tip": "Its worker goes on there, from where it stopped", onclick: () => act(`/api/tasks/${task.id}/default-model`, {}, `Switched to ${back}; it goes on.`, true, true) });
+      shown = [elsewhereControl(task)];
+      more = [{ text: "Go on (usage credits on now)", onclick: () => act(`/api/tasks/${task.id}/follow-up`, { text: "Go on where you stopped." }, "Sent to the worker.", true, true) }, named, worker, cancel];
     } else if (task.status === "waiting" && task.stopped === PLAN_STOP) {
       // Paused by its agent's limit: it goes on by itself once that resets (where its agent
       // said when), or now; or another agent goes on with it. Never moved by itself.
@@ -927,6 +934,7 @@ const WORKING = {
   cancel: "Cancelling…",
   pr: "Opening the PR…",
   "check-back": "Checking back…",
+  "default-model": "Switching its model…",
   save: "Saving…",
   kept: "Working on it…",
 };

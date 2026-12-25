@@ -2302,6 +2302,9 @@ class Runtime:
             if hasattr(backend, "on_usage"):
                 # Its plan's figures said by one of its processes (Codex's rate limits).
                 backend.on_usage = lambda: self.plan_heard(agent)  # type: ignore[attr-defined]
+            if hasattr(backend, "on_model_ran"):
+                # A turn ran on a model: one refused for usage credits before runs again.
+                backend.on_model_ran = lambda models: self.credits_ran(agent, models)  # type: ignore[attr-defined]
             if hasattr(backend, "on_no_plan"):
                 # Billed otherwise than by a plan, as its /usage said (asked at `at`).
                 backend.on_no_plan = lambda at: self.billing_seen(agent, at, False)  # type: ignore[attr-defined]
@@ -3817,15 +3820,23 @@ class Runtime:
                 }
         return {}
 
-    async def check_agent_model(self, agent: str, model: str):
-        """A model the Router picked for a worker on another agent: one that agent offers."""
+    async def check_agent_model(self, agent: str, model: str, router: bool = False):
+        """A model picked for a worker on another agent: one that agent offers; the Router's
+        pick (`router`), never one Claude refused for usage credits (credits_needed)."""
         if not model:
             return
-        offered = [item["id"] for item in await self.agent_models(agent, start=True)]
+        listed = await self.agent_models(agent, start=True)
+        offered = [item["id"] for item in listed]
         if model not in offered:
             raise ValueError(
                 f"Unknown model {model!r} for {agents.display(agent)}. Available: "
                 f"{', '.join(offered) or 'none listed'}"
+            )
+        found = next(item for item in listed if item["id"] == model)
+        if router and found.get("needs_credits"):
+            raise ValueError(
+                f"{found.get('name') or model} needs usage credits, which {agents.display(agent)} "
+                "refused for this account: leave model empty for its default, or pick another."
             )
 
     async def admit_turn(self, session: Any, woken: bool = False) -> str:
@@ -6373,7 +6384,11 @@ class Runtime:
         only when its own request is refused (Events.plan_limited): a plan's limit reached with
         extra usage on refuses nothing, and each other worker meets it on its next request.
         Used up until a time it said: the page says until when, new work for it is held, and
-        its reset is waited for (limit_reset); said to be over, what it held goes on."""
+        its reset is waited for (limit_reset). Said to be over (a frame that lets requests go,
+        from any worker's stream: at once, not at its reset), what it held goes on, as at its
+        reset: work held for it (limit_over) and tasks it paused (TaskActions.go_on_now); so
+        does what a refusal that is no plan window's paused (agents.refusal: nothing held,
+        its paused tasks waiting a few minutes), saying that Claude took requests again."""
         before = agents.live_limit(self.store, agent)
         self.store.set(f"agentlimit:{agent}", json.dumps(limit))
         if isinstance(at := limit.get("at"), int | float):
@@ -6383,8 +6398,14 @@ class Runtime:
         if agents.limit_status(limit, agent):
             self.arm_limit(agent)
             self.publish_state()
-        elif agents.limit_status(before, agent):
-            self.background(self.limit_over(agent))
+        elif agents.limit_status(before, agent) or (
+            agents.refusal(before) and not agents.refusal(limit)
+        ):
+            refused = agents.refusal(before)
+            because = f"{agents.display(agent)} took requests again" if refused else ""
+            self.background(self.limit_over(agent, because))
+            if not agents.refusal(limit):
+                self.task_actions.go_on_now(agent, because)
 
     def limit_held(self, agent: str) -> str:
         """Why work for an agent waits now: its plan's limit used up until a time it said (the
@@ -7462,25 +7483,121 @@ class Runtime:
 
     async def agent_models(self, name: str, *, start: bool = False) -> list[dict]:
         """An agent's models (as available_models has Copilot's): from its process while it
-        runs (`start`: started for this), else as last listed."""
+        runs (`start`: started for this), else as last listed; each one Claude refused for usage
+        credits marked (needs_credits: credits_needed)."""
         cached_at, models = self.agent_models_cache.get(name, (0.0, []))
         if models and time.monotonic() - cached_at < 600:
-            return models
+            return self.credits_marked(name, models)
         backend, _ = self.connection(name)
         if backend is None and start:
             backend = await self.connect_agent(name)
         if backend is None:
-            return models
+            return self.credits_marked(name, models)
         models = [described(model) for model in await backend.list_models()]
         if getattr(backend, "models_known", True):
             self.agent_models_cache[name] = (time.monotonic(), models)
-        return models
+        return self.credits_marked(name, models)
 
     def agent_model_info(self, agent: str, model: str) -> dict | None:
         """One of an agent's models as last listed (its default for ""), as model_info."""
         models = self.agent_models_cache.get(agent, (0.0, []))[1]
         wanted = [m for m in models if (m["id"] == model if model else m["default"])]
         return wanted[0] if wanted else None
+
+    # A model Claude refused for usage credits the account can't use (a 429 typed
+    # model_requires_usage_credits; the owner's report on 0.1.79, 12-25: Fable, their
+    # organization's credits off): that model, for the worker on it, never Claude's limit. Kept
+    # by agent (kv `creditsneeded:<agent>`: each one's names, as its worker asked for it, as
+    # Claude served and named it), as Copilot's refused models are: marked in its menus, never
+    # the Router's pick, until a turn runs on it or the owner picks it again.
+
+    def credits_needed(self, agent: str) -> list[dict]:
+        try:
+            kept = json.loads(self.store.get(f"creditsneeded:{agent}") or "[]")
+        except ValueError:
+            return []
+        if not isinstance(kept, list):
+            return []
+        return [
+            entry
+            for entry in kept
+            if isinstance(entry, dict)
+            and isinstance(entry.get("names"), list)
+            and all(isinstance(name, str) for name in entry["names"])
+        ]
+
+    def needs_credits(self, agent: str, *names: str) -> bool:
+        """Whether any of these names a model kept as needing usage credits (its id, the model
+        it stands for, its name)."""
+        wanted = {name.lower() for name in names if name}
+        return any(wanted & set(entry["names"]) for entry in self.credits_needed(agent))
+
+    def credits_marked(self, agent: str, models: list[dict]) -> list[dict]:
+        if not self.credits_needed(agent):
+            return models
+        return [
+            model | {"needs_credits": True}
+            if self.needs_credits(
+                agent, model["id"], model.get("resolved", ""), model.get("name", "")
+            )
+            else model
+            for model in models
+        ]
+
+    def credits_refused(self, row: dict, agent: str, limit: dict) -> dict:
+        """A worker's model Claude refused for usage credits: kept (each of its names), and its
+        words name the model its worker goes back to (credits_default)."""
+        names = {str(limit.get(key) or "").lower() for key in ("model", "served", "model_name")}
+        names.discard("")
+        if names:
+            kept = [e for e in self.credits_needed(agent) if not names & set(e["names"])]
+            kept.append({"names": sorted(names), "at": time.time()})
+            self.store.set(f"creditsneeded:{agent}", json.dumps(kept))
+        _, runs = self.credits_default(row, agent)
+        return limit | {"default_name": self.agent_model_label(agent, runs)}
+
+    def credits_ran(self, agent: str, models: list[str]):
+        """A turn ran on these models: one kept as needing usage credits no longer does (its
+        credits on since, say)."""
+        self.forget_credits(agent, *models)
+
+    def forget_credits(self, agent: str, *names: str):
+        wanted = {name.lower() for name in names if name}
+        kept = self.credits_needed(agent)
+        left = [entry for entry in kept if not wanted & set(entry["names"])]
+        if len(left) != len(kept):
+            self.store.set(f"creditsneeded:{agent}", json.dumps(left))
+
+    def credits_default(self, row: dict, agent: str) -> tuple[str, str]:
+        """Where a worker whose own model needs usage credits goes back to: its own choice
+        dropped (""), for the model it started with (kept_defaults: Settings' for its agent
+        then), unless that one needs them too: then its agent's own default ("default"). That
+        choice, and the model it runs then ("": its agent's default)."""
+        kept = self.kept_defaults(row) or agents.kind_model(self.store, agents.WORKERS, agent)
+        model = str(kept.get("model") or "")
+        if model and self.needs_credits(agent, model):
+            return "default", ""
+        return "", model
+
+    def agent_model_label(self, agent: str, model: str) -> str:
+        """A model of an agent as words name it: its name as listed ("Sonnet"); its agent's own
+        default ("", "default") by the model it stands for now ("Opus"), else "its default
+        model"."""
+        models = self.agent_models_cache.get(agent, (0.0, []))[1]
+        if model and model != "default":
+            found = next((m for m in models if m["id"] == model), None)
+            return str((found or {}).get("name") or model)
+        native = next((m for m in models if m["id"] == "default" or m.get("default")), None)
+        resolved = (native or {}).get("resolved") or ""
+        alias = (
+            next(
+                (m for m in models if m["id"] != "default" and resolved == m.get("resolved")),
+                None,
+            )
+            if resolved
+            else None
+        )
+        return str(alias["name"]) if alias and alias.get("name") else "its default model"
 
     async def look_for_agents(self) -> dict:
         """What Settings' Agents & models page shows, looked for only once the
@@ -8885,6 +9002,8 @@ class Runtime:
         if context:
             raise ValueError("That model has no long-context option.")
         await self.check_agent_model(agent, model)
+        # The owner's choice now: tried again, even one Claude refused for usage credits.
+        self.forget_credits(agent, model)
         kept = self.kept_defaults(self.store.session(session_id))
         configured = (kept or agents.configured(self.store).get(agent, {})).get("model") or ""
         info = self.agent_model_info(agent, model or configured)

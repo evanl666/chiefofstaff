@@ -7,6 +7,7 @@ pausing its workers; how much of each plan's limits is used. Codex and Claude ar
 
 import asyncio
 import json
+import os
 import time
 from pathlib import Path
 
@@ -1767,6 +1768,223 @@ async def test_a_plans_limit_with_extra_usage_on_pauses_nothing_and_refuses_noth
             "Your Claude plan's 5-hour limit is reached; workers go on with extra usage until it "
             f"resets at {agents.clock(resets)}."
         )
+    finally:
+        await runtime.stop()
+
+
+def fake_claude_home() -> Path:
+    """The stand-in Claude Code's own folder (FAKE_CLAUDE_HOME: limit.json, refused.json)."""
+    return Path(os.environ["FAKE_CLAUDE_HOME"])
+
+
+async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worker(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """The owner's report (0.1.79, 12-25): one worker's model was Fable, which needs usage
+    credits their organization has turned off. Claude Code 2.1.335 refused its turns (a frame
+    rejected with no rateLimitType, its reset the billing month's start, then a 429 typed
+    model_requires_usage_credits); Chief of Staff said Claude's usage limit was used up until
+    the month's start, held every Claude worker (those on its default model ran all along),
+    refused the owner's own messages (Not sent) and paused that task until then. It is that
+    model refused for that worker: nothing else waits; the worker waits for the owner, told
+    plainly in Claude's words, with one click back to its default model; that model is marked
+    in its menu, and the Router can't pick it."""
+    monkeypatch.setenv("FAKE_CLAUDE_CREDITS", "fable")
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Other", agent="claude",
+                              instructions="Report done: Other done.")  # fmt: skip
+        other = made["session_id"]
+        await until(lambda: harness.store.session(other)["status"] == "done", 30)
+        made = await spawn_on(harness, runtime, title="Fix it", agent="claude", model="fable",
+                              instructions="Report done: Fixed it.")  # fmt: skip
+        worker, task = made["session_id"], made["task_id"]
+        await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
+        await until(lambda: harness.store.session(worker)["status"] == "idle")
+        # Nothing else waits (0.1.79: "Claude's usage limit is used up · resets <the month's
+        # start>" for every Claude worker): its other worker takes the owner's message at once.
+        assert runtime.agent_block(harness.store.session(other)) == ""
+        assert runtime.agent_status("claude")["status"] == agents.READY
+        assert "limit_line" not in await runtime.look_for_agent("claude")
+        await runtime.owner_send(other, "Report done: Other again.")
+        await until(lambda: ("report", "Other again.") in harness.kinds(other), 30)
+        # Its worker waits for the owner (no reset to wait for), told plainly, Claude's title
+        # first; never "used up".
+        line = (
+            "Fable requires usage credits, which your organization has turned off. Switch this "
+            "worker back to its default model, or turn on usage credits."
+        )
+        notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
+        assert notices[-1] == f"Paused: {line}"
+        assert harness.store.get(f"goonat:{task}") is None
+        view = runtime.task_actions.view(runtime.tasks.get(task))
+        assert view["paused"]["line"] == line and view["attention"] == "stopped"
+        assert "used up" not in json.dumps(view)
+        # Marked in its model menu; the Router can't pick it for a worker, nor finds it listed.
+        listed = {model["id"]: model for model in await runtime.agent_models("claude")}
+        assert listed["fable"].get("needs_credits") and not listed["sonnet"].get("needs_credits")
+        said = await call_tool(runtime, "list_sessions", harness.router_id)
+        models = json.loads(said.text_result_for_llm)["agents"]["models"]
+        assert models == {"claude": ["default", "sonnet", "haiku"]}, "no Fable"
+        again = await spawn_on(harness, runtime, title="Again", agent="claude", model="fable",
+                               instructions="Report done: Again.")  # fmt: skip
+        assert again.result_type == "failure" and "needs usage credits" in again.error
+        # One click: back to its default model, where it goes on.
+        await runtime.task_actions.default_model(task)
+        assert runtime.agent_choice(worker).get("model", "") == ""
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+        working = {"working", "queued", "starting"}
+        await until(lambda: harness.store.session(worker)["status"] not in working, 30)
+        assert harness.store.get(f"stopped:{task}") is None, "not refused there"
+        notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
+        assert len([text for text in notices if text.startswith("Paused: ")]) == 1
+        # The owner choosing it again: tried again, no longer marked.
+        await runtime.set_session_model(worker, "fable")
+        listed = {model["id"]: model for model in await runtime.agent_models("claude")}
+        assert not listed["fable"].get("needs_credits")
+    finally:
+        await runtime.stop()
+
+
+# A frame rejected naming no plan window, its plan's windows all allowing (the owner's report,
+# 0.1.79, 12-25), its reset 6 days out.
+def unnamed_refusal(now: int) -> dict:
+    windows = {"five_hour": {"utilization": 0, "resetsAt": now + 3600, "status": "allowed"},
+               "seven_day": {"utilization": 0.09, "resetsAt": now + 3 * 86400,
+                             "status": "allowed"}}  # fmt: skip
+    return {"status": "rejected", "resetsAt": now + 6 * 86400, "isUsingOverage": False,
+            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+            "unifiedWindows": windows}  # fmt: skip
+
+
+async def test_a_refusal_naming_no_plan_window_holds_nothing_and_says_so(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.79 took a frame rejected with no plan window, its reset 6 days out, for Claude's
+    plan's limit: At its limit until then, every Claude worker held, the owner's own message
+    Not sent, the task paused until then, nothing asked again. Now nothing else waits, the task
+    tries again by itself in 5 minutes, the owner's own message goes at once, and Settings says
+    what Claude said."""
+    info = unnamed_refusal(int(time.time()))
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        began = time.time()
+        worker, task, last = await limited(harness, runtime, "claude", "Hit the usage limit")
+        assert runtime.agent_status("claude")["status"] == agents.READY, "not At its limit"
+        assert runtime.agent_block(harness.store.session(worker)) == "", "nothing held"
+        again = int(harness.store.get(f"goonat:{task}") or 0)
+        assert began + 299 <= again <= time.time() + 301, "by itself in 5 minutes, not at its reset"
+        line = (
+            "Claude refused a request for a limit it didn't name · tries again "
+            f"{agents.reset_words(again)}"
+        )
+        paused_as_by_stop(harness, runtime, worker, task, last, line)
+        assert json.loads(harness.store.get("agentlimit:claude"))["resets_at"] == again
+        assert (await runtime.look_for_agent("claude"))["limit_line"] == line
+        # The owner's own message goes at once; refused, it says so (its wait as it was).
+        await runtime.owner_send(worker, "Hit the usage limit again")
+        refused_again = f"Paused: {line.replace('a request', 'a request again')}"
+        await until(lambda: harness.kinds(worker)[-1] == ("notice", refused_again), 30)
+        # Claude allows it now: it goes.
+        (fake_claude_home() / "limit.json").write_text(json.dumps(info | {"status": "allowed"}))
+        await runtime.owner_send(worker, "Report done: Carried on.")
+        await until(lambda: ("report", "Carried on.") in harness.kinds(worker), 30)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_task_a_refusal_paused_tries_again_by_itself_and_goes_on_once_allowed(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.80: a task a refusal paused (no plan window) tries again by itself after its wait;
+    refused again, it waits twice as long; a frame that allows, from any worker's stream, lets
+    it go on at once."""
+    info = unnamed_refusal(int(time.time()))
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    monkeypatch.setattr(backend_claude, "REFUSED_WAIT", 1.0, raising=False)
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    refused = fake_claude_home() / "refused.json"
+    refused.parent.mkdir(parents=True, exist_ok=True)
+    refused.write_text(json.dumps({"status": 429, "error": "rate_limit",
+                                   "result": "API Error: Request rejected (429)"}))  # fmt: skip
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        worker, task, _ = await limited(harness, runtime, "claude", "Report done: Fixed it.")
+        goes_on = int(harness.store.get(f"goonat:{task}") or 0)
+        assert goes_on <= time.time() + 5, "tries again by itself after its wait, not its reset"
+        assert json.loads(harness.store.get("agentlimit:claude"))["tries"] == 1
+        monkeypatch.setattr(backend_claude, "REFUSED_WAIT", 600.0, raising=False)
+
+        def paused_twice() -> bool:
+            notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
+            return len([text for text in notices if text.startswith("Paused: ")]) >= 2
+
+        await until(paused_twice, 30)
+        await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
+        kept = json.loads(harness.store.get("agentlimit:claude"))
+        assert kept["tries"] == 2 and 1199 <= kept["resets_at"] - kept["at"] <= 1201
+        assert harness.store.get(f"goonat:{task}") == str(kept["resets_at"])
+        notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
+        assert notices[-1] == (
+            "Paused: Claude refused a request again for a limit it didn't name · tries again "
+            f"{agents.reset_words(kept['resets_at'])}"
+        ), "said so"
+        # Claude allows its requests again, as another worker's stream says: it goes on now.
+        refused.unlink()
+        allowed = info | {"status": "allowed"}
+        (fake_claude_home() / "limit.json").write_text(json.dumps(allowed))
+        runtime.agents["claude"].backend.limit_seen(allowed)
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+    finally:
+        await runtime.stop()
+
+
+async def test_an_allowed_frame_lets_what_a_plan_limit_paused_go_on_at_once(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.80: a plan's limit holds work until its reset, as before; a frame that allows, from
+    any worker's stream, clears it at once, and what it paused goes on then, as at its reset."""
+    resets = int(time.time()) + 3600
+    info = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}
+    monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        _worker, task, _ = await limited(harness, runtime, "claude", "Hit the usage limit")
+        assert harness.store.get(f"goonat:{task}") == str(resets)
+        assert runtime.agent_status("claude")["status"] == agents.LIMITED
+        allowed = info | {"status": "allowed"}
+        fake_claude_home().mkdir(parents=True, exist_ok=True)
+        (fake_claude_home() / "limit.json").write_text(json.dumps(allowed))
+        runtime.agents["claude"].backend.limit_seen(allowed)
+        assert runtime.agent_status("claude")["status"] == agents.READY
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+        assert harness.store.get(f"goonat:{task}") is None
+    finally:
+        await runtime.stop()
+
+
+async def test_a_refusal_kept_by_0_1_79_holds_nothing_after_a_restart(tmp_path, claude_on_path):
+    """0.1.79 kept the owner's refusal as Claude's plan's limit (rejected, no window, its reset
+    6 days out), holding every Claude worker until then, also after a restart. Read now, it holds
+    nothing."""
+    harness = Harness(tmp_path / "data")
+    kept = {"status": "rejected", "window": "", "resets_at": int(time.time()) + 6 * 86400,
+            "at": time.time() - 60}  # fmt: skip
+    harness.store.set("agentlimit:claude", json.dumps(kept))
+    runtime = await harness.connect()
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        assert runtime.limit_held("claude") == ""
+        assert runtime.agent_status("claude")["status"] == agents.READY
+        made = await spawn_on(harness, runtime, title="Fix it", agent="claude",
+                              instructions="Report done: Fixed it.")  # fmt: skip
+        await until(lambda: harness.store.session(made["session_id"])["status"] == "done", 30)
     finally:
         await runtime.stop()
 

@@ -20,7 +20,7 @@ import pytest
 from conftest import SHADOWED, cwd_of, fake_claude, shadowing_repository
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
-from chiefofstaff import backend_claude, claude_tools, receipts
+from chiefofstaff import agents, backend_claude, claude_tools, receipts
 from chiefofstaff.backend import copilot_orphans, copilot_records
 from chiefofstaff.backend_claude import claude_backend
 
@@ -1635,6 +1635,120 @@ async def test_the_newest_reading_of_each_window_wins_usage_or_stream(agent):
     assert agent.usage_heard(answer, time.time() + 3)
     assert not agent.usage_heard(none, time.time() + 2.5)
     assert [entry["used"] for entry in agent.limits_now()] == [20, 5]
+
+
+def unified(now: int, five: float = 0.0, week: float = 0.09, **status: str) -> dict:
+    """A frame's plan windows as Claude Code 2.1.335 says them (unifiedWindows: the owner's
+    probes of 0.1.79, 12-25), each allowing unless `status` says otherwise."""
+    return {
+        "five_hour": {"utilization": five, "resetsAt": now + 3600,
+                      "status": status.get("five_hour", "allowed")},
+        "seven_day": {"utilization": week, "resetsAt": now + 3 * 86400,
+                      "status": status.get("seven_day", "allowed")},
+    }  # fmt: skip
+
+
+async def test_a_frames_windows_keep_the_5_hour_and_weekly_gauges_current(agent):
+    """0.1.80: 2.1.335 says each of the plan's windows in every frame (unifiedWindows), and the
+    one limiting the request (rateLimitType) with no figure of its own. As the owner's probes
+    said them (allowed, 5-hour 0%, weekly 8%), the gauges read 0% and 8%; a window that moved,
+    in a frame otherwise the same, moves its gauge and tells the page."""
+    now = int(time.time())
+    told = []
+    agent.on_usage = lambda: told.append(True)
+    said = {"status": "allowed", "resetsAt": now + 3600, "rateLimitType": "five_hour",
+            "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+            "isUsingOverage": False}  # fmt: skip
+    agent.limit_seen(said | {"unifiedWindows": unified(now, 0, 0.08)})
+    assert agent.limits_now() == [
+        {"window": "5-hour limit", "used": 0, "resets_at": now + 3600},
+        {"window": "weekly limit", "used": 8, "resets_at": now + 3 * 86400},
+    ]
+    told.clear()
+    agent.limit_seen(said | {"unifiedWindows": unified(now, 0, 0.09)})
+    assert [entry["used"] for entry in agent.limits_now()] == [0, 9]
+    assert told, "the page told"
+
+
+async def test_a_rejected_frame_holds_claude_only_for_a_plan_window(agent):
+    """0.1.80, the owner's report (0.1.79, 12-25): a frame rejected with no rateLimitType, its
+    reset a month's start 6 days out, held every Claude worker until then. A plan's window holds
+    as before (named, or rejected among its windows, until that window's reset; an Opus or a
+    Sonnet window, which the frame's windows never say, beside windows that allow); a frame
+    naming none, or whose windows all allow, holds nothing."""
+    now = int(time.time())
+    week, month = now + 3 * 86400, now + 6 * 86400
+    cases = [
+        ({"rateLimitType": "five_hour", "resetsAt": now + 600}, "five_hour", now + 600),
+        ({"rateLimitType": "seven_day_opus", "resetsAt": week, "unifiedWindows": unified(now)},
+         "seven_day_opus", week),
+        ({"resetsAt": month, "unifiedWindows": unified(now, 0.4, 1.0, seven_day="rejected")},
+         "seven_day", week),
+        ({"rateLimitType": "five_hour", "resetsAt": now + 600, "unifiedWindows": unified(now)},
+         "", 0),
+        ({"resetsAt": month}, "", 0),
+        ({"rateLimitType": "overage", "resetsAt": month}, "", 0),
+    ]  # fmt: skip
+    for said, window, resets in cases:
+        agent.limit_seen({"status": "allowed"})  # (Each from nothing held.)
+        agent.limit_seen({"status": "rejected", "isUsingOverage": False, **said})
+        held = agents.limit_status(agent.limit, "claude")
+        if window:
+            assert held and held["resets_at"] == resets, said
+            assert agent.limit["window"] == window, said
+            assert agent.limit_refusal().startswith("Claude's "), said
+        else:
+            assert held is None and agent.limit_refusal() == "", said
+            line = agents.limit_line(agent.limit)
+            assert line.startswith("Claude refused a request") and "used up" not in line, said
+
+
+async def test_a_refusal_names_the_spending_limit_its_frame_says(agent):
+    """0.1.80: a refusal that is no plan window's names the spending limit where its frame says
+    which (2.1.335: memberSpendLimit, its period; limitScope group_pool; dailyCapPaused; the
+    organization's cap as org_level_disabled_until), read tolerantly; else that Claude didn't
+    name it. Never "usage limit is used up"."""
+    now = int(time.time())
+    cap = {"overageDisabledReason": "org_level_disabled_until"}
+    cases = [
+        ({}, " for a limit it didn't name"),
+        (cap | {"memberSpendLimit": {}}, ": your own monthly spending limit is reached"),
+        ({"memberSpendLimit": {"period": "daily"}}, ": your own daily spending limit is reached"),
+        (cap | {"limitScope": "group_pool"}, ": your team's pooled budget is used up"),
+        (cap, ": your organization's monthly spending cap is reached"),
+        (cap | {"dailyCapPaused": True}, ": your organization's usage is paused"),
+        ({"memberSpendLimit": "monthly", "limitScope": 7, "dailyCapPaused": "yes"},
+         " for a limit it didn't name"),
+        ({"overageDisabledReason": ["org_level_disabled_until"], "overageStatus": {},
+          "memberSpendLimit": {"period": ["daily"]}},
+         ": your own monthly spending limit is reached"),
+    ]  # fmt: skip
+    for said, words in cases:
+        agent.limit_seen({"status": "allowed"})
+        agent.limit_seen({"status": "rejected", "resetsAt": now + 86400, **said})
+        line = agents.limit_line(agent.limit)
+        assert line.startswith(f"Claude refused a request{words} · tries again "), (said, line)
+
+
+async def test_a_refusal_tries_again_after_5_minutes_doubling_to_an_hour(agent, monkeypatch):
+    """0.1.80: what a refusal paused tries again after 5 minutes; refused again, after 10, 20,
+    40, then an hour at most. Refused again within a wait, that wait stands; allowed since, it
+    starts over."""
+    clock = [1_800_000_000.0]
+    monkeypatch.setattr(time, "time", lambda: clock[0])
+    refused = {"status": "rejected", "resetsAt": int(clock[0]) + 6 * 86400}
+    waits = []
+    for _ in range(7):
+        agent.limit_seen(refused)
+        waits.append(agent.limit["resets_at"] - clock[0])
+        clock[0] += 30
+        agent.limit_seen(refused)
+        assert agent.limit["resets_at"] - clock[0] == waits[-1] - 30, "that wait stands"
+        clock[0] = agent.limit["resets_at"] + 1
+    assert waits == [300, 600, 1200, 2400, 3600, 3600, 3600]
+    agent.limit_seen({"status": "allowed"})
+    agent.limit_seen(refused)
+    assert agent.limit["resets_at"] - clock[0] == 300, "allowed since: from the start"
 
 
 async def test_a_usage_reset_is_said_to_its_nearest_minute(agent):

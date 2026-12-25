@@ -469,7 +469,10 @@ in its own worktree (⇄ in the sidebar), and the Router gives you both results 
 - **Work in progress** that hits a usage limit pauses and says until when; it goes on by itself
   when the limit resets, or *Continue with…* moves it now. A message about work it finished that
   the limit refused is answered once it resets, too. Nothing switches agents mid-task by
-  itself.
+  itself. When Claude refuses a request for something other than your plan's limits, nothing
+  else waits: the paused task tries again by itself within minutes, and your own messages go at
+  once. A worker whose model needs usage credits your organization has turned off (Fable, say)
+  waits for you alone, with one click back to its default model.
 - **Chief of Staff's own sessions** go on with the next agent that can, say so in one line, and
   go back once theirs can.
 

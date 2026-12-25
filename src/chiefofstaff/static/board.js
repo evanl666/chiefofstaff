@@ -263,6 +263,8 @@ export function atTime(at, now = Date.now()) {
 // when its agent did not say. Its worker's chat says it in agents.pause_line's words.
 export function pauseLine(task, now = Date.now()) {
   const paused = task.paused || {};
+  // Its model refused for usage credits: what the owner can do, in the server's words.
+  if (paused.refused === "credits") return paused.line || "Its model needs usage credits";
   const name = paused.agent_name || task.agent_name || "Its agent";
   const limit = paused.rate ? "rate limit" : paused.window || "usage limit";
   if (!paused.resets_at) return paused.rate ? `${name} is rate-limited; it didn't say until when` : `${name}'s ${limit} is used up; it didn't say until when`;

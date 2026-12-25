@@ -219,6 +219,15 @@ OWN_NAME = re.compile(r"CHIEFOFSTAFF_[A-Za-z0-9_]+")
 TERMINAL = frozenset({"completed", "failed", "killed", "stopped"})
 # A rate_limit_event's overageStatus while extra usage carries requests past the plan's limit.
 OVERAGE_ON = frozenset({"allowed", "allowed_warning"})
+# A frame's window statuses that let its requests go (2.1.335's unifiedWindows), and the spending
+# limits its fields name (spend_kind): the organization's cap, the member's own as it too.
+ALLOWS = frozenset({"allowed", "allowed_warning"})
+CAPPED = frozenset({"org_level_disabled_until", "org_spend_cap_reached"})
+# A refusal that is no plan window's (agents.REFUSED): what it paused tries again REFUSED_WAIT
+# after it, twice as long after each refusal since, REFUSED_MOST at most (Claude's own reset, a
+# month's start, is not Chief of Staff's to wait for: the owner's report on 0.1.79, 12-25).
+REFUSED_WAIT = 300.0
+REFUSED_MOST = 3600.0
 # Claude Code's /usage, asked as the control request get_usage (2.1.317 and later; no model
 # call), its plan's limits as Settings says them (agents.WINDOWS: not its OAuth apps' nor its
 # models' own lists). Asked detached where its initialize lists this capability (2.1.332 and
@@ -364,6 +373,121 @@ def plan_percent(*said: Any) -> int | None:
         if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
             return 100 if value >= 100 else max(0, min(99, round(value)))
     return None
+
+
+def number(value: Any) -> float | None:
+    """A figure a frame says, None where it says none (or something else)."""
+    if isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value):
+        return float(value)
+    return None
+
+
+def unified_windows(info: dict) -> dict[str, dict]:
+    """A frame's plan windows as Claude Code 2.1.335 says them in every frame (unifiedWindows),
+    each of agents.WINDOWS it says: its use (a whole percent, None unsaid), its reset (0 unsaid)
+    and its status ("" unsaid), read tolerantly."""
+    found = {}
+    windows = mapping(info.get("unifiedWindows"))
+    for key in agents.WINDOWS:
+        if not (window := mapping(windows.get(key))):
+            continue
+        used, resets = number(window.get("utilization")), number(window.get("resetsAt"))
+        found[key] = {
+            "used": plan_percent(used * 100) if used is not None else None,
+            "resets_at": int(resets) if resets else 0,
+            "status": str(window.get("status") or ""),
+        }
+    return found
+
+
+def holding_window(info: dict, windows: dict[str, dict]) -> tuple[str, int]:
+    """The plan window a frame that refuses requests says holds Claude, and when it resets: one
+    of its windows it says is rejected (of several, the one that resets last: nothing runs
+    before then), else the one it names (rateLimitType), unless its windows say that one lets
+    requests go (an Opus or Sonnet window, which they never say, holds as named). ("", 0): no
+    plan window's, as the owner's report on 0.1.79, 12-25 (agents.REFUSED)."""
+    said = int(number(info.get("resetsAt")) or 0)
+    rejected = [(entry["resets_at"] or said, key) for key, entry in windows.items()
+                if entry["status"] == "rejected"]  # fmt: skip
+    if rejected:
+        resets, key = max(rejected)
+        return key, resets
+    named = word_of(info, "rateLimitType")
+    if named in agents.WINDOWS and (windows.get(named) or {}).get("status") not in ALLOWS:
+        return named, said
+    return "", 0
+
+
+def spend_kind(info: dict) -> str:
+    """Which spending limit a refusal's frame says refused its request (2.1.335's fields, read
+    tolerantly: they may be absent): the organization's usage paused (dailyCapPaused), a team's
+    pooled budget (limitScope group_pool), the member's own spending limit (memberSpendLimit, its
+    period; none said: monthly), the organization's monthly cap (org_level_disabled_until, as
+    the member's own arrives too, which memberSpendLimit marks); "unnamed" else."""
+    if info.get("dailyCapPaused") is True:
+        return "org_paused"
+    if info.get("limitScope") == "group_pool":
+        return "group_pool"
+    if isinstance(member := info.get("memberSpendLimit"), dict):
+        period = member.get("period")
+        return f"member_{period}" if period in ("daily", "weekly") else "member_monthly"
+    if word_of(info, "overageDisabledReason") in CAPPED:
+        return "org_cap"
+    return "unnamed"
+
+
+def word_of(info: dict, key: str) -> str:
+    """A word a frame says for `key`, "" where it says none (or something else)."""
+    value = info.get(key)
+    return value if isinstance(value, str) else ""
+
+
+def refuses(info: dict) -> bool:
+    """Whether a frame says a request was refused for no plan window's limit (agents.REFUSED),
+    or for its model's usage credits (errorCode credits_required: its worker's, not Claude's)."""
+    if word_of(info, "status") != "rejected" or extra_usage(info):
+        return False
+    return (
+        info.get("errorCode") == "credits_required"
+        or not holding_window(info, unified_windows(info))[0]
+    )
+
+
+def extra_usage(info: dict) -> bool:
+    """Whether a frame says extra usage (pay as you go) carries its requests past the plan."""
+    return info.get("isUsingOverage") is True or word_of(info, "overageStatus") in OVERAGE_ON
+
+
+def error_body(said: Any) -> dict:
+    """The server's body of an API error, as Claude Code 2.1.335 keeps it on the error's message
+    (error_details: "429 {...}"), {} where it can't be read."""
+    text = said if isinstance(said, str) else ""
+    try:
+        found = json.loads(text[text.index("{") :]) if "{" in text else {}
+    except ValueError:
+        return {}
+    return found if isinstance(found, dict) else {}
+
+
+def credits_refusal(message: dict) -> dict | None:
+    """A request refused because its model needs usage credits, which the account can't use
+    (2.1.335: a 429 typed model_requires_usage_credits, its code credits_required; the server's
+    body: the model, its name, Claude's notice, why credits are off): that model, for that
+    worker, not Claude's limit (the owner's report on 0.1.79, 12-25: Fable). Read tolerantly;
+    None for any other refusal (a long context that needs credits among them)."""
+    info = mapping(mapping(message.get("api_error_params")).get("rate_limit_info"))
+    kind = message.get("api_error")
+    coded = "credits_required" in (message.get("api_error_code"), info.get("errorCode"))
+    if not (kind == "model_requires_usage_credits" or (kind is None and coded)):
+        return None
+    details = mapping(mapping(error_body(message.get("error_details")).get("error")).get("details"))
+    found = {
+        "served": details.get("model"),
+        "model_name": details.get("model_display_name"),
+        "title": mapping(details.get("notice")).get("title"),
+        "reason": details.get("disabled_reason") or info.get("overageDisabledReason"),
+    }
+    return {key: value[:200] for key, value in found.items() if isinstance(value, str) and value}
 
 
 def release(version: str) -> tuple[int, ...] | None:
@@ -1413,6 +1537,11 @@ class ClaudeWorker:
         # Its turn's request was refused for a rate limit (its plan's, or the account's): its
         # failure pauses it rather than failing it (Events.plan_limited).
         self.rate_limited = False
+        # What its turn's stream said of a refusal that is no plan window's (a frame's), and of
+        # its model refused for usage credits (the request's error: credits_refusal): said as
+        # its turn ends (end_turn), once it is known which it was.
+        self.frame_refusal: dict | None = None
+        self.credits: dict | None = None
         # When its turn began (Chief of Staff's clock), and the kind of error its provider said
         # for it (a failed request's: billing_error, authentication_failed): ClaudeAgent's
         # trouble, kept or past.
@@ -2495,7 +2624,7 @@ class ClaudeWorker:
         elif kind == "system":
             self.system(message)
         elif kind == "rate_limit_event":
-            self.agent.limit_seen(mapping(message.get("rate_limit_info")))
+            self.limit_heard(mapping(message.get("rate_limit_info")))
         elif kind == "conversation_reset":
             # Its conversation and totals start over: so does its count, once what it spent
             # until now is said (a reset in the middle of a turn).
@@ -2610,6 +2739,17 @@ class ClaudeWorker:
         if model := message.get("model"):
             self.current_model = str(model)
 
+    def limit_heard(self, info: dict):
+        """A frame of its stream (ClaudeAgent.limit_seen). One refusing its turn's request for no
+        plan window's limit is said as that turn ends (end_turn), once it is known whether the
+        refusal was of its model, for usage credits (this worker's: never Claude's limit, nor
+        anything held: the owner's report on 0.1.79, 12-25); its windows' figures at once."""
+        if self.turn is not None and not self.checking and refuses(info):
+            self.frame_refusal = info
+            self.agent.windows_seen(info)
+            return
+        self.agent.limit_seen(info)
+
     def needs_sign_in(self, name: str):
         """One of its MCP servers needs the owner's sign-in: they are asked as for Copilot's,
         with Claude's own command, which their card's Sign in runs (Claude keeps the sign-in;
@@ -2676,6 +2816,9 @@ class ClaudeWorker:
         if message.get("error"):
             if message["error"] == "rate_limit" and not parent:
                 self.rate_limited = True
+                # Its model needs usage credits the account can't use: that model refused for
+                # this worker (end_turn), not Claude's limit.
+                self.credits = credits_refusal(message) or self.credits
             if not parent:
                 self.turn_error = str(message["error"])
             return  # Claude's words for a failed request: its turn's error says them.
@@ -2923,6 +3066,8 @@ class ClaudeWorker:
             self.cleanup.ended.set_result(None)
         aborted = self.aborting
         limited, self.rate_limited = self.rate_limited, False
+        frame, self.frame_refusal = self.frame_refusal, None
+        model_refused, self.credits = self.credits, None
         self.settle_calls()
         self.turn = None
         self.aborting = False
@@ -2937,6 +3082,7 @@ class ClaudeWorker:
         refused = not aborted and message.get("stop_reason") == "refusal"
         if not aborted and (refused or not message.get("is_error")) and not self.checking:
             self.agent.turn_ran(self.turn_began)  # Its provider took it (not the check's).
+            self.agent.model_ran([self.model, self.current_model])
         if aborted:
             self.queue.clear()
             self.emit("abort", reason="user initiated")
@@ -2961,11 +3107,13 @@ class ClaudeWorker:
             before = self.agent.turn_failed(message, self.turn_began, self.turn_error)
             said = {"before_sign_in": True} if before else {}
             if limited or message.get("api_error_status") == 429:
+                if model_refused is None and frame is not None:
+                    self.agent.limit_seen(frame)  # Claude's refusal, its frame said now.
                 self.emit(
                     "session.error",
                     message=self.failure(message),
                     error_type="plan_limit",
-                    limit=self.limit_now(),
+                    limit=self.credits_limit(model_refused) if model_refused else self.limit_now(),
                     **said,
                 )
             else:
@@ -2984,12 +3132,25 @@ class ClaudeWorker:
 
     def limit_now(self) -> dict:
         """The limit that refused its turn's request: its plan's, as its stream last said it
-        (rejected, until it resets), else a rate limit with no reset known."""
+        (rejected, until it resets); a refusal that is no plan window's (agents.REFUSED: when
+        what it paused tries again; that time come, Claude refusing again, the next); else a
+        rate limit with no reset known."""
         limit = dict(self.agent.limit or {})
         resets = limit.get("resets_at") or 0
+        if agents.refusal(limit):
+            return limit if resets > time.time() else self.agent.refused_again()
         if agents.blocked(limit) and (not resets or resets > time.time()):
             return limit
         return {"status": "limited", "resets_at": 0}
+
+    def credits_limit(self, refused: dict) -> dict:
+        """Its model refused for usage credits (credits_refusal), as its turn's limit says it
+        (Events.plan_limited): the model it asked for (else the one Claude said it ran), the
+        model Claude served, its name and Claude's notice, why credits are off. No reset: its
+        worker waits for the owner (its default model, or usage credits on)."""
+        model = self.model or self.current_model
+        return {"status": "rejected", "refused": agents.CREDITS, "resets_at": 0, "model": model,
+                **refused}  # fmt: skip
 
     def rest(self):
         """No turn: what it left running (a command, a subagent), or the turn a command's end
@@ -3253,6 +3414,7 @@ class ClaudeWorker:
         self.turns.add(turn)
         self.aborting = False
         self.rate_limited = False
+        self.frame_refusal = self.credits = None
         self.turn_began, self.turn_error = time.time(), ""
         self.model_refusal = None
         self.turn_prompt = turn[2:] if turn.startswith("t-") else ""
@@ -4024,6 +4186,11 @@ class ClaudeAgent:
         # /usage reads, with that build's file (build_mark), kept so that it isn't asked again
         # (Runtime.usage_unread).
         self.on_limit: Callable[[dict], None] | None = None
+        # Told when a stream moved its plan's figures alone (Runtime.plan_heard), and when a
+        # turn ran on a model (the ones its worker asked for and Claude said it ran: one refused
+        # before for usage credits runs again: Runtime.credits_ran).
+        self.on_usage: Callable[[], None] | None = None
+        self.on_model_ran: Callable[[list[str]], None] | None = None
         self.on_no_plan: Callable[[float], object] | None = None
         self.on_no_usage: Callable[[str], None] | None = None
         self.on_refused: Callable[[str, str, str], None] | None = None
@@ -4272,32 +4439,109 @@ class ClaudeAgent:
         return f"{line}." if line else ""
 
     def limit_seen(self, info: dict):
-        """The plan's limit as a worker's stream said it (nothing about the account)."""
-        status = str(info.get("status") or "")
+        """The plan's limit as a worker's stream said it (nothing about the account): its
+        windows' figures (2.1.335 says each in every frame: unifiedWindows), and what holds its
+        workers. A frame refusing requests holds them until its plan window resets
+        (holding_window); one naming no plan window, or whose windows all let requests go (the
+        owner's report on 0.1.79, 12-25: rejected, no rateLimitType, Claude's reset a month's
+        start, its windows at 0% and 9%), holds nothing: what it paused tries again soon
+        (refusal_wait). One refusing a model for its usage credits is that worker's to say
+        (ClaudeWorker.end_turn), never Claude's limit."""
+        status = word_of(info, "status")
         if not status:
             return
-        resets = info.get("resetsAt")
-        used = info.get("utilization")
-        # Past its plan's limit, extra usage (pay as you go) may carry its requests on.
-        extra = info.get("isUsingOverage") is True or info.get("overageStatus") in OVERAGE_ON
-        found = {
-            "status": status,
-            "window": str(info.get("rateLimitType") or ""),
-            "resets_at": int(resets) if isinstance(resets, int | float) else 0,
-            **({"used": round(used * 100)} if isinstance(used, int | float) else {}),
-            **({"extra": True} if extra else {}),
-        }
         now = time.time()
         self.billing_seen(now, True)  # (A plan's limit said: on a plan now.)
-        if found["window"] in agents.WINDOWS and isinstance(used, int | float):
-            # Its window's latest reading (limits_now), as /usage's are.
-            self.window_heard(found["window"], plan_percent(used * 100), found["resets_at"], now)
+        windows = unified_windows(info)
+        moved = self.windows_heard(info, windows, now)
+        # Past its plan's limit, extra usage (pay as you go) may carry its requests on.
+        extra = extra_usage(info)
+        if status == "rejected" and not extra and info.get("errorCode") == "credits_required":
+            found = self.limit  # (A model's usage credits: not Claude's limit.)
+        else:
+            resets, used = number(info.get("resetsAt")), number(info.get("utilization"))
+            found = {
+                "status": status,
+                "window": word_of(info, "rateLimitType"),
+                "resets_at": int(resets) if resets else 0,
+                **({"used": round(used * 100)} if used is not None else {}),
+                **({"extra": True} if extra else {}),
+            }
+            if status == "rejected" and not extra:
+                window, resets_at = holding_window(info, windows)
+                if window:
+                    found |= {"window": window, "resets_at": resets_at}
+                else:
+                    found = self.refusal_wait(spend_kind(info), now)
+        if not self.limit_said(found, now) and moved and self.on_usage:
+            with suppress(Exception):
+                self.on_usage()
+
+    def windows_seen(self, info: dict):
+        """A frame's figures of its plan's windows alone (one whose limit its worker says as its
+        turn ends: ClaudeWorker.limit_heard), the page told where they moved."""
+        now = time.time()
+        self.billing_seen(now, True)
+        if self.windows_heard(info, unified_windows(info), now) and self.on_usage:
+            with suppress(Exception):
+                self.on_usage()
+
+    def windows_heard(self, info: dict, windows: dict[str, dict], now: float) -> bool:
+        """A frame's figures of its plan's windows, each window's latest reading (limits_now, as
+        /usage's are): each its windows say, and the one it names (rateLimitType) by its own
+        figure where they don't say that one. Whether any moved."""
+        before = {key: (entry["used"], entry["resets_at"]) for key, entry in self.usage.items()}
+        named, used = word_of(info, "rateLimitType"), number(info.get("utilization"))
+        if named in agents.WINDOWS and named not in windows and used is not None:
+            resets = int(number(info.get("resetsAt")) or 0)
+            self.window_heard(named, plan_percent(used * 100), resets, now)
+        for key, entry in windows.items():
+            self.window_heard(key, entry["used"], entry["resets_at"], now)
+        after = {key: (entry["used"], entry["resets_at"]) for key, entry in self.usage.items()}
+        return after != before
+
+    def refusal_wait(self, kind: str, now: float) -> dict:
+        """Claude refusing a request for a limit that is no plan window's (agents.REFUSED: `kind`
+        names it): it holds nothing, and what it paused tries again (`resets_at`) REFUSED_WAIT
+        after it, twice as long after each refusal since (`tries`), REFUSED_MOST at most; one
+        refused within that wait keeps it. Allowed since, it starts over."""
+        before, tries = self.limit, 1
+        if agents.refusal(before):
+            tries = max(1, int(before.get("tries") or 1))
+            if (before.get("resets_at") or 0) > now:
+                return {"status": "rejected", "window": "", "resets_at": before["resets_at"],
+                        "refused": kind, "tries": tries}  # fmt: skip
+            tries += 1
+        wait = min(REFUSED_WAIT * 2 ** min(tries - 1, 16), REFUSED_MOST)
+        return {"status": "rejected", "window": "", "resets_at": int(now + wait), "refused": kind,
+                "tries": tries}  # fmt: skip
+
+    def refused_again(self) -> dict:
+        """A worker's request refused again with no frame of its own, Claude's last a refusal
+        whose time to try again came: its next wait (refusal_wait), kept and told."""
+        now = time.time()
+        found = self.refusal_wait(str(self.limit.get("refused") or "unnamed"), now)
+        self.limit_said(found, now)
+        return found
+
+    def limit_said(self, found: dict, now: float) -> bool:
+        """Its limit as last said, kept and told (on_limit, with when) where it changed: whether
+        it did."""
         self.limit_at = now
-        if found != self.limit:
-            self.limit = found
-            if self.on_limit:
-                with suppress(Exception):
-                    self.on_limit(dict(found) | {"at": now})
+        if found == self.limit:
+            return False
+        self.limit = found
+        if self.on_limit:
+            with suppress(Exception):
+                self.on_limit(dict(found) | {"at": now})
+        return True
+
+    def model_ran(self, models: list[str]):
+        """A turn ran on these models (the one its worker asked for, the one Claude said it ran):
+        Runtime.credits_ran."""
+        if self.on_model_ran and (ran := [model for model in models if model]):
+            with suppress(Exception):
+                self.on_model_ran(ran)
 
     def limits_now(self) -> list[dict]:
         """Its plan's limits ({window, used: percent, resets_at}), each window as its latest
