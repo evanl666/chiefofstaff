@@ -6990,7 +6990,7 @@ async def main():
                           round_needs_hold_off_busy_page,
                           round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
                           round_long_command_card, round_p77_notes_and_write_card,
-                          round_p1_withdrawn_card,
+                          round_p1_withdrawn_card, round_home_draft_outcome_line,
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS, *READING_ROUNDS,
                           round_report_open_waits,
@@ -24107,6 +24107,87 @@ async def round_p1_withdrawn_card(runtime, browser, failures: list[str]):
     log(
         "P-1b: a card withdrawn as its command ran says so in an Allow once's toast, and its "
         "record in the chat wraps whole at 390 and 1280 px"
+    )
+
+
+# One line of a small text: under two lines' height (HC24-L1).
+ONE_LINE = """(node) => {
+  const style = getComputedStyle(node);
+  return node.getBoundingClientRect().height < 2 * parseFloat(style.fontSize);
+}"""
+
+
+async def round_home_draft_outcome_line(runtime, browser, failures: list[str]):
+    """0.1.80, HC24-L1 (page QA, 0.1.79 RC2): 0.1.79's wrap of a withdrawn record's outcome in
+    a worker's chat (HC21-I2) also reached Home's one-line draft events. A long "Replaced by a
+    newer draft: it answers the same message (“…”)." wrapped beside its line into a narrow
+    column, 10 lines at 390 px and 6 at 1280. On Home it's one line again, cut, the whole of it
+    in its title, as on 0.1.78; the record card in a worker's chat still wraps whole. 390 and
+    1280 px, light and dark."""
+    from chiefofstaff.drafts import clip
+
+    store = runtime.store
+    router = store.get("router_id")
+    made = await call_tool(runtime, "spawn_worker", router, title="Answer Bob about the export",
+                           instructions="Answer Bob about the export", why_new="test")  # fmt: skip
+    worker = json.loads(made.text_result_for_llm)["session_id"]
+    await settle(runtime)
+    asked = (
+        "Hey, can you check why the nightly export drops rows past 10k? The cursor seems to reset "
+        "and the CSV ends early; we need this for the Monday report, so please take a look before "
+        "Friday if you can, thanks a lot!"
+    )
+    quoted = f"\u201c{clip(asked, 200)}\u201d"
+    replaced = f"Replaced by a newer draft: it answers the same message ({quoted})."
+    reply = "Thanks Bob, I'm on it: the export's cursor resets past 10k rows. A fix comes today."
+    target = {"channel_id": "C0EXPORTS", "thread_ts": "1700000000.000100", "to": "Bob (#exports)",
+              "latest": asked, "latest_ts": "1700000000.000100"}  # fmt: skip
+    gone = {}
+    for where, session in (("home", router), ("chat", worker)):
+        draft = store.create_draft(session, "slack", dict(target), reply)
+        runtime.add_message(session, "draft", reply, {"draft_id": draft["id"]})
+        done = store.update_draft(
+            draft["id"], status="rejected", outcome=replaced, resolved_at=now()
+        )
+        runtime.bus.publish("draft", done)
+        gone[where] = draft["id"]
+    await settle(runtime)
+    cut = "(node) => node.scrollWidth > node.clientWidth + 1"
+    for width, height in ((390, 844), (1280, 900)):
+        small = width < 600
+        for scheme in ("light", "dark"):
+            context = await browser.new_context(
+                viewport={"width": width, "height": height}, color_scheme=scheme,
+                has_touch=small, is_mobile=small,
+            )  # fmt: skip
+            page = await context.new_page()
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            line = page.locator(f'#timeline .draft-record[data-draft-id="{gone["home"]}"]')
+            outcome = line.locator(".outcome")
+            await expect(outcome).to_have_text(replaced, timeout=15000)
+            await line.scroll_into_view_if_needed()
+            assert await outcome.evaluate(ONE_LINE), (width, scheme, "Home's outcome: one line")
+            assert await outcome.get_attribute("title") == replaced, (width, scheme)
+            box = await line.bounding_box()
+            assert box and box["x"] >= 0 and box["x"] + box["width"] <= width, (width, box)
+            assert await page.evaluate("document.documentElement.scrollWidth") <= width
+            await line.screenshot(path=SHOTS / f"home-draft-outcome-{width}-{scheme}.png")
+            if small:
+                await page.locator("#sidebar-toggle").click()
+            await page.locator(f'#session-list .item[data-id="{worker}"]').click()
+            record = page.locator(f'#timeline .card.draft-record[data-draft-id="{gone["chat"]}"]')
+            kept = record.locator(".head .outcome")
+            await expect(kept).to_have_text(replaced, timeout=15000)
+            await record.scroll_into_view_if_needed()
+            assert not await kept.evaluate(cut), (width, scheme, "the chat's record wraps whole")
+            assert not await kept.evaluate(ONE_LINE), (width, scheme, "on more lines than one")
+            assert not await record.locator(".head .label").evaluate(cut), (width, scheme)
+            await record.screenshot(path=SHOTS / f"chat-draft-outcome-{width}-{scheme}.png")
+            await context.close()
+    log(
+        "HC24-L1: on Home a draft's long outcome is one line, whole in its title; in its worker's "
+        "chat its record wraps whole, at 390 and 1280 px, light and dark"
     )
 
 

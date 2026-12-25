@@ -2422,8 +2422,10 @@ button.receipt.changes:hover { text-decoration: underline; }
 .card.draft .warn-note { color: var(--amber); }
 /* A draft gone without being sent, on its line in a timeline: whole, wrapped where narrow (at 390
    px it was one cut line, "Withdrawn: the same command alre…"), its short label whole beside it. */
-.draft-record .outcome { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; color: var(--muted); font-style: italic; font-size: var(--small); }
-.draft-record .head:has(.outcome) .label { flex-shrink: 0; }
+.draft-record .outcome { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-style: italic; font-size: var(--small); }
+/* A record card in a worker's chat: its outcome whole, wrapped, beside its whole label (HC21-I2); Home's one-line draft event keeps one line, the rest in its title (HC24-L1). */
+.card.draft-record .outcome { overflow: visible; white-space: normal; overflow-wrap: anywhere; }
+.card.draft-record .head:has(.outcome) .label { flex-shrink: 0; }
 #watch-resting { display: block; color: var(--amber); }
 .card.draft .inline-comment { margin: 8px 0 0; }
 .card.draft .inline-comment textarea { padding: 4px 10px; }

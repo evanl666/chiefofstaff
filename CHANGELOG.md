@@ -14,6 +14,10 @@
   write that renamed or unarchived a repository and also made it public said only "renaming a
   repository" or "archiving a repository". It now says, for example, "changing a repository's
   visibility and renaming it", and `archived=false` reads as unarchiving.
+- **On Home, a draft's long outcome is one line again.** 0.1.79's wrap of a withdrawn card's
+  line in a worker's chat also reached Home's draft lines, so a long "Replaced by a newer draft:
+  …" wrapped into a tall, narrow column. On Home it's one line again, whole when you hover it;
+  in the worker's chat it still wraps.
 
 ## 0.1.79 (2026-12-25)
 
