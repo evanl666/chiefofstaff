@@ -480,33 +480,49 @@ def cpu_time(run) -> float:
 
 
 def scans_stay_linear(shape: str, tier: Tier):
-    """Each scan, once on the tier's larger text of this shape, then ten times on its smaller (as
-    much text each, one right after the other: a busy machine, or one that moves the work to a
-    slower core, slows both alike), up to five rounds: ten times the text in at most RATIO times
-    the CPU time in one of them (the least growth read), past its floor at the larger size, and
-    never over its ceiling. Already over a tenth of that once at the smaller size, it would pass
-    it at the larger: said at once (a super-linear scan takes minutes there). One under the
-    floor at the larger size is not timed again."""
+    """Each scan of the owner's words of this shape, its reads within the tier's ceiling and
+    growing no faster than the text (read_growth)."""
     small, large = SHAPES[shape](tier.small), SHAPES[shape](tier.size)
-    times = tier.size // tier.small
     grew = {}
     for name, scan in SCANS.items():
-        once = cpu_time(lambda scan=scan: scan(small))
-        assert once * times <= tier.scan_ceiling, (shape, name, tier.small, round(once, 3))
-        most = least = math.inf
-        for _ in range(5):
-            took = cpu_time(lambda scan=scan: scan(large))
-            assert took <= tier.scan_ceiling, (shape, name, tier.size, round(took, 3))
-            most = min(most, took)
-            if most <= tier.scan_floor:
-                break  # (Too fast for its growth to be read: nothing to judge, nor time again.)
-            many = cpu_time(lambda scan=scan: [scan(small) for _ in range(times)])
-            least = min(least, took * times / max(many, 1e-6))
-            if least <= RATIO:
-                break
+        most, least = read_growth((shape, name), scan, small, large, tier)
         if most > tier.scan_floor and least > RATIO:
             grew[name] = (round(least, 1), round(most, 4))
     assert not grew, (shape, grew)
+
+
+def read_growth(where: tuple, scan, small: str, large: str, tier: Tier) -> tuple[float, float]:
+    """A scan's least read of the tier's larger text (`most`), within the tier's ceiling, and
+    its least growth (`least`): once on the larger text, then ten times on the smaller (as much
+    text each, one right after the other: a busy machine, or one that moves the work to a slower
+    core, slows both alike), up to five rounds, ten times the text in how many times the CPU
+    time, read past the tier's floor at the larger size (one under it is not timed again). Each
+    read judged by its least of several: a first one's work done once (0.1.79 RC2: `a decision's
+    option` makes a regex of the owner's words, 0.1 s the first time traced for coverage on
+    Python 3.12, under 0.001 s after) or a busy machine's slowing is not the scan's. A read
+    ONE_ROUND times over the ceiling, at the larger size or as ten times the least at the smaller
+    (were it only linear, the larger's; a reading capped whatever the text's size costs less
+    there), is said at once: a super-linear scan takes minutes there."""
+    times = tier.size // tier.small
+    once = math.inf
+    for _ in range(3):
+        once = min(once, cpu_time(lambda: scan(small)))
+        if once * times <= tier.scan_ceiling:
+            break
+    assert once * times <= ONE_ROUND * tier.scan_ceiling, (*where, tier.small, round(once, 3))
+    most = least = math.inf
+    for _ in range(5):
+        took = cpu_time(lambda: scan(large))
+        assert took <= ONE_ROUND * tier.scan_ceiling, (*where, tier.size, round(took, 3))
+        most = min(most, took)
+        if most <= tier.scan_floor:
+            break  # (Too fast for its growth to be read: nothing to judge, nor time again.)
+        many = cpu_time(lambda: [scan(small) for _ in range(times)])
+        least = min(least, took * times / max(many, 1e-6))
+        if least <= RATIO and most <= tier.scan_ceiling:
+            break
+    assert most <= tier.scan_ceiling, (*where, tier.size, round(most, 3))
+    return most, least
 
 
 def test_slacks_attribution_after_a_dozen_names_ends_at_once():
@@ -1082,30 +1098,18 @@ def lines_read_in_time(shape: str, tier: Tier):
 
 def line_reads(shape: str, tier: Tier) -> tuple[dict, dict]:
     """The scans whose reads of a line of this shape grow faster than it (by RATIO, past the
-    tier's floor), and those that cost more than LINE_COST times plain words' read of a line as
-    long. Each cost is its reads' least, the shape's and plain words' in turn, read again while
-    the shape's costs more (QA's R1-6 on 0.1.79 RC1: a busy machine slows a read at random, two
-    times over at a load of 17; the shape's read was taken once, its growth read at once, against
-    the least of three of plain words', and `a set of ranges`, three times plain words' cost since
-    bd8fa02b's cache made those faster, failed once). One that costs so much costs so each time."""
+    tier's floor: read_growth, which holds them within its ceiling), and those that cost more
+    than LINE_COST times plain words' read of a line as long. Each cost is its reads' least, the
+    shape's and plain words' in turn, read again while the shape's costs more (QA's R1-6 on
+    0.1.79 RC1: a busy machine slows a read at random, two times over at a load of 17; the
+    shape's read was taken once, its growth read at once, against the least of three of plain
+    words', and `a set of ranges`, three times plain words' cost since bd8fa02b's cache made those
+    faster, failed once). One that costs so much costs so each time."""
     small, large = LINE_SHAPES[shape](tier.small), LINE_SHAPES[shape](tier.size)
-    times = tier.size // tier.small
     grew, costly = {}, {}
     for name, scan in LINE_SCANS.items():
         plain = PLAIN_READ.get(name, LINE_SHAPES["plain words"])(tier.size)
-        once = cpu_time(lambda scan=scan: scan(small))
-        assert once * times <= tier.scan_ceiling, (shape, name, tier.small, round(once, 3))
-        most = least = math.inf
-        for _ in range(5):
-            took = cpu_time(lambda scan=scan: scan(large))
-            assert took <= tier.scan_ceiling, (shape, name, tier.size, round(took, 3))
-            most = min(most, took)
-            if most <= tier.scan_floor:
-                break
-            many = cpu_time(lambda scan=scan: [scan(small) for _ in range(times)])
-            least = min(least, took * times / max(many, 1e-6))
-            if least <= RATIO:
-                break
+        most, least = read_growth((shape, name), scan, small, large, tier)
         if most > tier.scan_floor and least > RATIO:
             grew[name] = (round(least, 1), round(most, 4))
         if most > tier.scan_floor:
@@ -1183,6 +1187,49 @@ def test_a_lines_reads_are_judged_by_their_least_on_a_busy_machine(
     monkeypatch.setitem(LINE_SHAPES, "clocked", lambda n: "x" * n)
     grew, costly = line_reads("clocked", QUICK)
     assert (bool(grew), bool(costly)) == found, (grew, costly)
+
+
+# What read_growth holds a scan to, timed by a clock (QUICK: its ceiling 1 s at 50,000 characters,
+# a tenth of it at 5,000): a first read's work done once (0.1.79 RC2: `a decision's option` made
+# a regex of the owner's words, 0.1 s traced for coverage on Python 3.12), as much work whatever
+# the text's size (a line's reading capped: `$a api` words, 0.05 s traced at 5,000 and 0.1 at
+# 50,000), or a first larger read slowed twice over, passes; a read that grows with the text's
+# square, or a linear one over the ceiling, fails.
+TIMED = [
+    pytest.param(lambda n: 1e-7 * n, 0.15, 1.0, "", id="a first read's work done once"),
+    pytest.param(lambda n: 0.12, 0.0, 1.0, "", id="as much work whatever its size"),
+    pytest.param(lambda n: 1.2e-5 * n, 0.0, 2.0, "", id="a larger read slowed twice over"),
+    pytest.param(lambda n: 2e-11 * n * n, 0.0, 1.0, "grew", id="the text's square"),
+    pytest.param(lambda n: 4e-9 * n * n, 0.0, 1.0, "ceiling", id="the text's square, slow"),
+    pytest.param(lambda n: 3e-5 * n, 0.0, 1.0, "ceiling", id="linear, over the ceiling"),
+]
+
+
+@pytest.mark.parametrize(("cost", "first", "slowed", "found"), TIMED)
+def test_a_scans_reads_are_held_to_its_ceiling_by_their_least(
+    cost, first, slowed, found, monkeypatch
+):
+    clock, done, reads = [0.0], [False], [0]
+
+    def scan(text):
+        clock[0] += cost(len(text)) + (0.0 if done[0] else first)
+        done[0] = True
+
+    def timed(run):
+        began = clock[0]
+        run()
+        reads[0] += 1
+        return (clock[0] - began) * (slowed if reads[0] == 2 else 1.0)
+
+    monkeypatch.setitem(globals(), "cpu_time", timed)
+    small, large = "x" * QUICK.small, "x" * QUICK.size
+    try:
+        most, least = read_growth(("a clocked scan",), scan, small, large, QUICK)
+    except AssertionError:
+        assert found == "ceiling", found
+        return
+    grew = most > QUICK.scan_floor and least > RATIO
+    assert ("grew" if grew else "") == found, (most, least)
 
 
 def test_plain_words_a_credential_scan_is_measured_by_are_each_read(monkeypatch):
