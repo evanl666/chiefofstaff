@@ -2171,13 +2171,18 @@ stays, as it is when in doubt. Once a change of a repository's visibility you al
 floor counts that repository as public if a worker's task created it (it was recorded private
 as created), and asks GitHub again of others: a `gh repo edit … --visibility`, or a `gh api`
 write of `visibility` or `private` to it (by path or full URL), on the line, in a script it
-gives `sh -c` or `bash -c`, or in `eval`. Where it can't tell which repository changed (through
-another program that runs gh, such as `uv run` or `find -exec`, or a repository in a variable),
-and the card you allowed was for a change of visibility or for a write to GitHub the floor
-can't read (an endpoint or a GraphQL mutation it doesn't know, a GraphQL request it can't read),
-or a part of its line the card names was, every repository the worker's tasks created counts as
-public. A card you allow for anything else counts only the repositories its line changes by
-name: a line that sets its shell up with `eval "$(ssh-agent -s)"` counts none. An *Allow once*
+gives `sh -c` or `bash -c`, or in `eval`. Where it reads such a change, or a GraphQL
+`updateRepository`, but can't tell which repository it is (gh's `{owner}/{repo}` or
+`:owner/:repo`, a repository in a variable or from xargs, a repository by its GraphQL id, a body
+from `--input` or a field named as the line runs, either of which may hold `visibility` or
+`private`), every repository the worker's tasks created counts as public, whatever the card you
+allowed was for. Where it can't read the change (through another program that runs gh, such as
+`uv run` or `find -exec`; a script, command or `eval` the line makes up as it runs; a GraphQL
+request from a file, a variable or `--input`), they count as public only when the card you
+allowed was for a change of visibility or for a write to GitHub the floor can't read (an
+endpoint or a GraphQL mutation it doesn't know, a GraphQL request it can't read), or a part of
+its line the card names was: a line that sets its shell up with `eval "$(ssh-agent -s)"`, on a
+card for anything else, counts none. An *Allow once*
 that reaches a card withdrawn meanwhile says the same command already ran, and on which card.
 *Don't allow*
 tells it so (a closed worker hears

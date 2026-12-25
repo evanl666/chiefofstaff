@@ -46,7 +46,7 @@ from .policy import (
     run_folder,
     shell_commands,
     visibility_card,
-    visibility_changes,
+    visibility_read,
     write_key,
     write_shown,
     write_where,
@@ -589,21 +589,25 @@ class Approvals:
 
     def made_public(self, grant: dict, request: Any) -> set[str]:
         """The repositories an OK's line may make public as it runs (PRE-3; Events.made_public):
-        those it changes the visibility of by name (policy.visibility_changes); and "" (every one
-        the worker's tasks created) for a change it can't name, on a card for one only
-        (Gated.visibility; on a card from before it, by its reason: visibility_card), there for
-        a change it reads none of too. 0.1.79 RC2's QA: R2-1, `uv run gh repo edit …` counted
-        none; R2-2, an allowed push after `eval "$(ssh-agent -s)"` (words made up) counted all."""
+        on any card's line, each change of visibility it reads (policy.visibility_read), by name,
+        or "" (every one the worker's tasks created) where it can't name the repository; and ""
+        on a card for a change of visibility (Gated.visibility; on a card from before it, by its
+        reason: visibility_card) where the line runs what it can't read, or it reads no change.
+        0.1.79's QA: R2-1, `uv run gh repo edit …` counted none; R2-2, an allowed push after
+        `eval "$(ssh-agent -s)"` (words made up) counted all; R3-1, a rename of
+        `repos/{owner}/{repo}` with `visibility=public` on its card counted none."""
         if getattr(request, "kind", "") != "shell":
             return set()
-        changed = visibility_changes(str(getattr(request, "full_command_text", "") or ""))
+        found, blind = visibility_read(str(getattr(request, "full_command_text", "") or ""))
         try:
             target = self.store.draft(grant.get("draft") or "")["target"]
         except LookupError:
             target = {}
-        if target.get("visibility") or visibility_card(target.get("what", "")):
-            return changed or {""}
-        return changed - {""}
+        if (target.get("visibility") or visibility_card(target.get("what", ""))) and (
+            blind or not found
+        ):
+            return found | {""}
+        return found
 
     def spoke(self, session_id: str):
         """The owner wrote to the worker: their no to a command holds no longer (it asks on a

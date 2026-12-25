@@ -1470,35 +1470,53 @@ def unread(word: str) -> bool:
     return MADE_UP in word or "$" in word or isinstance(word, Splitting)
 
 
-def visibility_changes(command: str, depth: int = 0) -> set[str]:
-    """The repositories a line changes the visibility of ("owner/repo", lowercase; "" for one it
-    doesn't name, or doesn't say plainly): `gh repo edit … --visibility`, a `gh api` write of
-    `visibility` or `private` (a field whose name it makes up, or a body from `--input`, too) to
-    a repository by path or full URL, a GraphQL mutation that may (updateRepository; one from a
-    file or an input, unread: ""); and so in
-    the scripts its commands give a shell (`sh -c`, `bash -c`: inner_scripts; one it makes up:
-    ""), `eval`'s words (made up: "") and its substitutions; through xargs, whatever its input
-    names (""). Each read in that command's own words: never another's message text, a comment's
-    body, a release's notes (0.1.79 RC1's QA, R1-1: "visibility: public" in an allowed comment
-    counted every repository the worker's tasks created as public). PRE-3: as the owner's OK of
-    one runs, the record of a repository its task created says public, not private as created;
+def visibility_read(command: str, depth: int = 0) -> tuple[set[str], bool]:
+    """The repositories a line changes the visibility of, as read ("owner/repo", lowercase; ""
+    for one it doesn't name: gh's `{owner}/{repo}` or `:owner/:repo`, a variable, a body from
+    `--input` or a field whose name it makes up that may hold it, xargs' input), and whether it
+    runs what can't be read that may change one (a script it makes up for `sh -c`, `bash -c`:
+    inner_scripts; `eval` of words it makes up; a command it makes up, `sh -c "$CMD"`'s; a
+    GraphQL document from a file, an input or a variable). Read: `gh repo edit … --visibility`,
+    a `gh api` write of `visibility` or `private` to a repository by path or full URL, a GraphQL
+    mutation that may (updateRepository); and so in the scripts its commands give a shell,
+    `eval`'s words and its substitutions. Each read in that command's own words: never
+    another's message text, a comment's body, a release's notes (0.1.79 RC1's QA, R1-1:
+    "visibility: public" in an allowed comment counted every repository the worker's tasks
+    created as public). PRE-3: as the owner's OK of one runs, the record of a repository its
+    task created says public, not private as created (Approvals.made_public: "" on any card's
+    line, what can't be read on a card for a change of visibility only: 0.1.79 RC3's QA, R3-1);
     0.1.79, R2-2: a full URL, `sh -c`, `eval`."""
     parsed = shell_commands(command)
     found: set[str] = set()
+    blind = False
     nested = depth < MOST_NESTED
+
+    def read(script: str):
+        nonlocal blind
+        names, unseen = visibility_read(script, depth + 1)
+        found.update(names)
+        blind = blind or unseen
+
     for script in parsed[1] if parsed and nested else []:
-        found |= visibility_changes(script, depth + 1)
+        read(script)
     for _, words in parsed[0] if parsed else []:
         for script in inner_scripts(list(words)) if nested else []:
-            found |= {""} if MADE_UP in script else visibility_changes(script, depth + 1)
+            if MADE_UP in script:
+                blind = True
+            else:
+                read(script)
         rest, xargs = unwrapped(list(words))
         if not rest:
             continue
+        if unread(rest[0]):  # (A command it makes up as it runs: `sh -c "$CMD"`.)
+            blind = True
+            continue
         if program_of(rest[0]) == "eval" and nested:
             given = list(rest[1:])
-            found |= (
-                {""} if any(map(unread, given)) else visibility_changes(" ".join(given), depth + 1)
-            )
+            if any(map(unread, given)):
+                blind = True
+            else:
+                read(" ".join(given))
             continue
         if program_of(rest[0]) != "gh":
             continue
@@ -1514,12 +1532,9 @@ def visibility_changes(command: str, depth: int = 0) -> set[str]:
             names = [field.partition("=")[0] for field in fields]
             if endpoint.strip("/") == "graphql":
                 document = " ".join(field.partition("=")[2] for field in fields)
-                if (
-                    inputs
-                    or "=@" in " ".join(fields)
-                    or any(map(unread, fields))
-                    or (GRAPHQL_MUTATION.search(document) and GRAPHQL_VISIBILITY.search(document))
-                ):
+                if inputs or "=@" in " ".join(fields) or any(map(unread, fields)):
+                    blind = True
+                elif GRAPHQL_MUTATION.search(document) and GRAPHQL_VISIBILITY.search(document):
                     found.add("")
                 continue
             if not ({n.lower() for n in names} & {"visibility", "private"} or inputs
@@ -1533,7 +1548,7 @@ def visibility_changes(command: str, depth: int = 0) -> set[str]:
                 )
             elif unread(endpoint) or xargs or (parts[:1] == ["repos"] and len(parts) < 3):
                 found.add("")
-    return found
+    return found, blind
 
 
 def gh_checks(arguments: list[str]) -> bool:
@@ -8783,11 +8798,12 @@ VISIBILITY_CARDS_START = (GH_API_WRITE.partition(" (")[0], GQL_UNKNOWN.partition
 
 def visibility_card(reason: str) -> bool:
     """Whether a card's reason (Gated.reason: its card's words) is one whose OK may change a
-    repository's visibility (VISIBILITY_CARDS). As such a line runs, a change visibility_changes
-    can't name counts every repository the worker's tasks created as public (0.1.79 RC2's QA,
-    R2-1: `uv run gh repo edit …`, `find -exec gh api …`); as any other card's line runs, only
-    those it names do (R2-2: an allowed push on a line that set its shell up with
-    `eval "$(ssh-agent -s)"`, words it makes up as it runs, counted them all)."""
+    repository's visibility (VISIBILITY_CARDS). As such a line runs, a change visibility_read
+    reads none of (0.1.79 RC2's QA, R2-1: `uv run gh repo edit …`, `find -exec gh api …`), or
+    what it runs that can't be read, counts every repository the worker's tasks created as
+    public; as any other card's line runs, only the changes it reads do (R2-2: an allowed push
+    on a line that set its shell up with `eval "$(ssh-agent -s)"`, words it makes up as it runs,
+    counted them all)."""
     return reason in {card_words(each) for each in VISIBILITY_CARDS} or reason.startswith(
         tuple(card_words(each) for each in VISIBILITY_CARDS_START)
     )

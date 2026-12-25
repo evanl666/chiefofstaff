@@ -3221,7 +3221,8 @@ VISIBILITY_READ = [
 
 @pytest.mark.parametrize(("line", "changed"), VISIBILITY_READ)
 def test_a_change_of_visibility_is_read_in_its_own_commands_words(line, changed):
-    assert policy.visibility_changes(line) == changed, line
+    found, blind = policy.visibility_read(line)
+    assert found | ({""} if blind else set()) == changed, line
 
 
 @pytest.mark.parametrize(
@@ -3355,7 +3356,7 @@ async def test_once_a_command_ran_elsewhere_its_card_here_stays(tmp_path):
         "bash -c 'gh api -X PATCH repos/evanl666/tool -f visibility=public'",
         "eval 'gh repo edit evanl666/tool --visibility public "
         "--accept-visibility-change-consequences'",
-        # 0.1.79 RC2's QA (R2-1): through a wrapper visibility_changes doesn't read, a card for
+        # 0.1.79 RC2's QA (R2-1): through a wrapper visibility_read doesn't read, a card for
         # changing a visibility (or a GitHub write the floor can't read), its OK used.
         "find . -maxdepth 0 -exec gh repo edit evanl666/tool --visibility public "
         "--accept-visibility-change-consequences \\;",
@@ -3386,6 +3387,73 @@ async def test_a_task_repository_made_public_on_the_owners_ok_is_public_after(tm
     assert await asked(runtime, worker, public) is None
     refused = await asked(runtime, worker, "gh release create v2 -R evanl666/tool --notes y")
     assert refused and WAITING in refused, refused
+
+
+# 0.1.79 RC3's QA (R3-1, a regression from v0.1.78): a change of visibility the floor reads but
+# can't name the repository of (gh's `{owner}/{repo}`, a body from a file), on a card for another
+# field of it (its settings from a body, renaming, archiving), recorded nothing once allowed: a
+# release after it ran. Real gh sends `visibility`/`private` with each.
+@pytest.mark.parametrize(
+    "line",
+    [
+        "gh api -X PATCH repos/{owner}/{repo} --input settings.json",
+        "gh api -X PATCH repos/{owner}/{repo} --input -",
+        "gh api -X PATCH repos/:owner/:repo --input settings.json",
+        "GH_REPO=evanl666/tool gh api -X PATCH repos/{owner}/{repo} --input settings.json",
+        "gh api -X PATCH repos/{owner}/{repo} -f name=tool2 -f visibility=public",
+        "gh api -X PATCH repos/{owner}/{repo} -F archived=false -F private=false",
+        "gh api -X PATCH repos/{owner}/{repo} --field archived=false --field private=false",
+        "gh api -X PATCH repos/{owner}/{repo} --raw-field name=tool2 --raw-field visibility=public",
+        "gh api -X PATCH repos/{owner}/{repo} -f name=x -f visibility=public -f has_wiki=false",
+        "gh api -X PATCH repos/{owner}/{repo} -f security_and_analysis[x]=y -f visibility=public",
+    ],
+)
+async def test_a_change_of_visibility_on_another_card_is_public_after(tmp_path, line):
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
+    assert await asked(runtime, worker, "gh release create v1 -R evanl666/tool --notes x") is None
+    card = await allowed_once(harness, runtime, worker, line)
+    assert not policy.visibility_card(card["target"]["what"]), card["target"]["what"]
+    assert await asked(runtime, worker, line) is None
+    refused = await asked(runtime, worker, "gh release create v2 -R evanl666/tool --notes y")
+    assert refused and WAITING in refused, refused
+
+
+# What a line changes the visibility of, read (`{owner}/{repo}`, a variable, a body that may
+# hold it: "", counted on any card), apart from what it runs that the reader can't read (words
+# made up as it runs: counted only on a card for a change of visibility).
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        ("gh api -X PATCH repos/{owner}/{repo} --input settings.json", ({""}, False)),
+        ("gh api -X PATCH repos/{owner}/{repo} -f name=x -f visibility=public", ({""}, False)),
+        (
+            "gh repo edit $REPO --visibility public --accept-visibility-change-consequences",
+            ({""}, False),
+        ),
+        (
+            "xargs -I{} gh repo edit {} --visibility public "
+            "--accept-visibility-change-consequences <<< evanl666/tool",
+            ({""}, False),
+        ),
+        ("gh api -X PATCH repos/evanl666/tool --input settings.json", ({"evanl666/tool"}, False)),
+        ('eval "$(ssh-agent -s)" && git push origin main', (set(), True)),
+        ('sh -c "$CMD" && git push origin main', (set(), True)),
+        (
+            'bash -c "$(echo gh repo edit evanl666/tool --visibility public '
+            '--accept-visibility-change-consequences)"',
+            (set(), True),
+        ),
+        ("gh api graphql -F query=@mutation.graphql", (set(), True)),
+        (
+            "gh pr comment 7 -R acme/api --body 'Repo visibility: public after review'",
+            (set(), False),
+        ),
+    ],
+)
+def test_a_change_of_visibility_read_apart_from_what_the_line_makes_up(line, read):
+    assert policy.visibility_read(line) == read, line
 
 
 # P1-4 (Low): the hint to run the allowed command alone named it to a worker whose line only

@@ -13,9 +13,12 @@
   allowed through GitHub's full API URL, inside `sh -c` or `bash -c`, with `eval`, or through a
   program that runs gh for it (`uv run`, `npx`, `find -exec`…), still left a repository the
   worker's task created recorded as private, so its releases ran without asking. They ask you
-  again now. Where Chief of Staff can't tell which repository a card you allowed for a change of
-  visibility (or for a write to GitHub it can't read) changed, every one the worker's tasks
-  created counts as public.
+  again now. Where Chief of Staff reads a change of visibility but can't tell which repository
+  it is (gh's `{owner}/{repo}`, a repository in a variable, settings sent from a file), every one
+  the worker's tasks created counts as public once you allow its line, whatever the card was for.
+  Where it can't read the change (through a program like `uv run`, or in words the line makes up
+  as it runs), they count as public only when the card you allowed was for a change of
+  visibility or for a write to GitHub it can't read.
 - **A card closed because its command already ran says so.** An *Allow once* tapped on a card
   that was withdrawn meanwhile (the same command, allowed on another card, had just run) said
   "This draft was already handled."; it now says the same command already ran, and on which card.
