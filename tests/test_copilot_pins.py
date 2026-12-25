@@ -428,7 +428,8 @@ TOOL_SCHEMAS: dict[str, tuple[int, str]] = {
     "ask_session": (706, "9d28cb03a14fa235bbbd43fecd0aed807dd41851213dae53b61a44838639610d"),
     "ask_workspace": (1179, "b671e7e233c3536dd067b5567471879a2c2d4fa17a21a33ae0b65a15967a014c"),
     "assess_worker": (1286, "921119a4af034fe578ef48ebe1b1d226851e3a5627c915bf9629e9ee972c3926"),
-    "autopilot_log": (938, "b9055414497500abab85bae861d8df54d269e035b7cf41742bb0dfc9e80f2396"),
+    # 0.1.80: the commands Autopilot allowed for the owner (kind="allowed").
+    "autopilot_log": (947, "69e5309345c8c77b8ea81cbca0fc83fd054b959a0385e9e551c52c6de78d00d5"),
     "cancel_task": (723, "17ef9378f26658f13259418d5917fdf63834c069872edc2febc262f6a0bcf39d"),
     "check_back": (1530, "b4c5070acc72c860d4ff8040d51a1a15088ea88f477de6742e7086cd31cab555"),
     "check_prs": (770, "eb8697fa05c61ab54621ccc97b452a6068a385ac774664278d8af6d1ce291b5b"),

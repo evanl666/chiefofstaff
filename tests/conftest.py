@@ -35,7 +35,7 @@ from agent_paths import without_agents
 from copilot.tools import ToolInvocation
 from policy_oracle import owners_git_configuration
 
-from chiefofstaff import agentsetup, machine
+from chiefofstaff import agentsetup, machine, policy
 from chiefofstaff.backend import TESTED_CLI, Capabilities
 from chiefofstaff.bus import Bus
 from chiefofstaff.envelope import language
@@ -1011,6 +1011,26 @@ def codex_set_up(tmp_path_factory, monkeypatch):
     (CHIEFOFSTAFF_TEST_CODEX) use the owner's, for its sign-in."""
     if not os.environ.get("CHIEFOFSTAFF_TEST_CODEX"):
         monkeypatch.setenv("CODEX_HOME", str(tmp_path_factory.mktemp("codex-home")))
+
+
+@pytest.fixture(autouse=True)
+def card_reasons_classified(monkeypatch):
+    """Every reason the floor or Ask first holds a command for (policy.Gated.base) is one
+    policy.CARD_KINDS lists: the owner's own, or one Autopilot may allow (0.1.80). A test whose
+    card holds one it doesn't list fails, until it is listed."""
+    unlisted: list[str] = []
+    for name in ("gated", "asked_first"):
+        held = getattr(policy, name)
+
+        def listed(*args, held=held, **kwargs):
+            found = held(*args, **kwargs)
+            if isinstance(found, policy.Gated) and policy.card_kind(found.base) is None:
+                unlisted.append(found.base)
+            return found
+
+        monkeypatch.setattr(policy, name, listed)
+    yield
+    assert not unlisted, f"Not in policy.CARD_KINDS: {sorted(set(unlisted))}"
 
 
 @pytest.fixture(autouse=True)

@@ -1,0 +1,560 @@
+"""Autopilot answers a worker's command card for the owner (0.1.80, the owner's call of Dec 25: "I
+turned on Autopilot, yet a card still waited for me"). While it is on, it allows a worker's card
+itself, with the owner's own Allow once, but where the card holds one of the checks that protect
+the owner (a push to a default branch or a force push, what goes out in their voice, a repository
+deleted, their tokens and credentials, their own files, publishing and going public, their home
+folder): that waits for them, as before. *While you were away* lists each command it allowed and
+each card it left."""
+
+import ast
+import re
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from conftest import Harness, settle
+from test_autopilot_answers import on
+from test_gh_tiers import WAITING, cards, published, spawn, told
+
+from chiefofstaff import policy
+from chiefofstaff.models import DraftDecision, Settings
+
+# The owner's case (Dec 25, 12:39): a watch that reads Slack, asking first, checking the network.
+OWNERS_CURL = (
+    'curl -s -m 8 -o /dev/null -w "%{http_code}\\n" https://slack.com/api/api.test; '
+    "ls /Users/evan/.local/share/uv/tools/chiefofstaff/bin/python 2>&1"
+)
+SLACK_URLS = ["https://slack.com/api/api.test"]
+
+
+async def started(tmp_path, *, yolo=True, slack=False, autopilot=True, **settings):
+    """A worker of the owner's ("Watch for you") on a project of theirs, on its own (`yolo`) or
+    asking first, reading Slack or not; Autopilot on, until turned off (`autopilot`)."""
+    api = published(tmp_path, "api")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(api)], worker_yolo=yolo))
+    runtime = await harness.connect()
+    info = await spawn(runtime, harness.router_id, title="Watch for you", instructions="x",
+                       project=str(api), isolate=True)  # fmt: skip
+    worker = info["session_id"]
+    if slack:
+        harness.store.execute("UPDATE sessions SET slack=1 WHERE id=?", (worker,))
+    if autopilot:
+        await on(runtime, **settings)
+    await settle(runtime)
+    return harness, runtime, worker
+
+
+async def asked(runtime, worker: str, command: str, urls=()) -> str | None:
+    """Events.on_permission's word on a worker's command: None when it runs."""
+    request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=list(urls))
+    decision = await runtime.events.on_permission(request, {"session_id": worker})
+    return decision.feedback if decision.kind == "reject" else None
+
+
+def command_cards(harness, worker: str) -> list[dict]:
+    return [
+        draft
+        for status in ("pending", "answered", "rejected")
+        for draft in harness.store.drafts(status)
+        if draft["kind"] == "command" and draft["session_id"] == worker
+    ]
+
+
+def entries(runtime, *kinds) -> list[dict]:
+    return runtime.autopilot.book.entries(kinds=kinds)
+
+
+def away(runtime) -> dict[str, list[str]]:
+    """*While you were away* for the run on now: each group's rows."""
+    run = runtime.autopilot.book.runs(1)[0]
+    _, card = runtime.autopilot.summary(run)
+    return {group["name"]: [row["text"] for row in group["rows"]] for group in card["groups"]}
+
+
+async def test_the_owners_case_a_slack_readers_network_card_is_allowed_for_them(tmp_path):
+    """The card that waited for the owner with Autopilot on (Dec 25): Autopilot allows it with
+    their own Allow once (the worker told so, once, within half an hour), records it, and *While
+    you were away* lists it: the worker, the command, the card's reason, allowed by Autopilot."""
+    harness, runtime, worker = await started(tmp_path, slack=True)
+    refused = await asked(runtime, worker, OWNERS_CURL, SLACK_URLS)
+    assert refused and "network access from a worker that can read Slack" in refused, refused
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert card["status"] == "answered", "allowed for the owner, not left waiting for them"
+    assert card["outcome"] == "Allowed once by Autopilot."
+    assert cards(harness, worker) == [], "nothing under Needs you"
+    assert told(harness, worker, "Autopilot allowed for the owner, who is away: `curl -s -m 8")
+    assert await asked(runtime, worker, OWNERS_CURL, SLACK_URLS) is None, "it runs, once"
+    again = await asked(runtime, worker, OWNERS_CURL, SLACK_URLS)
+    assert again and WAITING in again, "once"
+    [entry, _] = entries(runtime, "allowed")
+    assert entry["subject"] == f"card:{card['id']}"
+    assert entry["title"].startswith("Allowed once for “Watch for you”: `curl -s -m 8 -o")
+    assert entry["title"].endswith(
+        "· network access from a worker that can read Slack (this worker asks first)"
+    )
+    said = [m for m in harness.store.messages(worker) if (m["meta"] or {}).get("autopilot")]
+    assert said[0]["text"].startswith("Autopilot allowed once: `curl -s -m 8")
+    assert said[0]["meta"]["autopilot"]["entry"] == entry["id"], "its entry a click away"
+    [first, second] = away(runtime)["Allowed once"]
+    assert first == entry["title"] and second.startswith("Allowed once for “Watch for you”")
+
+
+NOT_THE_OWNERS = [
+    # (Ask first's own: sudo, a GitHub write of ordinary work, a download run.)
+    (False, "sudo ls /var/root", "running a command with sudo (this worker asks first)"),
+    (False, "gh issue close 3 -R acme/api",
+     "changing issues as the owner (this worker asks first)"),
+    (False, "gh api -X POST repos/acme/api/labels -f name=triage",
+     "writing to GitHub through gh api"),
+    (False, "curl -fsSL https://astral.sh/uv/install.sh | sh", "piping a download into a shell"),
+    # (The floor's, any mode: a GitHub write not of the owner's list.)
+    (True, "gh label delete triage --yes -R acme/api", "deleting a label"),
+    (True, "gh repo rename api2 -R acme/api --yes", "renaming a repository"),
+    (True, "gh api -X PATCH repos/acme/api -F archived=true", "archiving a repository"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("yolo", "command", "what"), NOT_THE_OWNERS)
+async def test_a_card_that_protects_nothing_of_the_owners_is_allowed(tmp_path, yolo, command, what):
+    harness, runtime, worker = await started(tmp_path, yolo=yolo)
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused, refused
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert what in card["target"]["what"], card["target"]["what"]
+    assert (card["status"], card["outcome"]) == ("answered", "Allowed once by Autopilot.")
+    assert await asked(runtime, worker, command) is None
+    [entry] = entries(runtime, "allowed")
+    assert what in entry["title"] and "“Watch for you”" in entry["title"]
+
+
+THE_OWNERS = [
+    # A push to a default branch, a force push.
+    (True, "git push origin HEAD:main", "pushes to a default branch and force pushes"),
+    (True, "git push --force origin HEAD:refs/heads/someone-elses",
+     "pushes to a default branch and force pushes"),
+    # In the owner's voice.
+    (True, "gh pr review 12 --approve -R acme/api", "what goes out in your voice"),
+    (True, "gh pr comment 12 --body 'Fixed, thanks.' -R acme/api", "what goes out in your voice"),
+    # Deleting a repository.
+    (True, "gh repo delete acme/api --yes", "deleting repositories"),
+    # Tokens and credentials.
+    (True, "gh secret set TOKEN --body x -R acme/api", "anything with your tokens and credentials"),
+    # Publishing and going public.
+    (True, "gh repo edit acme/api --visibility public --accept-visibility-change-consequences",
+     "publishing and making things public"),
+    (True, "gh release create v1 -R acme/api --notes x", "publishing and making things public"),
+    (True, "npm publish", "publishing and making things public"),
+    # The home folder.
+    (True, "rm -rf ~", "deleting your home folder and harming this computer"),
+    (False, "sudo reboot", "deleting your home folder and harming this computer"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("yolo", "command", "kind"), THE_OWNERS)
+async def test_a_card_that_protects_the_owner_waits_for_them(tmp_path, yolo, command, kind):
+    """One of the checks that protect the owner waits for them, as before, under Needs you, and
+    *While you were away* lists it with what it left them, saying why."""
+    harness, runtime, worker = await started(tmp_path, yolo=yolo)
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused, refused
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["status"] == "pending", "theirs"
+    assert entries(runtime, "allowed") == []
+    assert await asked(runtime, worker, command), "still refused"
+    [entry] = entries(runtime, "parked")
+    assert entry["subject"] == f"card:{card['id']}"
+    assert entry["title"].endswith(f"for “Watch for you”: only you can allow {kind}")
+    why = runtime.snapshot()["autopilot"]["set_aside"][card["id"]]
+    assert why == f"only you can allow {kind}", "under its card in Needs you"
+    [left] = away(runtime)["Waiting for you"]
+    assert left == entry["title"].removeprefix("Set aside ")
+
+
+HIDDEN = [
+    # A push after what Autopilot may allow, in one line: the card names the first.
+    ("gh label delete triage --yes -R acme/api && git push origin HEAD:main", "deleting a label",
+     "pushes to a default branch and force pushes"),
+    # A change of visibility after a rename in one write (0.1.79 RC3's R3-1 shape).
+    ("gh api -X PATCH repos/acme/api -f name=api2 -f visibility=public", "renaming a repository",
+     "publishing and making things public"),
+    # A comment after a deletion in one GraphQL document.
+    ("gh api graphql -f query='mutation { a: deleteIssue(input: {issueId: \"I_1\"}) "
+     "{ clientMutationId } b: addComment(input: {subjectId: \"I_2\", body: \"Done\"}) "
+     "{ clientMutationId } }'", "deleting an issue", "what goes out in your voice"),
+    # A home folder deleted after sudo, asking first (Ask first names sudo).
+    ("sudo true; shutdown -h now", "sudo", "deleting your home folder and harming this computer"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("command", "what", "kind"), HIDDEN)
+async def test_a_card_whose_line_holds_more_than_its_reason_waits(tmp_path, command, what, kind):
+    """A card names the first thing its line waits for; its OK would let all of it through. One
+    whose line holds something of the owner's after that waits for them, saying what."""
+    harness, runtime, worker = await started(tmp_path, yolo=what != "sudo")
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused, refused
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["status"] == "pending" and what in card["target"]["what"], card
+    assert entries(runtime, "allowed") == []
+    assert await asked(runtime, worker, command), "still refused"
+    [entry] = entries(runtime, "parked")
+    assert entry["title"].endswith(f": only you can allow {kind}"), entry["title"]
+
+
+TOOLS = ("create_pull_request", "add_issue_comment")
+
+
+async def requested(runtime, worker: str, **request) -> str | None:
+    """Events.on_permission's word on a worker's other request (an MCP call, a write)."""
+    decision = await runtime.events.on_permission(
+        SimpleNamespace(**request), {"session_id": worker}
+    )
+    return decision.feedback if decision.kind == "reject" else None
+
+
+async def test_an_mcp_call_or_a_write_is_allowed_unless_it_protects_the_owner(tmp_path):
+    """Cards for GitHub's MCP server and for writes too: a pull request opened while the worker
+    asks first is allowed; a comment as the owner, and a write outside its folders, wait."""
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    github = {"kind": "mcp", "server_name": policy.GITHUB_MCP, "read_only": False}
+    opened = {
+        **github,
+        "tool_name": "create_pull_request",
+        "args": {"owner": "acme", "repo": "api", "title": "Fix", "head": "x", "base": "y"},
+    }
+    commented = {
+        **github,
+        "tool_name": "add_issue_comment",
+        "args": {"owner": "acme", "repo": "api", "issue_number": 3, "body": "Done"},
+    }
+    hosts = {"kind": "write", "file_name": "/etc/hosts", "resolved_path": "/etc/hosts"}
+    for request in (opened, commented, hosts):
+        assert await requested(runtime, worker, **request), request
+    await settle(runtime)
+    found = {card["target"].get("tool") or card["target"]["kind"]: card
+             for card in command_cards(harness, worker)}  # fmt: skip
+    allowed, comment, write = (found[key] for key in (*TOOLS, "write"))
+    assert allowed["outcome"] == "Allowed once by Autopilot.", allowed
+    assert await requested(runtime, worker, **opened) is None, "it runs"
+    assert (comment["status"], write["status"]) == ("pending", "pending")
+    assert comment["target"]["owners"] == "what goes out in your voice"
+    assert write["target"]["owners"] == "changes to your own files"
+    assert len(entries(runtime, "parked")) == 2
+
+
+async def test_autopilots_ok_lets_through_nothing_only_the_owner_allows(tmp_path):
+    """Autopilot's OK of a command lifts only what it may allow, however the command reads once
+    it was given (a branch switched, a repository's word changed): what only the owner allows is
+    held as without it, on a card of its own for them. Their own OK lets it run."""
+    harness, runtime, worker = await started(tmp_path)
+    command = "git push origin HEAD:main"
+    row = harness.store.session(worker)
+    runtime.approvals.grant(worker, command, row["cwd"], "d-autopilot", by="autopilot")
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused, refused
+    [card] = cards(harness, worker)
+    assert card["target"]["owners"] == "pushes to a default branch and force pushes"
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    assert told(harness, worker, f"The owner allowed: `{command}`. Run it now.")
+    assert await asked(runtime, worker, command) is None, "the owner's own OK first"
+
+
+async def test_a_card_waiting_from_before_the_run_is_allowed_as_it_starts(tmp_path):
+    harness, runtime, worker = await started(tmp_path, yolo=False, autopilot=False)
+    old = runtime.store.settings()
+    new = old.model_copy(update={"autopilot": True})
+    runtime.store.save_settings(new)
+    await runtime.settings_changed(old, new)  # (The line ticked; no run yet.)
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    await runtime.autopilot.start(None, by="home")
+    await settle(runtime)
+    assert harness.store.draft(card["id"])["outcome"] == "Allowed once by Autopilot."
+    assert await asked(runtime, worker, "sudo ls /var/root") is None
+
+
+async def test_with_todays_credits_used_a_card_waits_until_there_are_more(tmp_path):
+    harness, runtime, worker = await started(tmp_path, yolo=False, autopilot_credits=1)
+    runtime.autopilot.spend(1)
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    why = runtime.snapshot()["autopilot"]["set_aside"][card["id"]]
+    assert why == "today's credits for Autopilot are used"
+    await runtime.autopilot.tick()
+    assert cards(harness, worker) == [card], "while they are used"
+    day = harness.store.keys("autopilot:spent:")[0]
+    harness.store.set(day, "0")  # (A new day.)
+    await runtime.autopilot.tick()
+    await settle(runtime)
+    assert harness.store.draft(card["id"])["outcome"] == "Allowed once by Autopilot."
+
+
+async def test_a_worker_outside_its_projects_keeps_its_card_for_the_owner(tmp_path):
+    harness, runtime, worker = await started(tmp_path, yolo=False, autopilot_repos=["acme/web"])
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["status"] == "pending"
+    assert entries(runtime, "allowed", "parked") == [], "not Autopilot's"
+
+
+async def test_the_owners_answer_after_autopilots_says_it_allowed_it(tmp_path):
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    with pytest.raises(ValueError, match=re.escape("Autopilot allowed it once for you.")):
+        await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+
+
+async def test_while_autopilot_is_off_every_card_waits_as_before(tmp_path):
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    await runtime.autopilot.stop(by="you", why="test")
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["status"] == "pending"
+
+
+# The classification (policy.CARD_KINDS): every reason the floor and Ask first can hold a card's
+# command for is the owner's (a KIND_ phrase) or one Autopilot may allow (""); one it doesn't list
+# is the owner's. A new one must be listed: these fail until it is (and so does any test whose
+# card holds one not listed: conftest's card_reasons_classified).
+POLICY = Path(policy.__file__)
+KINDS = {value for name, value in vars(policy).items() if name.startswith("KIND_")}
+# What wraps a reason (the gh command or MCP tool that holds it, what can't be confirmed): read
+# for the reason it is given.
+WRAPPERS = frozenset({"gh_held", "tool_held", "unconfirmed", "worded"})
+# A function whose every return is a reason.
+SOURCES = frozenset({"release_unsaid", "published", "home_deleted"})
+# Where a card's reason comes from a local or a parameter: its function, and what gives it.
+FED = {
+    "api_write_refusal": "API_SAYS",
+    "own_pr_or": "its callers' reasons",
+    "owner_cards": "published, home_deleted",
+    "permission_denial": "shell_denial",
+}
+
+
+def classified(text: str) -> bool:
+    return policy.card_kind(text) is not None
+
+
+def module_tree() -> ast.Module:
+    return ast.parse(POLICY.read_text())
+
+
+def functions(tree: ast.Module) -> dict[str, ast.FunctionDef]:
+    return {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+
+
+def rendered(node: ast.JoinedStr) -> str:
+    """An f-string's text, what it fills in as "x" (a module constant as itself)."""
+    parts = []
+    for value in node.values:
+        if isinstance(value, ast.Constant):
+            parts.append(str(value.value))
+        elif isinstance(value, ast.FormattedValue) and isinstance(value.value, ast.Name):
+            found = getattr(policy, value.value.id, None)
+            parts.append(found if isinstance(found, str) else "x")
+        else:
+            parts.append("x")
+    return "".join(parts)
+
+
+def reasons_in(node: ast.AST, defined: dict[str, ast.FunctionDef]) -> tuple[set[str], list[str]]:
+    """The module-level names a reason is made of (through WRAPPERS and SOURCES), and its text
+    written in place there."""
+    names: set[str] = set()
+    written: list[str] = []
+
+    def walk(item: ast.AST):
+        if isinstance(item, ast.Name):
+            if hasattr(policy, item.id) and not callable(getattr(policy, item.id)):
+                names.add(item.id)
+        elif isinstance(item, ast.Constant) and isinstance(item.value, str):
+            written.append(item.value)
+        elif isinstance(item, ast.JoinedStr):
+            written.append(rendered(item))
+        elif isinstance(item, ast.IfExp):
+            walk(item.body)
+            walk(item.orelse)
+        elif isinstance(item, ast.BoolOp):
+            for value in item.values:
+                walk(value)
+        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Attribute):
+            walk(item.func.value)  # (`X.format(…)`, `X.get(…)`: X; what fills it in is not it.)
+        elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name):
+            if item.func.id in WRAPPERS:
+                walk(item.args[-1])
+            elif item.func.id in SOURCES:
+                for found in ast.walk(defined[item.func.id]):
+                    if isinstance(found, ast.Return) and found.value is not None:
+                        walk(found.value)
+
+    walk(node)
+    return names, written
+
+
+def held_calls(tree: ast.Module) -> list[tuple[str, int, ast.expr]]:
+    """Every gated(…) and asked_first(…) in policy.py: its function (the innermost), its line,
+    its reason."""
+    found = {}
+    every = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+    for function in every:
+        for node in ast.walk(function):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Name)
+                and node.func.id in {"gated", "asked_first"}
+                and node.args
+            ):
+                found[node.lineno] = (function.name, node.lineno, node.args[0])
+    return list(found.values())
+
+
+def test_every_reason_a_card_can_hold_is_classified():
+    tree = module_tree()
+    defined = functions(tree)
+    calls = held_calls(tree)
+    assert len(calls) > 50, "every site found"
+    unread = set()
+    for function, line, reason in calls:
+        names, written = reasons_in(reason, defined)
+        for text in written:
+            assert classified(text), f"policy.py:{line}: “{text}” isn't in policy.CARD_KINDS"
+        for name in names:
+            value = getattr(policy, name)
+            values = value.values() if isinstance(value, dict) else [value]
+            for text in values:
+                assert isinstance(text, str) and classified(text), f"policy.py:{line}: {name}"
+        if not names and not written:
+            unread.add(function)
+    assert unread == set(FED), "a reason from a local or a parameter: say what gives it (FED)"
+
+
+def test_the_reasons_a_local_is_given_are_classified():
+    tree = module_tree()
+    defined = functions(tree)
+    for _, _, said in policy.API_SAYS:
+        assert classified(said), said
+    for node in ast.walk(tree):  # (own_pr_or's callers.)
+        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "own_pr_or":
+            assert classified(getattr(policy, node.args[1].id)), ast.unparse(node)
+    for source in ("published", "home_deleted"):
+        returned = [
+            found.value for found in ast.walk(defined[source])
+            if isinstance(found, ast.Return) and found.value is not None
+        ]  # fmt: skip
+        named = set().union(*(reasons_in(value, defined)[0] for value in returned))
+        assert named and all(classified(getattr(policy, name)) for name in named), source
+    # Ask first's: each of its checks (but a line it refuses as written), and what else it says.
+    asks = [reason for _, reason in policy.DANGEROUS if reason not in policy.ASK_FIRST_PLAIN]
+    for reason in asks:
+        assert classified(reason), reason
+    for found in ast.walk(defined["shell_denial"]):
+        if isinstance(found, ast.Return) and found.value is not None:
+            names, written = reasons_in(found.value, defined)
+            for text in written:
+                assert classified(text), f"shell_denial: “{text}”"
+            for name in names:
+                value = getattr(policy, name)
+                assert value in policy.ASK_FIRST_PLAIN or classified(value), name
+
+
+def test_every_family_of_reasons_is_classified():
+    for family in (policy.GH_SAYS, policy.GQL_SAYS):
+        for key, said in family.items():
+            assert classified(said), key
+
+
+def value_of(node: ast.expr | None):
+    """What the table's key or kind is: a constant of policy's, one of its families' (GH_SAYS,
+    GQL_SAYS), or text."""
+    if isinstance(node, ast.Constant):
+        return node.value
+    if isinstance(node, ast.Name):
+        return getattr(policy, node.id)
+    if isinstance(node, ast.Subscript):
+        return value_of(node.value)[ast.literal_eval(node.slice)]
+    raise AssertionError(f"read as it is listed: {ast.unparse(node) if node else node}")
+
+
+def test_the_table_says_each_reason_once_and_in_the_owners_words():
+    """One kind per reason (a reason listed twice, the same), each one of the owner's list or
+    "" (Autopilot may allow it); every one of the owner's list is there."""
+    table = next(
+        node.value for node in module_tree().body
+        if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "CARD_KINDS"
+    )  # fmt: skip
+    assert isinstance(table, ast.Dict)
+    seen: dict[str, str] = {}
+    for key, value in zip(table.keys, table.values, strict=True):
+        text, kind = value_of(key), value_of(value)
+        assert seen.setdefault(text, kind) == kind, f"“{text}” twice, two kinds"
+        assert kind in KINDS | {""}, kind
+    assert set(seen.values()) == (KINDS - {policy.KIND_UNKNOWN}) | {""}
+
+
+@pytest.mark.parametrize(
+    ("reason", "kind"),
+    [
+        (policy.PR_EDITED.format(label="acme/api#12"), policy.KIND_VOICE),
+        (policy.BRANCH_DELETED.format(label="acme/api#12"), ""),
+        (policy.GH_API_WRITE.format(what="DELETE repos/acme/api/x"), policy.KIND_UNREAD),
+        (policy.worded("`gh repo edit`: anything at all", policy.DEFAULT_BRANCH), policy.KIND_PUSH),
+        ("a reason no one wrote yet", None),
+        ("", None),
+    ],
+)
+def test_a_reason_is_read_by_what_it_is(reason, kind):
+    assert policy.card_kind(getattr(reason, "base", "") or reason) == kind
+
+
+@pytest.mark.parametrize(
+    ("command", "base"),
+    [
+        ("gh gist create 'closing a PR and deleting its branch (x)'", ("gist", None)),
+        ("gh label delete 'deleting a repository' --yes -R acme/api", ("label", "delete")),
+    ],
+)
+def test_a_cards_kind_is_what_its_command_does_never_its_words(tmp_path, command, base):
+    """What a card holds a command for is read from the reason the floor gives it (its base:
+    what gh's command does), never from the card's words, which hold the worker's."""
+    row = {"role": "worker", "slack": 0, "cwd": str(tmp_path)}
+    request = SimpleNamespace(kind="shell", full_command_text=command)
+    reason = policy.floor_denial(row, request, ("main",))
+    assert isinstance(reason, policy.Gated) and reason.reason.startswith("`gh "), reason
+    assert reason.base == policy.GH_SAYS[base]
+
+
+def test_autopilots_reading_lifts_only_what_it_may_allow(tmp_path):
+    """Its OK read (policy.OWNERS_ONLY): a check it may allow lets the line through, one of the
+    owner's holds, wherever it is in the line or the write."""
+    row = {"role": "worker", "slack": 0, "cwd": str(tmp_path)}
+
+    def held(command: str) -> str | None:
+        request = SimpleNamespace(kind="shell", full_command_text=command)
+        token = policy.OWNERS_ONLY.set(True)
+        try:
+            return policy.floor_denial(row, request, ("main",))
+        finally:
+            policy.OWNERS_ONLY.reset(token)
+
+    assert held("gh label delete triage --yes -R acme/api") is None
+    assert held("gh api -X PATCH repos/acme/api -f name=api2") is None
+    for command in (
+        HIDDEN[1][0],
+        HIDDEN[2][0],
+        "gh label delete x -R acme/api && gh repo delete a/b",
+    ):
+        found = held(command)
+        assert isinstance(found, policy.Gated), command
+        assert policy.card_kind(found.base) not in {"", None}, (command, found.base)

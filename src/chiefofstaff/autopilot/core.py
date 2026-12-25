@@ -44,6 +44,7 @@ from .logbook import (
     Logbook,
 )
 from .origin import Origins
+from .permissions import Permissions
 from .results import Results
 
 if TYPE_CHECKING:
@@ -54,7 +55,7 @@ logger = logging.getLogger(__name__)
 # The version of its rules, in each run's row and entries.
 RULES = "p1"
 # What counts as done for the owner (the header's *4 done*): its actions, not its parks.
-ACTIONS = ("answered", "decided", "accepted", "released", "nudged", "picked-folder")
+ACTIONS = ("answered", "decided", "accepted", "released", "nudged", "picked-folder", "allowed")
 # Said of anything done while the line is unticked.
 OFF_WORDS = "Autopilot is off: tick it in Settings → General first."
 
@@ -64,8 +65,8 @@ class AutopilotLog(BaseModel):
     until: str = Field(default="", description="ISO time or date to end at (default: now)")
     kind: str = Field(
         default="",
-        description="Only these: answered, decided, accepted, released, nudged, parked, "
-        "not-done, after, started, ended (comma separated)",
+        description="Only these: answered, decided, allowed, accepted, released, nudged, "
+        "parked, not-done, after, started, ended (comma separated)",
     )
 
 
@@ -214,7 +215,7 @@ def said_receipts(done: dict) -> str:
     return ", ".join(parts) or "nothing more"
 
 
-class Autopilot(Answers, Results):
+class Autopilot(Answers, Results, Permissions):
     """The switch and its runs, the outbox, and the hooks (inert while the line is unticked)."""
 
     def __init__(self, runtime: Runtime):
@@ -370,6 +371,8 @@ class Autopilot(Answers, Results):
                     self.book.generation(),
                 )  # fmt: skip
         self.runtime.background(self.dispatch())
+        # Commands waiting for the owner from before it was on: its to allow now, or theirs.
+        self.runtime.background(self.check_commands())
         self.runtime.publish_state()
         return self.state()
 
@@ -763,8 +766,9 @@ class Autopilot(Answers, Results):
 
     async def tick(self):
         """Periodic: a run at its end ends; what is queued goes out; questions are judged,
-        results verified, stalled work nudged. Never waits for a judgment, a verification or a
-        delivery: each is a job of its own (one at a time), so no other periodic job waits."""
+        results verified, stalled work nudged, commands waiting allowed or left for the owner.
+        Never waits for a judgment, a verification or a delivery: each is a job of its own (one
+        at a time), so no other periodic job waits."""
         if not self.ticked:
             return
         run = self.run()
@@ -778,6 +782,7 @@ class Autopilot(Answers, Results):
                 self.runtime.background(self.question_pass())
             await self.check_results()
             await self.check_stalled()
+            await self.check_commands()
 
     async def question_pass(self):
         """One pass over the questions waiting for the owner (check_questions), off the

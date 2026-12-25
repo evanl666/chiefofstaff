@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 from copilot.generated.rpc import PermissionDecisionApproveOnce, PermissionDecisionReject
 
 from . import agents, prompts, receipts, settings_guard, threads
+from .approvals import AUTOPILOT
 from .autopilot.origin import CARRIED
 from .backend import ASKS_FIRST, COPILOT_AGENT, running_background, stop_background
 from .blocked import CALLS_KEPT, filtered_call
@@ -36,6 +37,7 @@ from .policy import (
     OWNERS_CHECKOUT,
     OWNERS_CHECKOUT_ASK,
     OWNERS_CHECKOUT_TREE,
+    OWNERS_ONLY,
     SLACK_POST,
     TOO_COMPLEX,
     TOO_LONG,
@@ -1861,12 +1863,21 @@ class Events:
             f"A Copilot plugin hook failed; the session goes on. {message}{hint}",
         )
 
-    async def denial(self, row: dict, request: Any, lifted: bool = False) -> str | None:
+    async def denial(
+        self, row: dict, request: Any, lifted: bool = False, *, owners: bool = False
+    ) -> str | None:
         """Why a session may not do this (policy.permission_denial; `lifted`: the owner allowed
-        this very request). A worker's own work runs as the floor, which read the request first,
-        lets it (OwnWork: the PRs its tasks opened, the repositories they created). A shell
-        command's check reads the whole line and may ask git: it runs aside, never holding up
-        the rest (every session's events, the page, Slack)."""
+        this very request; `owners`: Autopilot did, which lets through only what it may allow,
+        policy.OWNERS_ONLY). A worker's own work runs as the floor, which read the request
+        first, lets it (OwnWork: the PRs its tasks opened, the repositories they created). A
+        shell command's check reads the whole line and may ask git: it runs aside, never holding
+        up the rest (every session's events, the page, Slack)."""
+        if owners and not OWNERS_ONLY.get():
+            token = OWNERS_ONLY.set(True)
+            try:
+                return await self.denial(row, request, lifted)
+            finally:
+                OWNERS_ONLY.reset(token)
         writable = self.workspaces.writes(row)
         own = None
         if row["role"] == WORKER:
@@ -1877,14 +1888,30 @@ class Events:
             return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
         return permission_denial(row, request, writable, lifted, own)
 
-    async def floor(self, row: dict, request: Any, lifted: bool = False) -> str | None:
+    async def floor(
+        self,
+        row: dict,
+        request: Any,
+        lifted: bool = False,
+        *,
+        owners: bool = False,
+        record: bool = True,
+    ) -> str | None:
         """What no worker does as the owner as it is, yolo or not (policy.floor_denial; a Gated
-        refusal waits for their OK; `lifted`: they gave it for this very request): its own
+        refusal waits for their OK; `lifted`: they gave it for this very request; `owners`:
+        Autopilot did, which lets through only what it may allow, policy.OWNERS_ONLY; `record`:
+        False for a reading only, which keeps no repository as new, new_repos): its own
         branches are its checkouts', and those it made itself in its own folders (its workspace,
         its checkouts but shared ones), read when a check needs them; its own repositories,
         those its tasks created that GitHub confirmed (asked as the floor wants to know:
         confirm_claims), and the new ones GitHub says have no branch but its own (repo_facts).
         A check that may ask git (a push's branch) runs aside, as denial's."""
+        if owners and not OWNERS_ONLY.get():
+            token = OWNERS_ONLY.set(True)
+            try:
+                return await self.floor(row, request, lifted, record=record)
+            finally:
+                OWNERS_ONLY.reset(token)
         if row["role"] != WORKER:
             return None
         mine = [c for c in self.workspaces.checkouts(row) if not c.get("shared")]
@@ -1947,7 +1974,7 @@ class Events:
                 repos = {**repos, **confirmed}
                 known = {**found, **{r: {**found.get(r, {}), **f} for r, f in facts.items()}}
                 reason = await check(known, repos)
-                if reason is None:
+                if reason is None and record:
                     self.new_repos(row, found, own)
         if mcp and reason and reason.startswith(SLACK_POST):
             if self.runtime.special(row) == "messenger":
@@ -2242,7 +2269,10 @@ class Events:
         if grant is None and not stepping:
             # Or that command, with a check of its own after it that runs at once (P-1a).
             grant = await self.runtime.approvals.extended(row, request)
-        lifted = grant is not None
+        # Autopilot's OK of it, for the owner (0.1.80): only what Autopilot may allow is lifted;
+        # what only the owner allows holds as without it (policy.OWNERS_ONLY), on a card of its own.
+        owners = (grant or {}).get("by") == AUTOPILOT
+        lifted = grant is not None and not owners
         if (
             (reason := await self.write_denial(row, request))
             or (reason := private_denial(request, self.runtime.private_folders()))
@@ -2250,8 +2280,11 @@ class Events:
             or (reason := self.runtime.forks.refused_write(row, request))
             or (reason := settings_write(row, request, self.runtime.held_run_files(row)))
             or (stepping and (reason := self.runtime.shepherd.denial(row, request)))
-            or (reason := await self.floor(row, request, lifted))
-            or (not self.runtime.yolo(row) and (reason := await self.denial(row, request, lifted)))
+            or (reason := await self.floor(row, request, lifted, owners=owners))
+            or (
+                not self.runtime.yolo(row)
+                and (reason := await self.denial(row, request, lifted, owners=owners))
+            )
         ):
             if stepping and (reason in OWNERS_CHECKOUTS or reason.startswith(OWNERS_TREE)):
                 # A shepherd step: never a copy of the owner's checkout, nor its worker's

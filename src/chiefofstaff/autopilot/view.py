@@ -14,7 +14,7 @@ if TYPE_CHECKING:
     from .core import Autopilot
 
 # Shown as actions (one line each); the rest are states of them, or of the run.
-SHOWN = ("answered", "decided", "repeated", "accepted", "released", "nudged", PARKED,
+SHOWN = ("answered", "decided", "allowed", "repeated", "accepted", "released", "nudged", PARKED,
          "not-done", "stopping", "handed-back")  # fmt: skip
 STATES = {"withdrawn": "withdrawn", "undone": "undone", "unknown": "not known whether it went "
           "out", "done": "done", "failed": "failed"}  # fmt: skip

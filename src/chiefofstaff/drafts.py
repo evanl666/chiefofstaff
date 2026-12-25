@@ -2411,16 +2411,20 @@ class Drafts:
         said: str = "",
         display: str = "",
         reason: str = "",
+        meta: dict | None = None,
     ):
         """`said`: the owner's own words in it (what to change): answered in their language.
         `display`: the line its chat shows the owner (else the text the session gets).
         `reason`: the owner's reason for what they did with it. Either makes it an instruction
-        (E145: a report written before it reached the worker is told so)."""
+        (E145: a report written before it reached the worker is told so). `meta`: on that line
+        (Autopilot's answer for the owner says so: approvals.py)."""
         row = self.store.find_session(draft["session_id"])
         if not row or row["closed_at"]:
             return
         display = display or text
         ordered = {"owner_said": True} if (said.strip() or reason.strip()) else None
+        if meta:
+            ordered = {**(ordered or {}), **meta}
         task = self.task_of(draft)
         if (
             not wake

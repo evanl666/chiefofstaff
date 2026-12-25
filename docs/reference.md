@@ -1243,9 +1243,22 @@ and the sidebar *Autopilot until 6:00 PM*.
   *Reply…*). If Chief of Staff restarts meanwhile, the card is yours (*Set aside: Chief of Staff
   restarted before Autopilot decided*).
 - **What waits for you**, saying why: what nothing you said settles (*Set aside: nothing you
-  said settles it*), a recommendation alone, any permission (pushing, publishing, deleting,
-  merging, commenting…), and anything irreversible or outside this computer (a migration, a
-  release).
+  said settles it*), a recommendation alone, a permission that protects you (below), and
+  anything irreversible or outside this computer (a migration, a release).
+- **It allows a worker's command for you.** A command that waits on an *Allow once?* card is
+  allowed once, as your own *Allow once* would (it runs once, within half an hour), and the
+  worker's chat says *Autopilot allowed once: …*. Its OK lets through only what Autopilot may
+  allow, however the command reads when it runs. The permissions that protect you wait for you,
+  saying why (*Set aside: only you can allow pushes to a default branch and force pushes*): a
+  push to a default branch or a force push; anything posted as you (a comment, reply, review or
+  approval, on GitHub or Slack); deleting a repository; your tokens and credentials (secrets,
+  keys, gh's sign-in); your own files (your checkouts, your home folder's dotfiles, anything
+  outside the worker's folders); publishing and making something public (a release in a public
+  repository, a repository made public, a package, a gist); deleting your home folder and the
+  like on your computer; and what Chief of Staff can't read. So does a command whose line holds
+  one of them anywhere, a card from before Autopilot could read it, and every card once today's
+  credits are used. What the floor refuses outright (your credentials printed, a line it can't
+  read) stays refused.
 - **A result is accepted only after its own run of the task's checks**: at the exact commit, in a
   private copy, offline (no network, credentials or keychain), with only the dependencies already
   there (workers' shared caches, filled from yours), the tree checked before and after.
@@ -1298,7 +1311,8 @@ the limit it stops for the day and says so.
 
 **When it ends**, one card at the end of the Router's chat, *While you were away*, says what it
 did and left you: each row opens its entry in the record, with *Undo* on an acceptance and
-*Change* on a decision, and *then:* what the worker did next. A daily or Focus summary due during
+*Change* on a decision, and *then:* what the worker did next. *Allowed once* lists each command
+it allowed: the worker, the command, and why its card asked. A daily or Focus summary due during
 a run of a day or less is folded in; a longer run gets its part in each daily summary. *Handled
 for you* gets one row per run.
 

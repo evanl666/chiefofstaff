@@ -17,12 +17,18 @@ settled (P-1b). The worker is told it may run it now, and the owner's chat says 
 allowed. Don't allow tells it so (a closed worker, with its next message: not reopened to hear a
 no), and the same command asks no more for half an hour. Never a dead end for the owner: nothing
 they say yes to is left that only something else could unlock.
+
+While Autopilot is on (0.1.80), it gives that OK for the owner as the card is made, the same way
+(autopilot/permissions.py), but for what only they allow (policy.CARD_KINDS, read of the card's
+whole command: owners_part): such a card waits for them. Its OK is marked Autopilot's and lets
+through only what Autopilot may allow, wherever it is used (policy.OWNERS_ONLY).
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 import unicodedata
@@ -32,10 +38,13 @@ from typing import TYPE_CHECKING, Any
 from .envelope import wrap
 from .policy import (
     FLOOR_WAIT,
+    KIND_PUBLIC,
+    KIND_UNKNOWN,
     MOST_WRITE_SHOWN,
     SAYS_FILLED,
     Gated,
     TooComplexError,
+    card_kind,
     checks_only,
     gh_later,
     gh_repoint,
@@ -59,6 +68,8 @@ if TYPE_CHECKING:
     from .models import DraftDecision
     from .runtime import Runtime
 
+logger = logging.getLogger(__name__)
+
 KIND = "command"
 LABEL = "Allow once?"
 # How long a grant waits to be used, and a Don't allow holds the same command.
@@ -67,6 +78,8 @@ GRANT_SECONDS = 30 * 60
 # within milliseconds, F-5), and how many such calls are kept.
 CALL_SECONDS = 120
 CALLS_KEPT = 8
+# What of an OK holds for those asks: the command, where, its words, its card, who gave it.
+USED = ("command", "cwd", "words", "draft", "by")
 # The most of a command its card's line in the worker's chat, and its notification, show (the
 # card itself holds it whole, never cut: HC7-1).
 MOST_SHOWN = 4000
@@ -97,6 +110,14 @@ PLAIN_JOINERS = FOLLOWS | {"", "|", "|&"}
 # What the owner's chat says of their answer (on its card, or their yes in chat).
 YOU_ALLOWED = "You allowed once: `{command}`"
 YOU_DID_NOT = "You didn't allow: `{command}`"
+# Autopilot's Allow once for the owner (0.1.80): who gave an OK (a grant's `by`, none for the
+# owner's own), what the worker is told, the line in its chat, its card's outcome, and what an
+# answer of the owner's that reaches the card after says.
+AUTOPILOT = "autopilot"
+AUTOPILOT_ALLOWED = "Autopilot allowed for the owner, who is away: `{command}`. Run it now."
+AUTOPILOT_YOU = "Autopilot allowed once: `{command}`"
+AUTOPILOT_OUTCOME = "Allowed once by Autopilot."
+AUTOPILOT_RAN = "Autopilot allowed it once for you."
 # What follows a refusal's own words, in place of their wait for the owner's OK (FLOOR_WAIT),
 # when the worker asks again for what they didn't allow (declined).
 DECLINED = (
@@ -207,9 +228,12 @@ def first_line(command: str) -> str:
 
 def handled_why(draft: dict) -> str:
     """Why an answer can't reach a card no longer waiting, where it says more than that: a
-    command's card withdrawn as its command ran (P-1b) says so, and on which card."""
+    command's card withdrawn as its command ran (P-1b) says so, and on which card; one Autopilot
+    allowed for the owner, so."""
     prefix = ALREADY_RAN.split("{card}")[0]
     outcome = str(draft.get("outcome") or "")
+    if draft.get("kind") == KIND and outcome == AUTOPILOT_OUTCOME:
+        return AUTOPILOT_RAN
     if draft.get("kind") != KIND or not outcome.startswith(prefix):
         return ""
     return RAN_ALREADY.format(card=outcome.removeprefix(prefix).rstrip("."))
@@ -324,6 +348,11 @@ def held_only(reason: str | None, line: str, allowed: frozenset[str]) -> bool:
     return {normalised(visible(part)) for part in parts} <= allowed
 
 
+def owners_first(grant: dict) -> bool:
+    """A grant's order among those for one command: the owner's own before Autopilot's."""
+    return bool(grant.get("by"))
+
+
 class Alone:
     """A worker's shell request, as if its line were only `text` (Approvals.extended)."""
 
@@ -396,6 +425,7 @@ class Approvals:
         draft_id: str,
         allowed: bool = True,
         words: str = "",
+        by: str = "",
     ) -> dict:
         entry = {
             "command": normalised(command),
@@ -406,6 +436,8 @@ class Approvals:
         }
         if words:  # (The words its card showed: the OK holds for them, R8.)
             entry["words"] = words
+        if by:  # (Autopilot's, for the owner: it lifts only what Autopilot may allow.)
+            entry["by"] = by
         self.store.set(f"grants:{session_id}", json.dumps([*self.grants(session_id), entry]))
         return entry
 
@@ -426,7 +458,8 @@ class Approvals:
         if any(grant.get("words") for grant in found):
             now_said = self.words_now(row, request)
             found = [grant for grant in found if grant.get("words", now_said) == now_said]
-        return next(iter(found), None)
+        # The owner's own first: Autopilot's lets through less (0.1.80).
+        return min(found, key=owners_first, default=None)
 
     def words_now(self, row: dict, request: Any) -> str:
         """What the words a command posts are now (words_digest of policy.posted_words), read
@@ -452,7 +485,7 @@ class Approvals:
         line = str(getattr(request, "full_command_text", "") or "")
         folder = run_folder(row, request)
         events = self.runtime.events
-        for grant in self.grants(row["id"]):
+        for grant in sorted(self.grants(row["id"]), key=owners_first):
             if not grant.get("allowed", True) or grant["cwd"] != key[1]:
                 continue
             if not key[0].startswith(grant["command"]):
@@ -510,7 +543,7 @@ class Approvals:
             self.settle(session_id, allowed)
         if not call:
             return
-        used = {key: grant[key] for key in ("command", "cwd", "words", "draft") if key in grant}
+        used = {key: grant[key] for key in USED if key in grant}
         used["command"] = grant.get("covers", grant["command"])
         calls = [one for one in self.calls(session_id) if one.get("call") != call]
         calls.append({**used, "call": call, "until": clock() + CALL_SECONDS})
@@ -637,14 +670,59 @@ class Approvals:
                 and draft["target"].get("words", "") == words
             ),
             None,
-        ) or self.card(row, request, refusal, *key)
+        )
+        autopilot = self.runtime.autopilot
+        if draft is None:
+            # What of it only the owner may allow, read once Autopilot's line is ticked.
+            owners = await self.owners_part(row, request, refusal) if autopilot.ticked else None
+            draft = self.card(row, request, refusal, *key, owners=owners)
+        else:
+            autopilot.command_card(row, draft)  # (One from before its run: it may allow it now.)
         return str(refusal).replace(
             FLOOR_WAIT.format(card=""), FLOOR_WAIT.format(card=f" (card {draft['id']})"), 1
         )
 
-    def card(self, row: dict, request: Any, refusal: Gated, command: str, cwd: str) -> dict:
+    async def owners_part(self, row: dict, request: Any, refusal: Gated) -> str:
+        """What of a command only the owner may allow, as Autopilot reads it as its card is made
+        (0.1.80): "" for nothing, a policy.KIND_ phrase else. Its reason (Gated.base:
+        policy.card_kind); then all of it read again by the floor and, as the worker asks
+        first, by Ask first, with only what Autopilot may allow let through (policy.OWNERS_ONLY):
+        anything they hold then is the owner's (another part of the line, a field after the one
+        its card names), as is a card whose OK may change a repository's visibility, or a line
+        that changes one (visibility_read), or anything not read."""
+        kind = card_kind(refusal.base)
+        if kind != "":
+            return kind or KIND_UNKNOWN
+        line = str(getattr(request, "full_command_text", "") or "")
+        events = self.runtime.events
+        try:
+            if refusal.visibility or (
+                getattr(request, "kind", "") == "shell" and visibility_read(line)[0]
+            ):
+                return KIND_PUBLIC
+            held = await events.floor(row, request, owners=True, record=False)
+            if held is None and not self.runtime.yolo(row):
+                held = await events.denial(row, request, owners=True)
+        except Exception:  # (Not read: the owner's.)
+            logger.warning("Autopilot couldn't read a command of %s's.", row["id"], exc_info=True)
+            return KIND_UNKNOWN
+        if held is None:
+            return ""
+        return card_kind(getattr(held, "base", "")) or KIND_UNKNOWN
+
+    def card(
+        self,
+        row: dict,
+        request: Any,
+        refusal: Gated,
+        command: str,
+        cwd: str,
+        owners: str | None = None,
+    ) -> dict:
         """A card for the owner: the command, what it does, in the worker's chat and under Needs
-        you, with its notification."""
+        you, with its notification. `owners`: what of it only they may allow (owners_part; None
+        where Autopilot's line isn't ticked): Autopilot allows the card at once where nothing
+        is, while it is on (its notification then none)."""
         task = self.runtime.turn_task(row["id"]) or (
             (self.runtime.tasks.current(row["id"]) or {}).get("id") or ""
         )
@@ -685,6 +763,8 @@ class Approvals:
                 target["says_note"] = SAYS_FILLED
         if refusal.visibility:  # (Its OK may make a repository public: made_public, R2-1.)
             target["visibility"] = True
+        if owners is not None:
+            target["owners"] = owners
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
         said = "\n".join(parts) if parts else target["shown"]
         said = said if len(said) <= MOST_SHOWN else said[:MOST_SHOWN] + "…"
@@ -693,6 +773,8 @@ class Approvals:
             row["id"], "draft", said, {"draft_id": draft["id"], "label": LABEL}
         )
         self.bus.publish("draft", draft)
+        if self.runtime.autopilot.command_card(row, draft):
+            return draft  # (Allowed for the owner: nothing to tell them now.)
         heading = named(target) if parts else said.splitlines()[0] if said else ""
         # A write's file first: its toast and banner are cut, and the reason is long (P77-2).
         alerted = (
@@ -741,8 +823,9 @@ class Approvals:
         )
         return draft
 
-    def allow(self, draft: dict) -> dict:
-        """The owner's OK: its command may run once, in that session and folder."""
+    def allow(self, draft: dict, by: str = "") -> dict:
+        """The owner's OK: its command may run once, in that session and folder; `by`: Autopilot
+        gave it for them (its OK lets through less: Events.on_permission)."""
         target = draft["target"]
         self.grant(
             draft["session_id"],
@@ -750,11 +833,24 @@ class Approvals:
             target.get("cwd", ""),
             draft["id"],
             words=target.get("words", ""),
+            by=by,
         )
+        outcome = AUTOPILOT_OUTCOME if by == AUTOPILOT else "Allowed once."
         draft = self.store.update_draft(
-            draft["id"], status="answered", outcome="Allowed once.", resolved_at=now()
+            draft["id"], status="answered", outcome=outcome, resolved_at=now()
         )
         self.bus.publish("draft", draft)
+        return draft
+
+    def autopilot_allows(self, draft: dict, meta: dict) -> dict:
+        """Autopilot's Allow once for the owner (0.1.80), as theirs (allow, then tell): its OK
+        Autopilot's, the worker told so, and the owner's chat with its line (`meta`: its entry in
+        Autopilot's record)."""
+        draft = self.allow(draft, by=AUTOPILOT)
+        target = draft["target"]
+        text = AUTOPILOT_ALLOWED.format(command=target["command"]) + ALLOWED_ONCE
+        said = AUTOPILOT_YOU.format(command=named(target))
+        self.runtime.background(self.tell(draft, text, said, meta=meta))
         return draft
 
     def heard(self, row: dict, text: str) -> tuple[str, str]:
@@ -779,10 +875,13 @@ class Approvals:
             YOU_ALLOWED.format(command=named(target)),
         )
 
-    async def tell(self, draft: dict, text: str, display: str, reopen: bool = True):
+    async def tell(
+        self, draft: dict, text: str, display: str, reopen: bool = True, meta: dict | None = None
+    ):
         """The worker told of the owner's answer at once (a turn of its own). Closed meanwhile
         (idle, say), it is opened again to hear their OK, never unheard; their no (`reopen`
-        False) it hears with its next message, its chat saying so now (HC6-I1)."""
+        False) it hears with its next message, its chat saying so now (HC6-I1). `meta`: on the
+        line its chat shows (Autopilot's)."""
         row = self.store.find_session(draft["session_id"])
         if not row:
             return
@@ -796,4 +895,4 @@ class Approvals:
                 await self.runtime.workers.reopen(row["id"], restore=True)
             except ValueError:
                 return  # (One that never started: nothing to run it.)
-        await self.runtime.drafts.tell_drafter(draft, text, True, display=display)
+        await self.runtime.drafts.tell_drafter(draft, text, True, display=display, meta=meta)

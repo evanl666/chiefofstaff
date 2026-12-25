@@ -1,0 +1,128 @@
+"""Autopilot's Allow once (0.1.80, the owner's call of Dec 25): while it is on, it allows a worker's
+command card (approvals.py) for the owner, with their own Allow once, except where the card holds
+what only they allow (policy.CARD_KINDS: a push to a default branch or a force push, what goes out
+in their voice, a repository deleted, their tokens and credentials, their own files, publishing
+and going public, their home folder and computer). Such a card waits for them as before, saying
+why, and *While you were away* lists it with what it left them.
+
+- **Which cards**: a worker's in its scope (Autopilot.takes: its projects) while a run is on and
+  today's credits last; as the card is made (then no notification), and those waiting from before
+  (check_commands, at a run's start and each tick: a card from before the run, credits again).
+- **What it reads**: what of the command only the owner may allow, read as its card was made
+  (Approvals.owners_part: its reason, and the whole line read again with only what Autopilot may
+  allow let through). Its OK lets through only that, wherever it is used (Events.on_permission).
+- **What it keeps**: one `allowed` entry per command it allowed (the worker, the command, the
+  card's reason), one `parked` entry per card it left (why), in its record."""
+
+from __future__ import annotations
+
+import json
+from typing import TYPE_CHECKING
+
+from ..approvals import KIND, named
+from .logbook import PARKED
+
+if TYPE_CHECKING:
+    from .core import Autopilot
+
+ALLOWED = "allowed"
+# Why it leaves a card for the owner (Needs you says "Set aside: …"): what only they allow, a
+# card made before it could read it (its line unticked, an earlier version), its credits used.
+ONLY_YOU = "only you can allow {kind}"
+UNREAD = "it was asked before Autopilot could read it"
+CREDITS = "today's credits for Autopilot are used"
+# What its entry says of why it allowed one.
+NONE_OF_YOURS = "none of the checks that protect you"
+# A task that ended, or that the owner stopped: nothing is allowed for it.
+ENDED = frozenset({"review", "done", "cancelled", "failed"})
+
+
+class Permissions:
+    """The mixin of Autopilot that answers command cards."""
+
+    def command_card(self: Autopilot, row: dict, draft: dict) -> bool:  # type: ignore[misc]
+        """A worker's command waiting for the owner's OK, its card made now or asked about again
+        (or still waiting: check_commands): while a run is on, of a worker it takes, allowed
+        once for the owner where nothing on it is only theirs to allow (its `owners`: ""), else
+        left for them, saying why (once). Whether it allowed it."""
+        if not self.ticked or draft["kind"] != KIND or draft["status"] != "pending":
+            return False
+        if self.run() is None or row.get("closed_at") or not self.takes(row):
+            return False
+        task_id = draft["target"].get("task_id") or ""
+        task = self.runtime.tasks.find(task_id) if task_id else None
+        if task and (task["status"] in ENDED or self.store.get(f"stopped:{task_id}")):
+            return False  # (Not started again for its sake.)
+        kept = self.store.get(f"autopilot:setaside:{draft['id']}")
+        if kept and (json.loads(kept).get("why") != CREDITS or self.paused()):
+            return False  # (Left for the owner already.)
+        owners = draft["target"].get("owners")
+        ticket = self.ticket()
+        if owners is None:
+            self.leave_command(row, draft, UNREAD, ticket)
+        elif owners:
+            self.leave_command(row, draft, ONLY_YOU.format(kind=owners), ticket)
+        elif self.paused():
+            self.leave_command(row, draft, CREDITS, ticket)
+        else:
+            return self.allow_command(row, draft, ticket)
+        return False
+
+    def allow_command(self: Autopilot, row: dict, draft: dict,  # type: ignore[misc]
+                      ticket: tuple[str, int] | None) -> bool:  # fmt: skip
+        """The owner's Allow once, given by Autopilot (Approvals.autopilot_allows), with its entry,
+        in one transaction, while the run it acts for holds."""
+        target = draft["target"]
+        worker = target.get("title") or self.runtime.display_title(row)
+        what = target.get("what") or ""
+        with self.store.transaction():
+            if not ticket or not self.holds(ticket):
+                return False
+            if self.store.draft(draft["id"])["status"] != "pending":
+                return False
+            entry = self.book.append(
+                ticket[0], ALLOWED, f"Allowed once for “{worker}”: `{named(target)}` · {what}",
+                subject=f"card:{draft['id']}", task_id=target.get("task_id") or "",
+                why={"rule": "permission", "reason": NONE_OF_YOURS, "card": what},
+                payload={"command": target.get("shown") or target["command"], "card": what,
+                         "worker": worker, "session_id": row["id"], "cwd": target.get("cwd", "")},
+            )  # fmt: skip
+            self.store.delete(f"autopilot:setaside:{draft['id']}")
+            self.runtime.approvals.autopilot_allows(
+                draft, {"autopilot": {"entry": entry["id"], "run": entry["run_id"]}}
+            )
+        self.runtime.publish_state()
+        return True
+
+    def leave_command(self: Autopilot, row: dict, draft: dict, why: str,  # type: ignore[misc]
+                      ticket: tuple[str, int] | None):  # fmt: skip
+        """A card left for the owner: its entry, and why under it in Needs you (set_aside); its
+        notification as any card's."""
+        kept = self.store.get(f"autopilot:setaside:{draft['id']}")
+        if kept and json.loads(kept).get("why") == why:
+            return
+        target = draft["target"]
+        worker = target.get("title") or self.runtime.display_title(row)
+        what = target.get("what") or ""
+        with self.store.transaction():
+            entry = self.book.append(
+                ticket[0] if ticket else "", PARKED,
+                f"Set aside `{named(target)}` for “{worker}”: {why}", state=PARKED,
+                subject=f"card:{draft['id']}", task_id=target.get("task_id") or "",
+                why={"rule": "parked", "reason": why, "card": what},
+                payload={"command": target.get("shown") or target["command"], "card": what,
+                         "worker": worker, "session_id": row["id"], "kind": KIND},
+            )  # fmt: skip
+            self.store.set(f"autopilot:setaside:{draft['id']}",
+                           json.dumps({"why": why, "entry": entry["id"]}))  # fmt: skip
+        self.runtime.publish_state()
+
+    async def check_commands(self: Autopilot):  # type: ignore[misc]
+        """The command cards waiting for the owner, each as one made now (command_card): one
+        from before the run, or left while its credits were used. Nothing awaited: the owner's
+        answer to one (Drafts.resolve) settles it first or finds it settled."""
+        if self.run() is None:
+            return
+        for draft in self.store.drafts("pending"):
+            if draft["kind"] == KIND and (row := self.store.find_session(draft["session_id"])):
+                self.command_card(row, draft)

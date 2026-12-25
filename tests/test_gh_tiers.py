@@ -2907,8 +2907,8 @@ async def test_an_ok_holds_with_a_check_only_where_the_whole_line_holds_nothing_
     line = f"{K1_LINE}; {K1_CHECK}"
     floor = runtime.events.floor
 
-    async def holding_more(row, request, lifted=False):
-        reason = await floor(row, request, lifted)
+    async def holding_more(row, request, lifted=False, **reading):
+        reason = await floor(row, request, lifted, **reading)
         if request.full_command_text == line and isinstance(reason, policy.Gated):
             held = policy.Gated(reason)
             held.reason, held.parts = reason.reason, (*reason.parts, K1_CHECK.split(";")[0])

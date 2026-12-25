@@ -1,10 +1,11 @@
 """*While you were away* (autopilot.md §2.4): one card at the end of the Router's chat when a run
 ends, stored with its message (the same in every tab), drawn by the daily summary's component.
 
-What it did and left, in a few groups (P1: *Done*, *Decided for you*, *Waiting for you*), one line
-each with one action, under each answer or acceptance one quiet *then:* line with what its
-worker did next; the credits it spent; one line on how workers ran (as the owner's setting for
-workers has them). A daily summary or a Focus summary due during the run is folded into it:
+What it did and left, in a few groups (P1: *Done*, *Decided for you*, *Waiting for you*; since
+0.1.80 *Allowed once*: each command it allowed, its worker and why its card asked), one line each
+with one action, under each answer or acceptance one quiet *then:* line with what its worker did
+next; the credits it spent; one line on how workers ran (as the owner's setting for workers has
+them). A daily summary or a Focus summary due during the run is folded into it:
 never two cards for the same hours. Nothing happened and nothing waits: one quiet line."""
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ if TYPE_CHECKING:
 GROUPS = (
     ("Done", ("accepted", "released", "nudged")),
     ("Decided for you", ("answered", "decided")),
+    ("Allowed once", ("allowed",)),
     ("Waiting for you", ("parked", "not-done")),
 )
 ACTION = {"accepted": "Undo", "decided": "Change", "parked": "Answer", "not-done": "Review"}
@@ -67,7 +69,7 @@ def still_waits(autopilot: Autopilot, entry: dict) -> bool:
         draft = store.one("SELECT session_id, kind, status FROM drafts WHERE id=?", (ref,))
         if not draft:
             return False
-        if draft["kind"] == "decision":
+        if draft["kind"] in {"decision", "command"}:
             return draft["status"] == "pending"
         # A question card answered for its turn: it waits as a question under Needs you.
         return bool(store.get(f"ownerq:{draft['session_id']}:{entry.get('task_id') or ''}"))

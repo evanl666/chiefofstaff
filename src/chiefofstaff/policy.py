@@ -6814,7 +6814,7 @@ def permission_denial(
             return "Slack writes are not available. Use draft_slack_reply; the owner approves it."
         if server == GITHUB_MCP and not read_only and role == WORKER:
             tool = getattr(request, "tool_name", "") or "a tool"
-            return None if lifted else asked_first(f"`{tool}` of GitHub's MCP server")
+            return None if lifted else asked_first(TOOL_HELD.format(tool=tool))
         if server == GITHUB_MCP and not read_only:
             return "GitHub MCP writes are blocked: a worker makes them."
         if role != WORKER and server != "slack":
@@ -6968,7 +6968,7 @@ def unconfirmed(repo: str, reason: str) -> str:
     where gh's repository isn't known ("") as the line re-points it (gh_line_repointed) or
     another command runs gh in a folder of its own (GH_MOVED)."""
     if not repo and (GH_MOVED.get() or gh_line_repointed()):
-        return f"{reason}: {GH_UNCONFIRMED}"
+        return worded(f"{reason}: {GH_UNCONFIRMED}", reason)
     return reason
 
 
@@ -6995,13 +6995,14 @@ OUTSIDE_WRITE_CARD = "writing outside its folders"
 ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, FED_SCRIPT})
 
 
-def asked_first(reason: str, card: str = "") -> str:
+def asked_first(reason: str, card: str = "") -> str | None:
     """A worker's request that Ask first holds for the owner's OK, said as the floor's are: a
     card waits for it (Events), Allow once lets it run; the card says `card`, or the reason in
-    the owner's words (card_words)."""
+    the owner's words (card_words). None where Autopilot's OK lets it through (autopilot_lifts)."""
     found = Gated(f"Denied: {reason} (you ask first). {FLOOR_WAIT.format(card='')}")
     found.reason = f"{card or card_words(reason)} (this worker asks first)"
-    return found
+    found.base = getattr(reason, "base", "") or str(reason)
+    return None if autopilot_lifts(found.base) else found
 
 
 # What a worker that reads Slack is held to, past every other check, for a line that names an
@@ -7245,7 +7246,9 @@ def shell_denial(
             (
                 reason
                 for found, reason in DANGEROUS
-                if found(command, cwd) and not (own and own.covers(reason, command, cwd))
+                if found(command, cwd)
+                and not (own and own.covers(reason, command, cwd))
+                and not autopilot_lifts(reason)
             ),
             None,
         )
@@ -7296,11 +7299,32 @@ class Gated(str):
     # writes to GitHub as the floor can't read (visibility_card): its OK may make one public
     # (0.1.79 RC2's QA, R2-1).
     visibility: bool = False
+    # The reason itself, as the code that holds it names it (a constant, or a template filled in:
+    # Worded's base past the words around it), which CARD_KINDS reads (0.1.80).
+    base: str = ""
+
+
+class Worded(str):
+    """A reason with words around it (the gh command or MCP tool that holds it, what can't be
+    confirmed about it): `base` is the reason itself, as CARD_KINDS reads it, whatever the words
+    around it say (a command's name is the worker's to write)."""
+
+    base: str = ""
+
+
+def worded(text: str, reason: str) -> str:
+    """`text`, made around `reason` (its base, as Worded keeps it)."""
+    found = Worded(text)
+    found.base = getattr(reason, "base", "") or str(reason)
+    return found
 
 
 # The owner allowed this very command once (Events.on_permission): the floor's checks that wait
 # for their OK let it through; every other check still reads the whole line.
 LIFTED: contextvars.ContextVar[bool] = contextvars.ContextVar("LIFTED", default=False)
+# Autopilot allowed it once for them (0.1.80): only the checks Autopilot may allow let it through
+# (autopilot_lifts); one that only the owner allows (CARD_KINDS) holds as it would without it.
+OWNERS_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("OWNERS_ONLY", default=False)
 # The repositories the worker's tasks created ("owner/repo", lowercase: TaskActions.record_repo)
 # that GitHub confirmed (Events.confirm_claims), and the new ones its first pushes made its own
 # (GitHub's word), its own as its branches are; GitHub's word on others the floor asked of
@@ -7365,12 +7389,20 @@ OWN_BRANCHES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
 
 def gated(reason: str) -> str | None:
     """`reason` as a refusal the owner's OK lifts, its card's words the owner's (card_words);
-    None once they gave it for this command."""
+    None once they gave it for this command, or Autopilot did and may (autopilot_lifts)."""
     if LIFTED.get():
         return None
     found = Gated(reason)
     found.reason = card_words(reason)
-    return found
+    found.base = getattr(reason, "base", "") or str(reason)
+    return None if autopilot_lifts(found.base) else found
+
+
+def autopilot_lifts(base: str) -> bool:
+    """Whether Autopilot's OK lets a check through, by its reason (Gated.base): one CARD_KINDS
+    says it may allow, while its OK is read (OWNERS_ONLY); never one of the owner's own, nor one
+    it doesn't know."""
+    return OWNERS_ONLY.get() and card_kind(base) == ""
 
 
 def unlifted(check: Callable[[], str | None]) -> str | None:
@@ -7879,6 +7911,10 @@ RENAMING = "renaming a repository"
 DEFAULT_BRANCH = "changing the default branch of a repository your tasks didn't create"
 REPO_SETTINGS = "changing a repository's settings ({flags})"
 SYNCED = "updating a repository's branch on GitHub from another (`gh repo sync`)"
+# A repository archived or renamed through gh api (its fields: api_kind_refusal), as gh's own
+# say it (GH_SAYS).
+REPO_ARCHIVED = "archiving a repository"
+REPO_RENAMED = "renaming a repository"
 PUBLIC_RELEASE = "a release in a public repository"
 # (0.1.77, R10: GitHub is asked as the floor reads a release, Events.wanted_facts; this is when it
 # can't say: it doesn't answer, another host.)
@@ -8006,12 +8042,7 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
         return gh_api_refusal(rest)
     if group not in GH_READS and group not in GH_FREE:
         said = GH_SAYS.get((group, None))
-        return gated(
-            f"`gh {group}`: {said}"
-            if said
-            else f"`gh {group}`, which isn't one of gh's commands Chief of Staff knows (an "
-            "extension's or an alias's, maybe)"
-        )
+        return gated(gh_held(group, said) if said else GH_HELD_UNKNOWN.format(group=group))
     reads = GH_READS.get(group, frozenset())
     if reads is None or len(path) == 1:
         return None  # (A group alone shows its help.)
@@ -8037,9 +8068,22 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
         return gh_free_words(group, command, [*leading_options(before), *rest])
     said = GH_SAYS.get((group, command)) or GH_SAYS.get((group, None))
     shown = " ".join(path[:3] if (group, command) in GH_NESTED_READS else path[:2])
-    return gated(
-        f"`gh {shown}`: {said}" if said else f"`gh {shown}`, which may write to GitHub as the owner"
-    )
+    return gated(gh_held(shown, said) if said else GH_HELD_WRITE.format(command=shown))
+
+
+# A gh command's card (gh_command): the command, then what it does (GH_SAYS); or the command,
+# which gh doesn't know, or that may write as the owner. Its reason is what it does (Worded).
+GH_HELD = "`gh {command}`: {said}"
+GH_HELD_UNKNOWN = (
+    "`gh {group}`, which isn't one of gh's commands Chief of Staff knows (an extension's or an "
+    "alias's, maybe)"
+)
+GH_HELD_WRITE = "`gh {command}`, which may write to GitHub as the owner"
+
+
+def gh_held(command: str, said: str) -> str:
+    """`gh <command>`: what it does (GH_HELD), its reason what it does."""
+    return worded(GH_HELD.format(command=command, said=said), said)
 
 
 def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
@@ -8055,12 +8099,12 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         approving = flags.on("--approve") if flags.certain else review_approves(words)
         if reason := words_refusal(flags, ("--body",), approving):
             return reason
-        return gated(APPROVING if approving else f"`gh pr review`: {COMMENTING}")
+        return gated(APPROVING if approving else gh_held("pr review", COMMENTING))
     if group in {"pr", "issue"} and gh_comments(group, command, words):
         flags = gh_flags(words, GH_POST_FLAGS[(group, command)])
         if reason := words_refusal(flags, ("--body",) if command == "comment" else ("--comment",)):
             return reason
-        return gated(f"`gh {group} {command}`: {COMMENTING}")
+        return gated(gh_held(f"{group} {command}", COMMENTING))
     if (group, command) == ("pr", "close") and (label := branch_touched(words)) is not None:
         return own_pr_or(label, BRANCH_DELETED)
     if (group, command) == ("pr", "edit"):
@@ -9012,9 +9056,8 @@ REPO_API_FREE = frozenset({
 })  # fmt: skip
 TRUE_WORDS = frozenset({"true", "1", "t", "yes", "on"})
 API_REVIEW_UNREAD = "a review whose body the floor can't read (it may approve)"
-API_DEFAULT_COMMIT = (
-    "a commit to the default branch of a repository your tasks didn't create (through gh api)"
-)
+DEFAULT_COMMIT = "a commit to the default branch of a repository your tasks didn't create"
+API_DEFAULT_COMMIT = f"{DEFAULT_COMMIT} (through gh api)"
 GH_API_UNREAD = (
     "a GraphQL request the floor can't read (its query from a file, a variable or `--input`), its "
     "card showing the line (written in the command itself, `-f query='…'`, it is read as any other)"
@@ -9275,13 +9318,17 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
         return gated(GQL_VARIABLES)
     for name in found:
         if name in {"addPullRequestReview", "submitPullRequestReview"} and approving:
-            return gated(APPROVING)
-        if name in GQL_COMMENTS or (name == "addPullRequestReview" and saying):
-            return gated(COMMENTING)
-        if name == "createRepository" and not re.search(r"\bvisibility\s*:\s*PRIVATE\b", query):
-            return gated(PUBLIC_REPO)
-        if name not in GQL_FREE:
-            return gated(GQL_SAYS.get(name) or GQL_UNKNOWN.format(name=name))
+            reason = gated(APPROVING)
+        elif name in GQL_COMMENTS or (name == "addPullRequestReview" and saying):
+            reason = gated(COMMENTING)
+        elif name == "createRepository" and not re.search(r"\bvisibility\s*:\s*PRIVATE\b", query):
+            reason = gated(PUBLIC_REPO)
+        elif name not in GQL_FREE:
+            reason = gated(GQL_SAYS.get(name) or GQL_UNKNOWN.format(name=name))
+        else:
+            continue
+        if reason:  # (One that Autopilot's OK lets through: the mutations after it are read.)
+            return reason
     return None
 
 
@@ -12663,7 +12710,7 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
         said.says, said.fills = reason.says, reason.fills
-        said.visibility = reason.visibility
+        said.visibility, said.base = reason.visibility, reason.base
         return said
     if reason == CREDENTIALS_DELETED:
         return f"Denied: {reason}. {FLOOR_NEVER_DELETED}"
@@ -12713,13 +12760,26 @@ def mcp_floor(request: Any, servers: dict | None) -> str | None:
     return None
 
 
+# A GitHub MCP tool's card: the tool, then what it does; or the tool, a write the floor doesn't
+# know. Its reason is what it does (Worded). With Ask first, any of its writes asks (TOOL_HELD).
+TOOL_HELD = "`{tool}` of GitHub's MCP server"
+TOOL_HELD_SAYS = "{tool}: {said}"
+TOOL_HELD_UNKNOWN = "{tool}, a write the floor doesn't know: it may write to GitHub as the owner"
+LABEL_DELETED = "deleting a label"
+
+
+def tool_held(tool: str, said: str) -> str:
+    """`<tool>` of GitHub's MCP server: what it does (TOOL_HELD_SAYS), its reason what it does."""
+    return worded(TOOL_HELD_SAYS.format(tool=tool, said=said), said)
+
+
 def github_tool_refusal(tool: str, args: dict) -> str | None:
     """A GitHub MCP tool's write, by its name and arguments (GITHUB_TOOLS_FREE)."""
-    said = f"`{tool}` of GitHub's MCP server"
+    said = TOOL_HELD.format(tool=tool)
     if tool not in GITHUB_TOOLS_FREE:
-        return gated(f"{said}, a write the floor doesn't know: it may write to GitHub as the owner")
+        return gated(TOOL_HELD_UNKNOWN.format(tool=said))
     if tool in GITHUB_TOOLS_SAY:
-        return gated(f"{said}: {COMMENTING}")
+        return gated(tool_held(said, COMMENTING))
     if tool == "update_pull_request" and set(args) - MCP_PR_STATE:
         owner, repo, number = (str(args.get(key) or "") for key in ("owner", "repo", "pullNumber"))
         plain = REPO_NAMED.fullmatch(f"{owner}/{repo}") and number.isdigit()
@@ -12729,21 +12789,22 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
     reviews = {"create_and_submit_pull_request_review", "submit_pending_pull_request_review",
                "pull_request_review_write"}  # fmt: skip
     if tool in reviews and event == "APPROVE":
-        return gated(f"{said}: {APPROVING}")
+        return gated(tool_held(said, APPROVING))
     if tool in reviews and not (
         tool == "pull_request_review_write"
         and (method == "delete_pending" or (method == "create" and not event))
     ):
-        return gated(f"{said}: {COMMENTING}")  # (Posted; a pending one, created or deleted, not.)
+        # (Posted; a pending one, created or deleted, not.)
+        return gated(tool_held(said, COMMENTING))
     if tool == "create_repository" and args.get("private") is not True:
-        return gated(f"{said}: {PUBLIC_REPO}")
+        return gated(tool_held(said, PUBLIC_REPO))
     if tool == "label_write" and str(args.get("method") or "").lower() not in {"create", "update"}:
-        return gated(f"{said}: deleting a label")  # (As `gh label delete` waits: RC2-3.)
+        return gated(tool_held(said, LABEL_DELETED))  # (As `gh label delete` waits: RC2-3.)
     if tool in {"push_files", "create_or_update_file", "delete_file"}:
         branch = str(args.get("branch") or "")
         repo = github_name(f"{args.get('owner') or ''}/{args.get('repo') or ''}")
         if (not branch or branch in DEFAULT_BRANCHES) and not repo_is_own(repo):
-            return gated(f"{said}: {API_DEFAULT_COMMIT.replace(' (through gh api)', '')}")
+            return gated(tool_held(said, DEFAULT_COMMIT))
     return None
 
 
@@ -15010,3 +15071,173 @@ def push_denial(operation: dict, words: list[str]) -> str | None:
     if after != expected:
         return "refused: a push is one commit, leased, to the PR's own branch"
     return None
+
+
+# Autopilot and the owner's own checks (0.1.80, the owner's call of Dec 25: "Autopilot allows every
+# permission card itself, but the kinds that protect me"). While it is on, Autopilot answers a
+# worker's command card with the owner's own Allow once (approvals.py), but for the checks that stop
+# a worker acting as the owner, their long-standing list, which wait for them as before: a push to a
+# default branch and a force push; what goes out in their voice (comments, replies, reviews and
+# approvals, on GitHub or Slack); deleting repositories; their tokens and credentials; their own
+# files (their checkouts, home dotfiles, anything outside the worker's folders); publishing and
+# going public (a release in a public repository, a repository made public, a package); deleting
+# the home folder and the like on their computer. Each reason the floor and Ask first can hold a
+# command for (Gated.base: the reason as the code names it, before its card's words) is one of
+# those (what only the owner allows, in their words), or "" (one Autopilot may allow). One that may
+# be several, or that the floor can't read, is the owner's; so is one not listed (card_kind: None).
+# Autopilot's OK lifts only what it may allow, wherever it is read (OWNERS_ONLY).
+KIND_PUSH = "pushes to a default branch and force pushes"
+KIND_VOICE = "what goes out in your voice"
+KIND_REPO_DELETED = "deleting repositories"
+KIND_CREDENTIALS = "anything with your tokens and credentials"
+KIND_FILES = "changes to your own files"
+KIND_PUBLIC = "publishing and making things public"
+KIND_MACHINE = "deleting your home folder and harming this computer"
+KIND_UNREAD = "what it can't read, which may act as you"
+# A reason the table doesn't know (a new one): the owner's.
+KIND_UNKNOWN = "checks Autopilot doesn't know"
+# Ask first's own reasons, as shell_denial writes them.
+ASK_GH_API = "writing to GitHub through gh api ({what})"
+ASK_SLACK_NETWORK = "network access from a worker that can read Slack"
+CARD_KINDS: dict[str, str] = {
+    # A push to a default branch, and a force push; what moves a branch (or makes it the default).
+    DEFAULT_PUSH: KIND_PUSH,
+    PUSH_REPOINTED: KIND_PUSH,
+    PUSH_UNCHAINED: KIND_PUSH,
+    FORCE_ELSEWHERE: KIND_PUSH,
+    REWRITE: KIND_PUSH,
+    UNREADABLE_PUSH: KIND_PUSH,
+    "force push": KIND_PUSH,
+    "push to the default branch": KIND_PUSH,
+    DEFAULT_COMMIT: KIND_PUSH,
+    API_DEFAULT_COMMIT: KIND_PUSH,
+    SYNCED: KIND_PUSH,
+    DEFAULT_BRANCH: KIND_PUSH,
+    "moving or deleting a branch or tag": KIND_PUSH,
+    GQL_SAYS["deleteRef"]: KIND_PUSH,
+    GQL_SAYS["updateRef"]: KIND_PUSH,
+    GQL_SAYS["updateRefs"]: KIND_PUSH,
+    GQL_SAYS["createCommitOnBranch"]: KIND_PUSH,
+    # (Protecting the default branch from pushes: unsure, so the owner's.)
+    "changing branch protection": KIND_PUSH,
+    # In the owner's voice: a comment, reply, review or approval; another's PR's words edited as
+    # them (unsure: its title and body); a fork's run or a deployment approved, a commit's checks
+    # set, as them.
+    APPROVING: KIND_VOICE,
+    COMMENTING: KIND_VOICE,
+    API_REVIEW_UNREAD: KIND_VOICE,
+    PR_EDITED: KIND_VOICE,
+    GQL_SAYS["updatePullRequest"]: KIND_VOICE,
+    "approving a fork's workflow run or a deployment": KIND_VOICE,
+    "setting a commit's checks": KIND_VOICE,
+    # Deleting a repository, or giving it away.
+    GH_SAYS[("repo", "delete")]: KIND_REPO_DELETED,
+    "transferring a repository to another owner": KIND_REPO_DELETED,
+    # Tokens and credentials: secrets, keys, gh's sign-in and settings (where its token is), the
+    # account's.
+    GH_SAYS[("secret", None)]: KIND_CREDENTIALS,
+    GH_SAYS[("auth", None)]: KIND_CREDENTIALS,
+    GH_SAYS[("config", None)]: KIND_CREDENTIALS,
+    GH_SAYS[("ssh-key", None)]: KIND_CREDENTIALS,
+    GH_SAYS[("gpg-key", None)]: KIND_CREDENTIALS,
+    GH_SAYS[("repo", "deploy-key")]: KIND_CREDENTIALS,
+    "changing secrets": KIND_CREDENTIALS,
+    "changing a repository's deploy keys": KIND_CREDENTIALS,
+    "changing account or organization settings": KIND_CREDENTIALS,
+    # The owner's own files: a write outside the worker's folders; gh's aliases and extensions,
+    # kept in the owner's home (an extension runs code with their sign-in).
+    OUTSIDE_WRITE: KIND_FILES,
+    GH_SAYS[("alias", None)]: KIND_FILES,
+    GH_SAYS[("extension", None)]: KIND_FILES,
+    # Publishing and going public: a public (or internal, or unsaid) repository, a visibility
+    # changed (or settings that may hold it: R3-1), a release in a repository that may be public
+    # (or one deleted), a package or an image, a gist, a Pages site; an issue moved, a project
+    # changed (either may go public), collaborators, webhooks and environments (unsure: who sees
+    # it, where its events go, what deploys).
+    PUBLIC_REPO: KIND_PUBLIC,
+    INTERNAL_REPO: KIND_PUBLIC,
+    UNSAID_REPO: KIND_PUBLIC,
+    VISIBILITY: KIND_PUBLIC,
+    REPO_SETTINGS: KIND_PUBLIC,
+    GQL_SAYS["updateRepository"]: KIND_PUBLIC,
+    PUBLIC_RELEASE: KIND_PUBLIC,
+    MAYBE_PUBLIC_RELEASE: KIND_PUBLIC,
+    UNTOLD_RELEASE: KIND_PUBLIC,
+    GH_SAYS[("release", "delete")]: KIND_PUBLIC,
+    GH_SAYS[("release", "delete-asset")]: KIND_PUBLIC,
+    "deleting a release or its file": KIND_PUBLIC,
+    PUBLISHING: KIND_PUBLIC,
+    REPUBLISHING: KIND_PUBLIC,
+    GH_SAYS[("gist", None)]: KIND_PUBLIC,
+    "publishing a GitHub Pages site": KIND_PUBLIC,
+    GH_SAYS[("issue", "transfer")]: KIND_PUBLIC,
+    GH_SAYS[("project", None)]: KIND_PUBLIC,
+    "changing a repository's collaborators and their permissions": KIND_PUBLIC,
+    "changing a repository's webhooks": KIND_PUBLIC,
+    "changing Actions variables or environments": KIND_PUBLIC,
+    # Deleting the home folder, and the like on the owner's computer (or a codespace of theirs).
+    HOME_DELETED: KIND_MACHINE,
+    "recursive delete of home or root": KIND_MACHINE,
+    "system-level destructive command": KIND_MACHINE,
+    GH_SAYS[("codespace", None)]: KIND_MACHINE,
+    # What the floor can't read, or that runs what it can't: any of those.
+    GH_API_WRITE: KIND_UNREAD,
+    GH_API_UNREAD: KIND_UNREAD,
+    GQL_UNREAD: KIND_UNREAD,
+    GQL_VARIABLES: KIND_UNREAD,
+    GQL_UNKNOWN: KIND_UNREAD,
+    GH_HELD_UNKNOWN: KIND_UNREAD,
+    GH_HELD_WRITE: KIND_UNREAD,
+    TOOL_HELD_UNKNOWN: KIND_UNREAD,
+    GH_SAYS[("copilot", None)]: KIND_UNREAD,
+    GH_SAYS[("preview", None)]: KIND_UNREAD,
+    GH_SAYS[("agent-task", None)]: KIND_UNREAD,
+    # What Autopilot may allow: ordinary work the floor holds (an issue, a label, a PR's branch
+    # deleted, a repository archived or renamed, Actions' variables and what it may run), and
+    # what Ask first holds that the floor lets run (sudo, a download run, gh writes of ordinary
+    # work: the floor holds every comment and approval on its own card; a worker that reads
+    # Slack reaching the network).
+    GH_SAYS[("issue", "delete")]: "",
+    GH_SAYS[("repo", "archive")]: "",
+    GH_SAYS[("repo", "unarchive")]: "",
+    GH_SAYS[("repo", "rename")]: "",
+    GH_SAYS[("repo", "autolink")]: "",
+    GH_SAYS[("label", "delete")]: "",
+    GH_SAYS[("variable", None)]: "",
+    BRANCH_DELETED: "",
+    REPO_ARCHIVED: "",
+    REPO_RENAMED: "",
+    LABEL_DELETED: "",
+    GQL_SAYS["deleteIssue"]: "",
+    GQL_SAYS["archiveRepository"]: "",
+    "deleting from a repository's issues": "",
+    "changing what Actions may run": "",
+    SUDO_REFUSED: "",
+    PR_WRITES: "",
+    "changing issues as the owner": "",
+    "piping a download into a shell": "",
+    "running a download in a shell": "",
+    ASK_GH_API: "",
+    ASK_SLACK_NETWORK: "",
+    TOOL_HELD: "",
+}
+# A reason made from a template (`… ({label})`): read by it, what it fills in any text.
+CARD_FILLED = re.compile(r"\{\w+\}")
+CARD_TEMPLATES = tuple(
+    (re.compile("(?s:.+)".join(map(re.escape, CARD_FILLED.split(base)))), kind)
+    for base, kind in CARD_KINDS.items()
+    if CARD_FILLED.search(base)
+)
+
+
+def card_kind(base: str) -> str | None:
+    """What of the owner's a card holds a command for, by its reason (Gated.base): one of the
+    KIND_ phrases, "" for one Autopilot may allow, None for one CARD_KINDS doesn't list (the
+    owner's, as one that is). A reason filled in from a template is read by it; where two read
+    it, the owner's wins."""
+    if not base:
+        return None
+    if (kind := CARD_KINDS.get(base)) is not None:
+        return kind
+    found = [kind for template, kind in CARD_TEMPLATES if template.fullmatch(base)]
+    return next((kind for kind in found if kind), "" if found else None)

@@ -67,6 +67,14 @@
   reaction every five minutes instead of at each check (Slack's search shows a reaction only
   minutes after it is made; one in your own conversations is still read within seconds). New
   messages show up as soon as before. The log says how long Slack asked it to wait.
+- **Autopilot allows a worker's commands for you.** While Autopilot is on, a command that waits
+  on an *Allow once?* card is allowed once for you, as your own Allow once would, and the worker
+  runs it. The permissions that protect you still wait for you: a push to a default branch or a
+  force push, anything posted as you (a comment, reply, review or approval), deleting a
+  repository, your tokens and credentials, your own files, publishing or making something public,
+  and deleting your home folder. So does a line that holds one of them anywhere. Under *Needs
+  you*, such a card says why it waits. *While you were away* lists each command Autopilot allowed,
+  with its worker and why its card asked, and each card it left for you.
 
 ## 0.1.79 (2026-12-25)
 
