@@ -3414,7 +3414,9 @@ async def test_a_change_of_visibility_on_another_card_is_public_after(tmp_path, 
     runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
     assert await asked(runtime, worker, "gh release create v1 -R evanl666/tool --notes x") is None
     card = await allowed_once(harness, runtime, worker, line)
-    assert not policy.visibility_card(card["target"]["what"]), card["target"]["what"]
+    # (Its card names the change of visibility its fields make, first: HC26-L1, 0.1.80.)
+    said = card["target"]["what"]
+    assert said.startswith("changing a repository's visibility") == ("--input" not in line), said
     assert await asked(runtime, worker, line) is None
     refused = await asked(runtime, worker, "gh release create v2 -R evanl666/tool --notes y")
     assert refused and WAITING in refused, refused
@@ -3454,6 +3456,148 @@ async def test_a_change_of_visibility_on_another_card_is_public_after(tmp_path, 
 )
 def test_a_change_of_visibility_read_apart_from_what_the_line_makes_up(line, read):
     assert policy.visibility_read(line) == read, line
+
+
+GQL = "gh api graphql -f query="
+
+
+# 0.1.80 (R4-1, from 0.1.79 RC4's server QA): a GraphQL mutation whose text said "visibility"
+# anywhere (a comment's body, an issue's title, a `#` comment) was read as a change of visibility
+# of a repository it can't name: once allowed, every repository the worker's tasks created
+# counted as public. Its operations are read as the floor reads them: only `updateRepository`
+# with `visibility` (or a variable) among its arguments changes one; what isn't read whole, or
+# holds what the shell may fill in, can't be read. (R3-2: an unknown write under a repository,
+# `repos/o/r/<more>`, changes no visibility; the repository itself, spelled otherwise, may.)
+@pytest.mark.parametrize(
+    ("line", "read"),
+    [
+        (
+            GQL + '\'mutation{addComment(input:{subjectId:"S",body:"the repo visibility is '
+            "fine\"}){clientMutationId}}'",
+            (set(), False),
+        ),
+        (
+            GQL + '\'mutation{createIssue(input:{repositoryId:"R",title:"Fix the visibility '
+            "toggle\"}){issue{number}}}'",
+            (set(), False),
+        ),
+        (
+            GQL + "'mutation{addStar(input:{starrableId:\"R\"}){clientMutationId} # visibility\n}'",
+            (set(), False),
+        ),
+        (
+            GQL + '\'mutation{updateRepository(input:{repositoryId:"R",name:"x"})'
+            "{repository{visibility}}}'",
+            (set(), False),
+        ),
+        (
+            GQL + '\'mutation{x: updateRepository(input:{repositoryId:"R",visibility:PUBLIC})'
+            "{clientMutationId}}'",
+            ({""}, False),
+        ),
+        (
+            GQL + '\'mutation{updateRepository(input:{repositoryId:"R" visibility:PUBLIC})'
+            "{clientMutationId}}'",
+            ({""}, False),
+        ),
+        (
+            GQL + '\'mutation{addProjectV2ItemById(input:{projectId:"P",contentId:"I"})'
+            "{item{id}}}'",
+            (set(), False),
+        ),
+        (GQL + '\'mutation{updateRepository(input:{repositoryId:"R",name:"x"\'', (set(), True)),
+        ("gh api -X POST repos/acme/api/deployments -f ref=main", (set(), False)),
+        ("gh api -X PATCH repos/acme/api/environments/prod -f visibility=public", (set(), False)),
+        ("gh api -X PUT repos/acme/api/vulnerability-alerts", (set(), False)),
+        ("gh api -X PATCH repositories/123456 -f visibility=public", ({""}, False)),
+        ("gh api -X PATCH /repositories/123456 -F private=false", ({""}, False)),
+        ("gh api -X PATCH repos//evanl666/tool -f visibility=public", ({""}, False)),
+        ("gh api -X PATCH repos/./evanl666/tool -f visibility=public", ({""}, False)),
+        ("gh api -X PATCH repos/evanl666/tool/. -f visibility=public", ({""}, False)),
+        ("gh api -X PATCH ./repos/evanl666/tool -f visibility=public", ({""}, False)),
+        ("gh api -X PATCH REPOS/evanl666/tool -f visibility=public", ({""}, False)),
+        ("gh api -X PATCH repos/evanl666/tool -f visibility=public", ({"evanl666/tool"}, False)),
+    ],
+)
+def test_a_change_of_visibility_is_read_only_where_it_can_be_one(line, read):
+    assert policy.visibility_read(line) == read, line
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        GQL + '\'mutation{addComment(input:{subjectId:"S",body:"the repo visibility is fine"})'
+        "{clientMutationId}}'",
+        GQL + '\'mutation{addDiscussionComment(input:{discussionId:"D",body:"visibility is '
+        "fine\"}){clientMutationId}}'",
+        GQL + '\'mutation{addProjectV2ItemById(input:{projectId:"P",contentId:"I"}){item{id}}}\'',
+        "gh api -X POST repos/acme/api/deployments -f ref=main",
+        "gh api -X POST repos/acme/api/autolinks -f key_prefix=X -f url_template=y",
+        "gh api -X PUT repos/acme/api/vulnerability-alerts",
+    ],
+)
+async def test_an_allowed_write_that_changes_no_visibility_leaves_its_repositories(tmp_path, line):
+    """R4-1 and R3-2, end to end: such a card allowed and run, a release in the worker's own
+    private repository still runs."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    github_says_private(harness, False)
+    runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
+    release = "gh release create v1 -R evanl666/tool --notes x"
+    assert await asked(runtime, worker, release) is None
+    await allowed_once(harness, runtime, worker, line)
+    assert await asked(runtime, worker, line) is None
+    assert await asked(runtime, worker, release) is None, "its own private repository"
+
+
+# HC26-L1 (page QA, 0.1.79 RC4; since 0.1.73 or before): a repository write's card named only
+# the first thing it does ("renaming a repository"), though the line made it public too. Every
+# effect, its visibility first.
+@pytest.mark.parametrize(
+    ("line", "said"),
+    [
+        (
+            "gh api -X PATCH repos/{owner}/{repo} -f name=x -f visibility=public",
+            "changing a repository's visibility and renaming it",
+        ),
+        (
+            "gh api -X PATCH repos/{owner}/{repo} -F archived=false -F private=false",
+            "changing a repository's visibility and unarchiving it",
+        ),
+        (
+            "gh api -X PATCH repos/acme/api -F archived=true -f name=x -f visibility=private",
+            "changing a repository's visibility, archiving it and renaming it",
+        ),
+        (
+            "gh api -X PATCH repos/acme/api -f security_and_analysis[x]=y -f visibility=public",
+            "changing a repository's visibility and changing its settings (security_and_analysis)",
+        ),
+        ("gh api -X PATCH repos/acme/api -f name=x", "renaming a repository"),
+        (
+            'gh api -X PATCH repos/acme/api -f name=x -f "$(printf visibility)=public"',
+            "renaming a repository and changing its settings ($(…))",
+        ),
+        (
+            "gh repo edit -- acme/api --visibility public --accept-visibility-change-consequences",
+            "changing a repository's visibility",
+        ),
+        ("gh api -X PATCH repos/acme/api -F archived=false", "unarchiving a repository"),
+        (
+            "gh repo edit acme/api --visibility public --accept-visibility-change-consequences "
+            "--allow-forking=false",
+            "changing a repository's visibility and changing its settings (--allow-forking)",
+        ),
+    ],
+)
+async def test_a_repository_writes_card_names_each_thing_it_does(tmp_path, line, said):
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    github_says_private(harness, False)
+    refused = await asked(runtime, worker, line)
+    assert refused and WAITING in refused, refused
+    [card] = [card for card in cards(harness, worker) if card["target"]["command"] == line]
+    assert card["target"]["what"] == said, card["target"]["what"]
+    assert policy.visibility_card(said) == ("visibility" in said)
 
 
 # P1-4 (Low): the hint to run the allowed command alone named it to a worker whose line only

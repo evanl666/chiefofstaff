@@ -1459,10 +1459,39 @@ def checks_only(command: str) -> bool:
 
 # The start of a full URL of GitHub's API (github.com's, or a server's own `/api/v3`).
 API_URL = re.compile(r"^https?://(?:api\.github\.com|[^/\s]+/api/v3)/", re.IGNORECASE)
-# What a GraphQL document says that may change a repository's visibility (its own words only):
-# a mutation (a query reads), of a repository's visibility.
-GRAPHQL_MUTATION = re.compile(r"\bmutation\b")
-GRAPHQL_VISIBILITY = re.compile(r"updateRepository|visibility", re.IGNORECASE)
+# GraphQL's mutation that may change a repository's visibility (gql_visibility).
+GQL_VISIBILITY_FIELD = "updateRepository"
+
+
+def gql_visibility(query: str) -> bool | None:
+    """Whether a GraphQL document may change a repository's visibility, read as the floor reads
+    one (mutation_fields, gql_tokens): a mutation's `updateRepository` with `visibility`, or a
+    variable that may hold it, among its arguments. None for a document not read whole. What its
+    strings and comments say changes nothing (0.1.80, R4-1 of 0.1.79 RC4's QA: an allowed
+    comment whose body said "visibility" counted every repository the worker's tasks created as
+    public)."""
+    fields = mutation_fields(query)
+    if fields is None:
+        return None
+    if GQL_VISIBILITY_FIELD not in fields:
+        return False
+    tokens = gql_tokens(query) or []
+    for at, (kind, said) in enumerate(tokens):
+        if (kind, said) != ("name", GQL_VISIBILITY_FIELD) or tokens[at + 1 : at + 2] != [
+            ("punct", "(")
+        ]:
+            continue
+        depth = 0
+        for kind, said in tokens[at + 1 :]:
+            if (kind, said) == ("punct", "("):
+                depth += 1
+            elif (kind, said) == ("punct", ")"):
+                depth -= 1
+                if not depth:
+                    break
+            elif (kind, said) in {("name", "visibility"), ("punct", "$")}:
+                return True
+    return False
 
 
 def unread(word: str) -> bool:
@@ -1531,22 +1560,34 @@ def visibility_read(command: str, depth: int = 0) -> tuple[set[str], bool]:
                 continue
             names = [field.partition("=")[0] for field in fields]
             if endpoint.strip("/") == "graphql":
-                document = " ".join(field.partition("=")[2] for field in fields)
+                query = next((f.partition("=")[2] for f in fields if f.startswith("query=")), None)
                 if inputs or "=@" in " ".join(fields) or any(map(unread, fields)):
                     blind = True
-                elif GRAPHQL_MUTATION.search(document) and GRAPHQL_VISIBILITY.search(document):
-                    found.add("")
+                elif query is not None and (changes := gql_visibility(query)) is not False:
+                    if changes is None:
+                        blind = True
+                    else:
+                        found.add("")
                 continue
             if not ({n.lower() for n in names} & {"visibility", "private"} or inputs
                     or any(map(unread, names))):  # fmt: skip
                 continue
+            # The repository itself only (0.1.80, R3-2: a write under it, `repos/o/r/<more>`,
+            # changes no visibility): by name, plainly; spelled otherwise (`repos//o/r`,
+            # `./repos/…`), or by its id (`repositories/<id>`), one it doesn't name.
             parts = API_URL.sub("", endpoint).strip("/").split("/")
-            if parts[:1] == ["repos"] and len(parts) == 3 and not xargs:
-                named = "/".join(parts[1:3])
-                found.add(
-                    "" if "{" in named or ":" in named or unread(named) else github_name(named)
-                )
-            elif unread(endpoint) or xargs or (parts[:1] == ["repos"] and len(parts) < 3):
+            steps = [part for part in parts if part not in {"", "."}]
+            head = steps[0].lower() if steps else ""
+            if head == "repos" and len(steps) == 3 and not xargs:
+                named = "/".join(steps[1:3])
+                plain = steps == parts and not ("{" in named or ":" in named or unread(named))
+                found.add(github_name(named) if plain and parts[0] == "repos" else "")
+            elif (
+                unread(endpoint)
+                or xargs
+                or (head == "repos" and len(steps) < 3)
+                or (head == "repositories" and len(steps) == 2)
+            ):
                 found.add("")
     return found, blind
 
@@ -7606,6 +7647,9 @@ PUBLIC_REPO = "creating a public repository"
 INTERNAL_REPO = "creating an internal repository (seen across its organization)"
 UNSAID_REPO = "creating a repository whose visibility the command doesn't say (add --private)"
 VISIBILITY = "changing a repository's visibility"
+ARCHIVING = "archiving a repository"
+UNARCHIVING = "unarchiving a repository"
+RENAMING = "renaming a repository"
 DEFAULT_BRANCH = "changing the default branch of a repository your tasks didn't create"
 REPO_SETTINGS = "changing a repository's settings ({flags})"
 SYNCED = "updating a repository's branch on GitHub from another (`gh repo sync`)"
@@ -8079,14 +8123,29 @@ def repo_edit(words: list[str]) -> str | None:
             visibility = visibility or name == "--visibility"
         elif name not in REPO_EDIT_FREE:
             other.append(name)
-    if visibility:
-        return gated(VISIBILITY)
-    if other:
-        return gated(REPO_SETTINGS.format(flags=", ".join(dict.fromkeys(other))))
+    effects = [VISIBILITY] if visibility else []
+    # (`--`, which ends gh's options, named only where nothing else is: 0.1.79 said so.)
+    flags = [flag for flag in dict.fromkeys(other) if flag != "--" or not visibility]
+    if flags:
+        effects.append(REPO_SETTINGS.format(flags=", ".join(flags)))
     repo = github_name(named[0]) if named else here_repo()
     if default and not gh_repo_own(repo):
-        return gated(unconfirmed(repo, DEFAULT_BRANCH))
-    return None
+        effects.append(unconfirmed(repo, DEFAULT_BRANCH))
+    return gated(effects_said(effects)) if effects else None
+
+
+def effects_said(effects: list[str]) -> str:
+    """What a repository's write does, as its card says it: each of its effects, the first as it
+    is, the rest of the same repository (`renaming it`, `changing its settings`), joined ("A, B
+    and C"). HC26-L1 (page QA, 0.1.79 RC4): a card said only "renaming a repository" of a rename
+    that also made it public."""
+    said = [effects[0]] + [
+        effect.removesuffix(" a repository") + " it"
+        if effect.endswith(" a repository")
+        else effect.replace(" a repository's ", " its ", 1)
+        for effect in effects[1:]
+    ]
+    return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
 
 
 def release_refusal(command: str, words: list[str]) -> str | None:
@@ -8787,13 +8846,13 @@ GQL_SAYS = {
 }
 # Any other mutation (graphql_refusal).
 GQL_UNKNOWN = "a GraphQL mutation the floor doesn't know ({name})"
-# The cards whose OK may change a repository's visibility (visibility_card): a change of one
-# (VISIBILITY, through any wrapper the floor reads gh in; GraphQL's updateRepository), and a
-# write to GitHub the floor can't read (an endpoint or a GraphQL mutation it doesn't know, a
-# GraphQL document it can't read whole or from a file, a variable or `--input`).
-VISIBILITY_CARDS = (VISIBILITY, GQL_SAYS["updateRepository"], GH_API_UNREAD, GQL_UNREAD,
-                    GQL_VARIABLES)  # fmt: skip
-VISIBILITY_CARDS_START = (GH_API_WRITE.partition(" (")[0], GQL_UNKNOWN.partition(" (")[0])
+# The cards whose OK may change a repository's visibility the line doesn't say plainly
+# (visibility_card): a change of one (VISIBILITY, through any wrapper the floor reads gh in; its
+# card's reason starts with it, the write's other effects after it), and a GraphQL request the
+# floor can't read (from a file, a variable or `--input`; not whole; with variables the shell may
+# fill in). An unknown endpoint or GraphQL mutation the floor reads is not one (0.1.80, R3-2):
+# visibility_read reads a change of the repository itself, or `updateRepository`'s, in its words.
+VISIBILITY_CARDS = (GH_API_UNREAD, GQL_UNREAD, GQL_VARIABLES)
 
 
 def visibility_card(reason: str) -> bool:
@@ -8804,9 +8863,9 @@ def visibility_card(reason: str) -> bool:
     public; as any other card's line runs, only the changes it reads do (R2-2: an allowed push
     on a line that set its shell up with `eval "$(ssh-agent -s)"`, words it makes up as it runs,
     counted them all)."""
-    return reason in {card_words(each) for each in VISIBILITY_CARDS} or reason.startswith(
-        tuple(card_words(each) for each in VISIBILITY_CARDS_START)
-    )
+    return reason.startswith(card_words(VISIBILITY)) or reason in {
+        card_words(each) for each in VISIBILITY_CARDS
+    }
 
 
 # A GraphQL document's tokens as its spec reads them (gql_tokens; October 2021, with the draft's
@@ -8902,18 +8961,24 @@ def api_kind_refusal(
     if kind == "repo-edit":
         if body:
             return gated(REPO_SETTINGS.format(flags="from its body"))
-        for key in fields:
-            if key in {"private", "visibility"}:
-                return gated(VISIBILITY)
+        # Every effect, its visibility first (HC26-L1): `name=x` with `visibility=public` said
+        # only "renaming a repository"; `archived=false` unarchives.
+        effects = [VISIBILITY] if fields.keys() & {"private", "visibility"} else []
+        other: list[str] = []
+        for key, value in fields.items():
             if key == "archived":
-                return gated("archiving a repository")
-            if key == "name":
-                return gated("renaming a repository")
-            if key == "default_branch" and not gh_repo_own(repo):
-                return gated(unconfirmed(repo, DEFAULT_BRANCH))
-            if key not in REPO_API_FREE | {"default_branch"}:
-                return gated(REPO_SETTINGS.format(flags=key))
-        return None
+                unarchives = value is not None and value.lower() in FALSE_WORDS
+                effects.append(UNARCHIVING if unarchives else ARCHIVING)
+            elif key == "name":
+                effects.append(RENAMING)
+            elif key == "default_branch":
+                if not gh_repo_own(repo):
+                    effects.append(unconfirmed(repo, DEFAULT_BRANCH))
+            elif key not in REPO_API_FREE | {"private", "visibility"}:
+                other.append(key.replace(MADE_UP, "$(…)"))
+        if other:
+            effects.append(REPO_SETTINGS.format(flags=", ".join(other)))
+        return gated(effects_said(effects)) if effects else None
     if kind == "contents":
         branch = fields.get("branch")
         if not body and branch and branch not in DEFAULT_BRANCHES:

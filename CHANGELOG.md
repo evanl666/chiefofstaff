@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.1.80 (unreleased)
+
+- **A GitHub write that can't change a repository's visibility no longer counts your worker's
+  repositories as public.** Once you allowed a GraphQL comment or issue whose words mention
+  "visibility", or a `gh api` write Chief of Staff doesn't know (a deployment, an autolink, a
+  Projects item), every repository the worker's tasks created counted as public, so a later
+  release in its own private repository asked you again. Now only a write to a repository's own
+  settings that may set its visibility counts (such as `gh repo edit --visibility`, a `PATCH` of
+  `repos/{owner}/{repo}`, or GraphQL's `updateRepository` with `visibility`), or a GraphQL
+  request Chief of Staff can't read.
+- **A repository write's card names everything it does, its visibility first.** A `gh api`
+  write that renamed or unarchived a repository and also made it public said only "renaming a
+  repository" or "archiving a repository". It now says, for example, "changing a repository's
+  visibility and renaming it", and `archived=false` reads as unarchiving.
+
 ## 0.1.79 (2026-12-25)
 
 - **More honest checks run on the command you allowed, and none that writes.** A worker that
