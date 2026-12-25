@@ -7911,10 +7911,12 @@ RENAMING = "renaming a repository"
 DEFAULT_BRANCH = "changing the default branch of a repository your tasks didn't create"
 REPO_SETTINGS = "changing a repository's settings ({flags})"
 SYNCED = "updating a repository's branch on GitHub from another (`gh repo sync`)"
-# A repository archived or renamed through gh api (its fields: api_kind_refusal), as gh's own
-# say it (GH_SAYS).
+# A repository archived or renamed through gh api (its fields: api_kind_refusal), and a label or a
+# milestone deleted (API_SAYS, GitHub's MCP server), as gh's own say it (GH_SAYS).
 REPO_ARCHIVED = "archiving a repository"
 REPO_RENAMED = "renaming a repository"
+LABEL_DELETED = "deleting a label"
+MILESTONE_DELETED = "deleting a milestone"
 PUBLIC_RELEASE = "a release in a public repository"
 # (0.1.77, R10: GitHub is asked as the floor reads a release, Events.wanted_facts; this is when it
 # can't say: it doesn't answer, another host.)
@@ -9037,6 +9039,11 @@ API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
         ("*", rf"{APIREPO}/pages(?:/.*)?", "publishing a GitHub Pages site"),
         ("*", rf"{APIREPO}/(?:statuses|check-runs|check-suites)(?:/.*)?",
          "setting a commit's checks"),
+        # (A label or a milestone deleted, said so; anything else deleted there, said as a
+        # deletion from issues: a reaction, a dependency, a path the floor doesn't know, which may
+        # be an issue's or a comment's words. An issue's comment deleted is ordinary: API_KINDS.)
+        ("DELETE", rf"{APIREPO}/labels/[^/]+", LABEL_DELETED),
+        ("DELETE", rf"{APIREPO}/milestones/\d+", MILESTONE_DELETED),
         ("DELETE", rf"{APIREPO}/(?:issues|labels|milestones)(?:/.*)?",
          "deleting from a repository's issues"),
         ("*", r"(?:user|users|orgs|teams|enterprises|admin|authorizations|applications|app|"
@@ -12765,7 +12772,6 @@ def mcp_floor(request: Any, servers: dict | None) -> str | None:
 TOOL_HELD = "`{tool}` of GitHub's MCP server"
 TOOL_HELD_SAYS = "{tool}: {said}"
 TOOL_HELD_UNKNOWN = "{tool}, a write the floor doesn't know: it may write to GitHub as the owner"
-LABEL_DELETED = "deleting a label"
 
 
 def tool_held(tool: str, said: str) -> str:
@@ -15122,7 +15128,8 @@ CARD_KINDS: dict[str, str] = {
     "changing branch protection": KIND_PUSH,
     # In the owner's voice: a comment, reply, review or approval; another's PR's words edited as
     # them (unsure: its title and body); a fork's run or a deployment approved, a commit's checks
-    # set, as them.
+    # set, as them; a deletion from issues (a reaction, which is someone's say; or what the floor
+    # doesn't know there, which may be an issue's or a comment's words).
     APPROVING: KIND_VOICE,
     COMMENTING: KIND_VOICE,
     API_REVIEW_UNREAD: KIND_VOICE,
@@ -15130,11 +15137,13 @@ CARD_KINDS: dict[str, str] = {
     GQL_SAYS["updatePullRequest"]: KIND_VOICE,
     "approving a fork's workflow run or a deployment": KIND_VOICE,
     "setting a commit's checks": KIND_VOICE,
+    "deleting from a repository's issues": KIND_VOICE,
     # Deleting a repository, or giving it away.
     GH_SAYS[("repo", "delete")]: KIND_REPO_DELETED,
     "transferring a repository to another owner": KIND_REPO_DELETED,
     # Tokens and credentials: secrets, keys, gh's sign-in and settings (where its token is), the
-    # account's.
+    # account's; what Actions may do (its token's permissions, the actions it runs: a workflow
+    # given more could push, publish or use secrets).
     GH_SAYS[("secret", None)]: KIND_CREDENTIALS,
     GH_SAYS[("auth", None)]: KIND_CREDENTIALS,
     GH_SAYS[("config", None)]: KIND_CREDENTIALS,
@@ -15144,9 +15153,12 @@ CARD_KINDS: dict[str, str] = {
     "changing secrets": KIND_CREDENTIALS,
     "changing a repository's deploy keys": KIND_CREDENTIALS,
     "changing account or organization settings": KIND_CREDENTIALS,
-    # The owner's own files: a write outside the worker's folders; gh's aliases and extensions,
-    # kept in the owner's home (an extension runs code with their sign-in).
+    "changing what Actions may run": KIND_CREDENTIALS,
+    # The owner's own files and work: a write outside the worker's folders; gh's aliases and
+    # extensions, kept in the owner's home (an extension runs code with their sign-in); a PR's
+    # branch not its own deleted as it closes (someone's work, maybe the owner's).
     OUTSIDE_WRITE: KIND_FILES,
+    BRANCH_DELETED: KIND_FILES,
     GH_SAYS[("alias", None)]: KIND_FILES,
     GH_SAYS[("extension", None)]: KIND_FILES,
     # Publishing and going public: a public (or internal, or unsaid) repository, a visibility
@@ -15192,11 +15204,10 @@ CARD_KINDS: dict[str, str] = {
     GH_SAYS[("copilot", None)]: KIND_UNREAD,
     GH_SAYS[("preview", None)]: KIND_UNREAD,
     GH_SAYS[("agent-task", None)]: KIND_UNREAD,
-    # What Autopilot may allow: ordinary work the floor holds (an issue, a label, a PR's branch
-    # deleted, a repository archived or renamed, Actions' variables and what it may run), and
-    # what Ask first holds that the floor lets run (sudo, a download run, gh writes of ordinary
-    # work: the floor holds every comment and approval on its own card; a worker that reads
-    # Slack reaching the network).
+    # What Autopilot may allow: ordinary work the floor holds (an issue, a label or a milestone
+    # deleted, a repository archived or renamed, Actions' variables), and what Ask first holds
+    # that the floor lets run (sudo, a download run, gh writes of ordinary work: the floor holds
+    # every comment and approval on its own card; a worker that reads Slack reaching the network).
     GH_SAYS[("issue", "delete")]: "",
     GH_SAYS[("repo", "archive")]: "",
     GH_SAYS[("repo", "unarchive")]: "",
@@ -15204,14 +15215,12 @@ CARD_KINDS: dict[str, str] = {
     GH_SAYS[("repo", "autolink")]: "",
     GH_SAYS[("label", "delete")]: "",
     GH_SAYS[("variable", None)]: "",
-    BRANCH_DELETED: "",
     REPO_ARCHIVED: "",
     REPO_RENAMED: "",
     LABEL_DELETED: "",
+    MILESTONE_DELETED: "",
     GQL_SAYS["deleteIssue"]: "",
     GQL_SAYS["archiveRepository"]: "",
-    "deleting from a repository's issues": "",
-    "changing what Actions may run": "",
     SUDO_REFUSED: "",
     PR_WRITES: "",
     "changing issues as the owner": "",

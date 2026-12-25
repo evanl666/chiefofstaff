@@ -367,6 +367,7 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   permissions that protect you wait for you: a push to `main` or a force push, anything posted as
   you, deleting a repository, your tokens and credentials, your own files, publishing or making
   something public, and deleting your home folder. Under *Needs you*, such a card says why.
+  **Stop** takes back an OK it gave that wasn't used yet: that card is yours again.
 - It accepts a result only after running its checks again itself, offline, in a private copy;
   where it can't, the card says why.
 - Workers it keeps going act as you set workers to act (on their own, or asking before

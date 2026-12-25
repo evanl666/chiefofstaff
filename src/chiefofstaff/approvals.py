@@ -118,6 +118,13 @@ AUTOPILOT_ALLOWED = "Autopilot allowed for the owner, who is away: `{command}`. 
 AUTOPILOT_YOU = "Autopilot allowed once: `{command}`"
 AUTOPILOT_OUTCOME = "Allowed once by Autopilot."
 AUTOPILOT_RAN = "Autopilot allowed it once for you."
+# Its OK taken back as it stopped, before the command ran (take_back): what the worker is told
+# (with its next message), and the line in its chat.
+AUTOPILOT_TAKEN_BACK = (
+    "Autopilot's OK of `{command}` was withdrawn when Autopilot stopped, before you ran it: it "
+    "waits for the owner's OK on its card again. Don't run it until you're told it's allowed."
+)
+AUTOPILOT_WITHDRAWN = "Autopilot's OK was withdrawn when it stopped: `{command}`"
 # What follows a refusal's own words, in place of their wait for the owner's OK (FLOOR_WAIT),
 # when the worker asks again for what they didn't allow (declined).
 DECLINED = (
@@ -351,6 +358,38 @@ def held_only(reason: str | None, line: str, allowed: frozenset[str]) -> bool:
 def owners_first(grant: dict) -> bool:
     """A grant's order among those for one command: the owner's own before Autopilot's."""
     return bool(grant.get("by"))
+
+
+def autopilot_oks(store: Any) -> list[tuple[str, dict]]:
+    """The OKs Autopilot gave that are not used yet (nor past their half hour), every session's:
+    (its session, the grant)."""
+    return [
+        (session_id, grant)
+        for session_id, value in store.items("grants:").items()
+        for grant in json.loads(value or "[]")
+        if grant.get("by") == AUTOPILOT and grant.get("until", 0) > clock()
+    ]
+
+
+def take_back(store: Any, session_id: str, draft_id: str, why: str) -> dict | None:
+    """An OK Autopilot gave of a card, not used yet, withdrawn (as it stopped, 0.1.80; before a
+    downgrade, which would read it as the owner's own): its grant gone, the card pending again
+    for the owner, saying `why` (its note). None where it was used, or its card settled since."""
+    found = [grant for grant in json.loads(store.get(f"grants:{session_id}") or "[]")
+             if grant.get("until", 0) > clock()]  # fmt: skip
+    kept = [g for g in found if not (g.get("by") == AUTOPILOT and g.get("draft") == draft_id)]
+    if len(kept) == len(found):
+        return None
+    store.set(f"grants:{session_id}", json.dumps(kept))
+    try:
+        draft = store.draft(draft_id)
+    except LookupError:
+        return None
+    if draft["kind"] != KIND or draft["status"] != "answered":
+        return None
+    if draft.get("outcome") != AUTOPILOT_OUTCOME:
+        return None
+    return store.update_draft(draft_id, status="pending", outcome=why, resolved_at=None)
 
 
 class Alone:
@@ -773,14 +812,21 @@ class Approvals:
             row["id"], "draft", said, {"draft_id": draft["id"], "label": LABEL}
         )
         self.bus.publish("draft", draft)
-        if self.runtime.autopilot.command_card(row, draft):
-            return draft  # (Allowed for the owner: nothing to tell them now.)
-        heading = named(target) if parts else said.splitlines()[0] if said else ""
+        # (One Autopilot allows for the owner now: nothing to tell them.)
+        if not self.runtime.autopilot.command_card(row, draft):
+            self.alert_card(row, draft)
+        return draft
+
+    def alert_card(self, row: dict, draft: dict):
+        """A card's notification: what it does, and its command (the parts of it that need the
+        owner's OK first, when it is part of a longer line)."""
+        target, said = draft["target"], draft["text"]
+        heading = named(target) if target.get("parts") else said.splitlines()[0] if said else ""
         # A write's file first: its toast and banner are cut, and the reason is long (P77-2).
         alerted = (
-            f"{heading[:200]} · {refusal.reason}"
+            f"{heading[:200]} · {target['what']}"
             if target["kind"] == "write"
-            else f"{refusal.reason}: {heading[:200]}"
+            else f"{target['what']}: {heading[:200]}"
         )
         self.runtime.alert(
             alerted,
@@ -789,7 +835,23 @@ class Approvals:
             title=f"{LABEL} · {self.runtime.display_title(row)}",
             draft_id=draft["id"],
         )
-        return draft
+
+    def taken_back(self, draft: dict):
+        """An OK Autopilot gave that wasn't used, taken back as it stopped (take_back): its card
+        drawn for the owner again, with its notification; its worker told, with its next
+        message, not to run the command until it is told it's allowed."""
+        self.bus.publish("draft", draft)
+        row = self.store.find_session(draft["session_id"])
+        if not row:
+            return
+        self.alert_card(row, draft)
+        target = draft["target"]
+        prompt = wrap(
+            "system", "draft-outcome", AUTOPILOT_TAKEN_BACK.format(command=target["command"]),
+            task=target.get("task_id") or None,
+        )  # fmt: skip
+        said = AUTOPILOT_WITHDRAWN.format(command=named(target))
+        self.runtime.delivery.hold(row["id"], prompt, kind="notice", display=said)
 
     async def decide(self, draft: dict, decision: DraftDecision) -> dict:
         """The owner's answer on its card: Allow once (the worker told to run it now), or Don't

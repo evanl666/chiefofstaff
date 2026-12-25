@@ -7,6 +7,7 @@ folder): that waits for them, as before. *While you were away* lists each comman
 each card it left."""
 
 import ast
+import json
 import re
 from pathlib import Path
 from types import SimpleNamespace
@@ -18,6 +19,7 @@ from test_gh_tiers import WAITING, cards, published, spawn, told
 
 from chiefofstaff import policy
 from chiefofstaff.models import DraftDecision, Settings
+from chiefofstaff.store import Store
 
 # The owner's case (Dec 25, 12:39): a watch that reads Slack, asking first, checking the network.
 OWNERS_CURL = (
@@ -112,6 +114,8 @@ NOT_THE_OWNERS = [
     (True, "gh label delete triage --yes -R acme/api", "deleting a label"),
     (True, "gh repo rename api2 -R acme/api --yes", "renaming a repository"),
     (True, "gh api -X PATCH repos/acme/api -F archived=true", "archiving a repository"),
+    (True, "gh api -X DELETE repos/acme/api/labels/triage", "deleting a label"),
+    (True, "gh api -X DELETE repos/acme/api/milestones/3", "deleting a milestone"),
 ]  # fmt: skip
 
 
@@ -139,8 +143,19 @@ THE_OWNERS = [
     (True, "gh pr comment 12 --body 'Fixed, thanks.' -R acme/api", "what goes out in your voice"),
     # Deleting a repository.
     (True, "gh repo delete acme/api --yes", "deleting repositories"),
-    # Tokens and credentials.
+    # Tokens and credentials; what Actions may do (its token's permissions, the actions it runs).
     (True, "gh secret set TOKEN --body x -R acme/api", "anything with your tokens and credentials"),
+    (True, "gh api -X PUT repos/acme/api/actions/permissions/workflow "
+     "-f default_workflow_permissions=write", "anything with your tokens and credentials"),
+    (True, "gh api -X PUT repos/acme/api/actions/permissions -F enabled=true "
+     "-f allowed_actions=all", "anything with your tokens and credentials"),
+    # The owner's own files and work: another PR's branch deleted as it closes.
+    (True, "gh pr close 41 -R acme/api --delete-branch", "changes to your own files"),
+    # In the owner's voice: a reaction deleted; a deletion from an issue the floor doesn't know.
+    (True, "gh api -X DELETE repos/acme/api/issues/3/reactions/77", "what goes out in your voice"),
+    (True, "gh api -X DELETE repos/acme/api/issues/comments/9/reactions/77",
+     "what goes out in your voice"),
+    (True, "gh api -X DELETE repos/acme/api/issues/3", "what goes out in your voice"),
     # Publishing and going public.
     (True, "gh repo edit acme/api --visibility public --accept-visibility-change-consequences",
      "publishing and making things public"),
@@ -262,6 +277,92 @@ async def test_autopilots_ok_lets_through_nothing_only_the_owner_allows(tmp_path
     await settle(runtime)
     assert told(harness, worker, f"The owner allowed: `{command}`. Run it now.")
     assert await asked(runtime, worker, command) is None, "the owner's own OK first"
+
+
+TAKEN_BACK = "Autopilot's OK was withdrawn when Autopilot stopped, before the command ran."
+
+
+def alerted(runtime) -> list[str]:
+    """The cards the owner is notified of from now on (Runtime.alert's draft_id)."""
+    found: list[str] = []
+    alert = runtime.alert
+
+    def noting(text, **more):
+        found.append(more.get("draft_id", ""))
+        return alert(text, **more)
+
+    runtime.alert = noting
+    return found
+
+
+async def test_stop_takes_back_an_ok_autopilot_gave_that_wasnt_used(tmp_path):
+    """Stop ends it at once, nothing it queued goes out: an Allow once Autopilot gave that its
+    worker hasn't used yet is withdrawn. The worker's run is refused; its card is the owner's
+    again, under Needs you, saying so (with its notification); the worker hears it with its next
+    message; their own Allow once lets it run."""
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    alerts = alerted(runtime)
+    command = "sudo ls /var/root"
+    assert await asked(runtime, worker, command)
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert card["outcome"] == "Allowed once by Autopilot."
+    assert card["id"] not in alerts, "allowed at once: nothing to tell the owner"
+    said = await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    await settle(runtime)
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused and f"(card {card['id']})" in refused, refused
+    assert "1 command it allowed, not run yet, waits for you again" in said["said"], said
+    [back] = cards(harness, worker)
+    assert (back["id"], back["status"], back["outcome"]) == (card["id"], "pending", TAKEN_BACK)
+    assert card["id"] in alerts, "drawn for them again, with its notification"
+    held = [m for m in harness.store.messages(worker) if (m["meta"] or {}).get("deferred")]
+    assert "was withdrawn when Autopilot stopped" in held[-1]["meta"]["prompt"]
+    [allowed] = entries(runtime, "allowed")
+    [taken] = [e for e in entries(runtime, "withdrawn") if e["of"] == allowed["id"]]
+    assert taken["why"]["reason"] == TAKEN_BACK.rstrip(".")
+    [left] = away(runtime)["Waiting for you"]
+    assert left == f"`{command}` for “Watch for you”: {TAKEN_BACK.rstrip('.')}"
+    await runtime.drafts.resolve(card["id"], DraftDecision(action="send"))
+    await settle(runtime)
+    assert await asked(runtime, worker, command) is None, "the owner's own OK"
+
+
+async def test_stop_leaves_an_ok_that_was_used_as_it_is(tmp_path):
+    """A command that ran on Autopilot's OK already is not Stop's to take back (one still running
+    is stopped, if at all, by Stop's other rules)."""
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    command = "sudo ls /var/root"
+    assert await asked(runtime, worker, command)
+    await settle(runtime)
+    assert await asked(runtime, worker, command) is None
+    said = await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    await settle(runtime)
+    assert "waits for you again" not in said["said"]
+    [card] = command_cards(harness, worker)
+    assert card["outcome"] == "Allowed once by Autopilot."
+    assert entries(runtime, "withdrawn") == []
+
+
+async def test_a_downgrade_takes_back_an_ok_autopilot_gave_that_wasnt_used(
+    tmp_path, capsys, monkeypatch
+):
+    """An earlier version reads an OK as the owner's own, whatever gave it: before a downgrade,
+    Autopilot's OKs not used yet are taken back as Stop takes them back."""
+    from chiefofstaff import __main__ as entry
+
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    await runtime.stop()
+    monkeypatch.setattr(entry, "lock_data_file", lambda handle: None)
+    assert entry.prepare_downgrade(None, harness.store.directory) == 0
+    assert "Withdrew Autopilot's OK of 1 command not run yet" in capsys.readouterr().out
+    reread = Store(harness.store.directory)
+    assert reread.draft(card["id"])["status"] == "pending"
+    grants = [grant for value in reread.items("grants:").values() for grant in json.loads(value)]
+    assert all(grant.get("by") != "autopilot" for grant in grants)
 
 
 async def test_a_card_waiting_from_before_the_run_is_allowed_as_it_starts(tmp_path):
@@ -507,7 +608,8 @@ def test_the_table_says_each_reason_once_and_in_the_owners_words():
     ("reason", "kind"),
     [
         (policy.PR_EDITED.format(label="acme/api#12"), policy.KIND_VOICE),
-        (policy.BRANCH_DELETED.format(label="acme/api#12"), ""),
+        (policy.BRANCH_DELETED.format(label="acme/api#12"), policy.KIND_FILES),
+        (policy.ASK_GH_API.format(what="POST repos/acme/api/labels"), ""),
         (policy.GH_API_WRITE.format(what="DELETE repos/acme/api/x"), policy.KIND_UNREAD),
         (policy.worded("`gh repo edit`: anything at all", policy.DEFAULT_BRANCH), policy.KIND_PUSH),
         ("a reason no one wrote yet", None),

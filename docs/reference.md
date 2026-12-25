@@ -1251,11 +1251,13 @@ and the sidebar *Autopilot until 6:00 PM*.
   allow, however the command reads when it runs. The permissions that protect you wait for you,
   saying why (*Set aside: only you can allow pushes to a default branch and force pushes*): a
   push to a default branch or a force push; anything posted as you (a comment, reply, review or
-  approval, on GitHub or Slack); deleting a repository; your tokens and credentials (secrets,
-  keys, gh's sign-in); your own files (your checkouts, your home folder's dotfiles, anything
-  outside the worker's folders); publishing and making something public (a release in a public
-  repository, a repository made public, a package, a gist); deleting your home folder and the
-  like on your computer; and what Chief of Staff can't read. So does a command whose line holds
+  approval, on GitHub or Slack), or taken off an issue but its labels and milestones (a
+  reaction); deleting a repository; your tokens and credentials (secrets, keys, gh's sign-in,
+  what GitHub Actions may do with its token); your own files and work (your checkouts, your home
+  folder's dotfiles, anything outside the worker's folders, another PR's branch deleted as it
+  closes); publishing and making something public (a release in a public repository, a
+  repository made public, a package, a gist); deleting your home folder and the like on your
+  computer; and what Chief of Staff can't read. So does a command whose line holds
   one of them anywhere, a card from before Autopilot could read it, and every card once today's
   credits are used. What the floor refuses outright (your credentials printed, a line it can't
   read) stays refused.
@@ -1302,7 +1304,9 @@ saved settings only for an earlier version.)
 **Stop** ends it at once: nothing it queued goes out, the turns it continued (and the Router's,
 when one carries its work) stop, their tasks waiting with *Go on*, and what it was deciding or
 checking is yours again (a card it was judging is drawn for you; an answer that hadn't gone out
-yet comes back under *Needs you*, saying so).
+yet comes back under *Needs you*, saying so). An *Allow once* it gave that its worker hasn't used
+yet is withdrawn: its card comes back under *Needs you*, saying so, and the worker's run of it is
+refused until you allow it. A command already running on its OK runs on.
 
 **Spend.** *Credits a day* is a daily limit on what Autopilot spends. Its judge and the turns it
 starts count against it, each turn once it ends (Copilot's credits as Copilot counts them; on
@@ -1324,7 +1328,8 @@ night?": it answers from the record only, each entry linked.
 
 Before installing an earlier version, `chiefofstaff --prepare-downgrade` ends a run and stops the
 turns it continued (their tasks stopped by you, check-backs removed), so the earlier version
-resumes none of them; the record stays.
+resumes none of them, and withdraws an *Allow once* it gave that wasn't used yet (an earlier
+version would take it for yours); the record stays.
 
 ## Slack
 

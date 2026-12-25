@@ -3,6 +3,8 @@ running): an older version knows nothing of Autopilot's origin, so nothing Autop
 may go on there.
 
 - The run ends, with its `stopping` entry; items claimed and unfinished are unknown.
+- **Every Allow once it gave that wasn't used yet is withdrawn** (an older version reads any OK
+  as the owner's own, lifting more than Autopilot may), its card the owner's again.
 - Every Autopilot prompt stored and not yet transmitted is withdrawn (its prompt removed, so no
   version replays it), and the task it was for is left stopped by the owner, with Go on.
 - **Every message that carries its origin and was not sent yet** (`meta.autopilot_origin`,
@@ -25,6 +27,7 @@ import json
 from ..store import Store, now
 from .logbook import ENDED, ON, RESTARTED, STOPPING, WITHDRAWN, Logbook
 from .origin import STICKY, TAG, TURN, merged
+from .permissions import take_back_oks
 
 WHY = "before a downgrade"
 
@@ -203,6 +206,12 @@ def prepare_downgrade(store: Store) -> list[str]:
                 why={"rule": "stopped", "by": "downgrade"},
             )  # fmt: skip
         said.append("Stopped Autopilot.")
+    if taken := take_back_oks(store, book):
+        count = len(taken)
+        said.append(
+            f"Withdrew Autopilot's OK of {count} command{'s' if count != 1 else ''} not run yet: "
+            f"{'their cards wait' if count != 1 else 'its card waits'} for you."
+        )
     tasks = withdraw_unsent(store, book, WHY)
     # Claimed and never stored: never went out; what it answered is the owner's again.
     book.unstored(f"Chief of Staff stopped before it went out, {WHY}.", RESTARTED, delivered=False)

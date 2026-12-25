@@ -73,8 +73,9 @@
   force push, anything posted as you (a comment, reply, review or approval), deleting a
   repository, your tokens and credentials, your own files, publishing or making something public,
   and deleting your home folder. So does a line that holds one of them anywhere. Under *Needs
-  you*, such a card says why it waits. *While you were away* lists each command Autopilot allowed,
-  with its worker and why its card asked, and each card it left for you.
+  you*, such a card says why it waits. *Stop* takes back an OK Autopilot gave that wasn't used
+  yet, and its card comes back to you. *While you were away* lists each command Autopilot
+  allowed, with its worker and why its card asked, and each card it left for you.
 
 ## 0.1.79 (2026-12-25)
 

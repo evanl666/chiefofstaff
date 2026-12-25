@@ -10,7 +10,8 @@ flag, `ticked`).
   note goes out from the outbox once it commits).
 - **Stop** (Home, `autopilot off`, unticking the line) is a brake: in one transaction the run's
   `stopping` entry and the generation's bump, so nothing it queued goes out (each a `withdrawn`
-  entry); then the run ends, with its summary.
+  entry), and an Allow once it gave that wasn't used yet is taken back (its card the owner's
+  again); then the run ends, with its summary.
 - **A restart** resumes a timed run silently and an open-ended one with a line in the Router's
   chat; a run whose time passed while Chief of Staff was not running ends at start."""
 
@@ -44,7 +45,7 @@ from .logbook import (
     Logbook,
 )
 from .origin import Origins
-from .permissions import Permissions
+from .permissions import Permissions, take_back_oks
 from .results import Results
 
 if TYPE_CHECKING:
@@ -403,8 +404,12 @@ class Autopilot(Answers, Results, Permissions):
                 )
                 self.book.bump()
                 withdrawn = self.book.withdraw(why, run["id"])
+                # An Allow once it gave that wasn't used yet: withdrawn, its card the owner's.
+                taken = take_back_oks(self.store, self.book)
             self.abandon()
             self.draw_returned(withdrawn)
+            for card in taken:
+                self.runtime.approvals.taken_back(card)
             continued, turns = await self.stop_continued(run, stopping)
             await self.end(run, by=by, at_its_time=False)
         parts = [grammar.said_off(True, language)]
@@ -418,6 +423,12 @@ class Autopilot(Answers, Results, Permissions):
         if withdrawn:
             count = len(withdrawn)
             parts.append(f"{count} answer{'s' if count != 1 else ''} not yet delivered withdrawn")
+        if taken:
+            count = len(taken)
+            parts.append(
+                f"{count} command{'s' if count != 1 else ''} it allowed, not run yet, "
+                f"wait{'' if count != 1 else 's'} for you again"
+            )
         return {**self.state(), "said": " · ".join(parts)}
 
     async def stop_continued(self, run: dict, stopping: dict) -> tuple[int, int]:

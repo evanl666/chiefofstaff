@@ -27,8 +27,9 @@ GROUPS = (
     ("Waiting for you", ("parked", "not-done")),
 )
 ACTION = {"accepted": "Undo", "decided": "Change", "parked": "Answer", "not-done": "Review"}
-# What a withdrawal gives back to the owner (Logbook.give_back): their question or card again.
-GIVEN_BACK = ("answered", "decided")
+# What a withdrawal gives back to the owner (Logbook.give_back; an Allow once taken back as it
+# stopped: permissions.take_back_oks): their question or card again.
+GIVEN_BACK = ("answered", "decided", "allowed")
 # Rows a group shows before *View all*.
 SHOWN = 3
 
@@ -132,8 +133,12 @@ def card(autopilot: Autopilot, run: dict) -> tuple[str, dict[str, Any]]:
             # Under *Waiting for you*, what waits and why ("Set aside" is the group's name).
             text, action = entry["title"], "" if undone else action_of(autopilot, entry)
             if given_back:
-                asked = (entry.get("payload") or {}).get("question") or entry["title"]
+                payload = entry.get("payload") or {}
+                asked = payload.get("question") or entry["title"]
                 text, action = f"“{asked[:120]}”: {withdrawn[entry['id']]}", ACTION["parked"]
+                if entry["kind"] == "allowed" and payload.get("named"):
+                    worker = payload.get("worker") or "its worker"
+                    text = f"`{payload['named']}` for “{worker}”: {withdrawn[entry['id']]}"
             elif name == "Waiting for you":
                 text = text.removeprefix("Set aside ")
             rows.append({

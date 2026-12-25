@@ -12,15 +12,19 @@ why, and *While you were away* lists it with what it left them.
   (Approvals.owners_part: its reason, and the whole line read again with only what Autopilot may
   allow let through). Its OK lets through only that, wherever it is used (Events.on_permission).
 - **What it keeps**: one `allowed` entry per command it allowed (the worker, the command, the
-  card's reason), one `parked` entry per card it left (why), in its record."""
+  card's reason), one `parked` entry per card it left (why), in its record.
+- **Stop takes back what wasn't used** (take_back_oks): an OK it gave that its worker hasn't
+  used yet is withdrawn, its card the owner's again (so before a downgrade: an earlier version
+  reads any OK as the owner's own). A command that ran on its OK, or runs, isn't touched here."""
 
 from __future__ import annotations
 
 import json
 from typing import TYPE_CHECKING
 
-from ..approvals import KIND, named
-from .logbook import PARKED
+from ..approvals import KIND, autopilot_oks, named, take_back
+from ..store import Store
+from .logbook import PARKED, WITHDRAWN, Logbook
 
 if TYPE_CHECKING:
     from .core import Autopilot
@@ -31,8 +35,9 @@ ALLOWED = "allowed"
 ONLY_YOU = "only you can allow {kind}"
 UNREAD = "it was asked before Autopilot could read it"
 CREDITS = "today's credits for Autopilot are used"
-# What its entry says of why it allowed one.
+# What its entry says of why it allowed one; and why one it gave is withdrawn (its card's note).
 NONE_OF_YOURS = "none of the checks that protect you"
+TAKEN_BACK = "Autopilot's OK was withdrawn when Autopilot stopped, before the command ran"
 # A task that ended, or that the owner stopped: nothing is allowed for it.
 ENDED = frozenset({"review", "done", "cancelled", "failed"})
 
@@ -85,7 +90,8 @@ class Permissions:
                 subject=f"card:{draft['id']}", task_id=target.get("task_id") or "",
                 why={"rule": "permission", "reason": NONE_OF_YOURS, "card": what},
                 payload={"command": target.get("shown") or target["command"], "card": what,
-                         "worker": worker, "session_id": row["id"], "cwd": target.get("cwd", "")},
+                         "named": named(target), "worker": worker, "session_id": row["id"],
+                         "cwd": target.get("cwd", "")},
             )  # fmt: skip
             self.store.delete(f"autopilot:setaside:{draft['id']}")
             self.runtime.approvals.autopilot_allows(
@@ -126,3 +132,25 @@ class Permissions:
         for draft in self.store.drafts("pending"):
             if draft["kind"] == KIND and (row := self.store.find_session(draft["session_id"])):
                 self.command_card(row, draft)
+
+
+def take_back_oks(store: Store, book: Logbook, why: str = TAKEN_BACK) -> list[dict]:
+    """Every OK Autopilot gave that its worker hasn't used yet (its Stop; a downgrade): taken back
+    (Approvals: take_back), each with a `withdrawn` entry of its `allowed` one, in one
+    transaction; its card the owner's again, saying why. Returns those cards."""
+    cards = []
+    with store.transaction():
+        allowed = {entry["subject"]: entry for entry in book.entries(kinds=(ALLOWED,),
+                                                                     limit=100000)}  # fmt: skip
+        for session_id, grant in autopilot_oks(store):
+            card = take_back(store, session_id, grant.get("draft") or "", f"{why}.")
+            if card is None:
+                continue
+            cards.append(card)
+            if entry := allowed.get(f"card:{card['id']}"):
+                book.append(
+                    entry["run_id"], WITHDRAWN, f"Withdrawn: {entry['title']}", state=WITHDRAWN,
+                    of=entry["id"], subject=entry["subject"], task_id=entry["task_id"],
+                    why={"rule": "stopped", "reason": why}, payload={"card": card["id"]},
+                )  # fmt: skip
+    return cards
