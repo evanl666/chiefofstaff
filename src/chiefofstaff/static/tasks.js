@@ -96,6 +96,7 @@ function workerRow({ key, className, dot, dotTip, name, status, statusTip, line,
         el("div", { class: "row-foot" }, workerRef(session, name, taskId)),
       ),
     refresh: (node) => {
+      node.querySelector(".head .dot").dataset.tip = dotTip;
       node.querySelector(".row-line .latest").textContent = line;
       node.querySelector(".row-line .latest").dataset.tip = line;
       node.querySelector(".head .title").textContent = name;
@@ -109,8 +110,11 @@ export function terminalItem(session) {
 // Workers at work whose task is finished (news on a PR they follow, a question about it): they
 // are running too. The row is named for that task.
 export function followUpItem(session) {
-  const status = `Following up${session.step_since ? ` · ${ago(session.step_since)}` : ""}`;
-  return workerRow({ key: `followup:${session.id}`, className: "followup", dot: "working", dotTip: "Working", name: session.display_title || session.task?.title || session.title, status, statusTip: "Working between tasks: none of its tasks is open (its task finished); it works on what came up about it (news on its PR, a question) or what is left", line: stepText(session.step || session.activity || "Working…", session.cwd), session, taskId: session.task?.task_id || "" });
+  // Its turn over, a command it started still running (0.1.80): it says so, as its chat does.
+  const background = session.status !== "working" && Boolean(session.background);
+  const status = `Following up${session.step_since && !background ? ` · ${ago(session.step_since)}` : ""}`;
+  const line = background ? BACKGROUND : stepText(session.step || session.activity || "Working…", session.cwd);
+  return workerRow({ key: `followup:${session.id}`, className: "followup", dot: "working", dotTip: background ? BACKGROUND_HELP : "Working", name: session.display_title || session.task?.title || session.title, status, statusTip: "Working between tasks: none of its tasks is open (its task finished); it works on what came up about it (news on its PR, a question) or what is left", line, session, taskId: session.task?.task_id || "" });
 }
 // What a row calls its worker: what the worker is on now (the server's `display_title`) when
 // that is another task, else nothing (its "worker chat"). Never the task again, and never the

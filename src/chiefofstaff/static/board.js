@@ -308,6 +308,10 @@ export function taskPhase(task, worker, { active = "", activeTitle = "", stopped
     if (onCard) return at("", task.news && task.status !== "review" ? "update" : "review", "On its card under Needs you");
     // The owner asked more about it, and its worker is at it now.
     if (working(worker) && active === task.id && task.follow_up) return at("running", "following", "Following up on your message; its result stays yours to accept");
+    // Its turn on it over, a command it left running for it goes on: still at it (0.1.80, the
+    // owner's: "go on" in a done task's chat, a release built in the background, and Home said
+    // "Nothing running", the task Done). Once that ends, back where it was.
+    if (worker?.background && active === task.id && task.follow_up) return at("running", "background", "Waiting for background process");
     const standing = ownPrStanding(task);
     // Every result waits for the owner's Accept, a report too: it is never over before that,
     // and it is always said so, with Accept and Request changes at hand. Its own PR to fix
@@ -465,8 +469,9 @@ export function monitoringRows(list, phases) {
 // running task shows it there instead.
 export function followingUp(workers, tasks, running, terminal = new Set()) {
   const open = new Set(tasks.filter((task) => ["running", "waiting"].includes(task.status)).map((task) => task.session_id));
-  // Not one in a step of Prepared for you: its task's row says so.
-  return workers.filter((worker) => worker.status === "working" && !worker.shepherd_step && !running.has(worker.id) && !terminal.has(worker.id) && !open.has(worker.id));
+  // Not one in a step of Prepared for you: its task's row says so. Its turn over with a command
+  // it started still running (a build, a dev server): at work all the same (0.1.80).
+  return workers.filter((worker) => (worker.status === "working" || worker.background) && !worker.shepherd_step && !running.has(worker.id) && !terminal.has(worker.id) && !open.has(worker.id));
 }
 // A worker's place in the sidebar: the most pressing of its tasks' sections.
 export function workerSection(phases, list) {

@@ -137,8 +137,11 @@ tasks. Hover anything for more (its id, worker, credits).
   waited for its acceptance has started on it). Taken back, it no longer counts for the task's
   PR: *Merge when ready* turns off until you accept again.
 - **Running**: tasks being worked on now (a worker does one at a time). A result you asked more
-  about shows here as *Following up* while its worker is at it, and so does any worker at work
-  with none of its tasks open (its task finished or accepted): it is at work, between tasks.
+  about (in its card, or in its worker's chat) shows here as *Following up* while its worker is
+  at it, and as *Waiting for background process* while a command it left running for it goes on;
+  the task itself stays finished, back under *Recently finished* once that ends. So does any
+  worker at work, or with a command it started still running, with none of its tasks open (its task
+  finished or accepted): it is at work, between tasks.
 - **Monitoring**: tasks nobody has to act on now that wait for something: a review, CI or the
   merge of a PR it made (also once accepted), a reply on a thread it follows, a check-back
   (`check_back`, for a long run), a run it started, a slot (*Queued*), its turn (*Up next*) or its

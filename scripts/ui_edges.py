@@ -6978,6 +6978,7 @@ async def main():
                           round_paused_rows, round_back_past_gone, round_first_run,
                           round_artifact_table, round_copilot_terminal,
                           round_at_work_after_report, round_working_between_tasks,
+                          round_finished_chat_runs_under_running,
                           round_timeline_rhythm, round_wide_column,
                           round_usage_necessary, round_credit_help,
                           round_unknown_use, round_usage_late_answer,
@@ -22466,6 +22467,77 @@ async def round_at_work_after_report(runtime, browser, failures: list[str]):
     await context.close()
     await runtime.workers.close(worker)
     log("at work after its report: Working · between tasks, a sidebar row and a Running row")
+
+
+async def round_finished_chat_runs_under_running(runtime, browser, failures: list[str]):
+    """0.1.80, the owner's (12-25 13:33, "这个worker还在跑 但是不在running里面"): a worker's task
+    done, they wrote "go on" in its chat, about that task, and it went on, building a release;
+    its turn over with the build still running in the background, Home said "Nothing running"
+    and the task sat under Recently finished as Done. Their words leave finished work finished
+    (owner_send); the work they asked for is under Running while it is at it and while its
+    command goes on ("Waiting for background process"); once that ends, back under Recently
+    finished, Done. A worker between tasks (news on its PR) whose turn ended with a command
+    still running is under Running too."""
+    title = "Release: ship the Mac app"
+    worker = await fresh_started(runtime, title)
+    await call_tool(runtime, "report", worker, status="done", summary="Beta shipped.")
+    task = runtime.tasks.current(worker)
+    runtime.task_actions.accept(task["id"])
+    runtime.states.handle(worker).emit("session.idle")
+    await settle(runtime)
+    assert runtime.tasks.get(task["id"])["status"] == "done"
+    await runtime.owner_send(worker, "Go on, keep doing it", task_id=task["id"])
+    await settle(runtime)
+    runtime.update_session(worker, status="working", activity="Building the release")
+    context, page, errors = await fresh_home(browser)
+    running = page.locator("#tasks-running")
+    row = running.locator(f'.card.task[data-task="{task["id"]}"]')
+    recent = page.locator(f'#tasks-recent .card.task[data-task="{task["id"]}"]')
+    await expect(row.locator(".head .meta")).to_contain_text("Following up", timeout=15000)
+    # Its turn over, the build still running in the background.
+    runtime.states[worker].held = True
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    await expect(row.locator(".row-line .latest")).to_have_text(
+        "Waiting for background process", timeout=10000
+    )
+    await expect(recent).to_have_count(0)
+    await expect(page.locator(f'#session-list .item[data-id="{worker}"]')).to_have_class(
+        re.compile(r"\bworking\b")
+    )
+    await page.screenshot(
+        path=SHOTS / "ui-edges-finished-chat-background.png", animations="disabled"
+    )
+    # The build done, nothing left running: back under Recently finished, Done.
+    runtime.states[worker].held = False
+    runtime.update_session(worker, status="idle", activity="")
+    runtime.task_actions.publish(runtime.tasks.get(task["id"]))
+    await expect(recent.locator(".head .meta")).to_contain_text("Done", timeout=10000)
+    await expect(row).to_have_count(0)
+    # Between tasks: news on its PR woke it, its turn ended with a command still running.
+    other = await fresh_started(runtime, "Between tasks: watch the docs deploy")
+    await call_tool(runtime, "report", other, status="done", summary="Docs shipped.")
+    runtime.task_actions.accept(runtime.tasks.current(other)["id"])
+    runtime.states.handle(other).emit("session.idle")
+    await settle(runtime)
+    runtime.states[other].held = True
+    runtime.update_session(other, status="idle", activity="")
+    between = page.locator(f'#tasks-running .card.followup[data-key="followup:{other}"]')
+    await expect(between.locator(".row-line .latest")).to_have_text(
+        "Waiting for background process", timeout=10000
+    )
+    runtime.states[other].held = False
+    runtime.update_session(other, status="idle", activity="")
+    await expect(between).to_have_count(0, timeout=10000)
+    assert not errors, errors
+    await context.close()
+    for done in (worker, other):
+        runtime.update_session(done, status="done", activity="")
+        await runtime.workers.close(done)
+    log(
+        "a finished task's chat at work, then waiting on its background command: under "
+        "Running, saying so; back under Recently finished once it ends"
+    )
 
 
 async def round_working_between_tasks(runtime, browser, failures: list[str]):

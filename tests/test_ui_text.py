@@ -256,6 +256,42 @@ def test_a_worker_at_work_with_nothing_open_gets_a_card_of_its_own():
     assert found["followUps"] == ["w1"]
 
 
+def test_live_work_on_a_finished_tasks_chat_stays_under_running():
+    """0.1.80, the owner's ("这个worker还在跑 但是不在running里面"): its task done, they wrote
+    "go on" in its worker's chat, and it went on: building a release, then its turn over with
+    the build still running in the background. Home said "Nothing running", the task under
+    Recently finished as Done. Their words about finished work leave it finished (owner_send);
+    the work they asked for is under Running while it is at it, and while a command it left
+    running goes on; once that ends, its row is back where it was."""
+    asked = [task("t", "w1", "done", follow_up=True)]
+
+    def worker(**fields):
+        return [{"id": "w1", "status": "idle", "turn_task": "t", **fields}]
+
+    assert board(asked, worker(status="working"))["phases"] == {"t": "running/following"}
+    found = board(asked, worker(background=True))
+    assert found["phases"] == {"t": "running/background"}
+    assert found["whys"]["t"] == "Waiting for background process"
+    assert found["sections"]["running"] == ["t"] and found["sidebar"] == {"w1": "running"}
+    assert found["followUps"] == [], "its task's row, not one of its worker's beside it"
+    # Its command ended (or there was none: only a chat): back under Recently finished.
+    assert board(asked, worker())["phases"] == {"t": "finished/done"}
+    # A result still to accept, asked more about: the same.
+    review = [task("r", "w1", "review", receipts=CHANGED, follow_up=True)]
+    held = [{"id": "w1", "status": "idle", "turn_task": "r", "background": True}]
+    assert board(review, held)["phases"] == {"r": "running/background"}
+    # Nothing asked of it since it finished: its row stays where it is.
+    assert board([task("t", "w1", "done")], worker(background=True))["phases"] == {
+        "t": "finished/done"
+    }
+    # Between tasks (news on its PR woke it), its turn over with a command still running: at
+    # work all the same, its own row under Running; that command done, none.
+    done = [task("a", "w2", "done")]
+    left = [{"id": "w2", "status": "idle", "turn_task": "", "background": True}]
+    assert board(done, left)["followUps"] == ["w2"]
+    assert board(done, [{"id": "w2", "status": "idle", "turn_task": ""}])["followUps"] == []
+
+
 def test_a_task_on_a_card_or_quiet_briefly_stays_put():
     workers = [{"id": "w1", "status": "idle"}]
     tasks = [

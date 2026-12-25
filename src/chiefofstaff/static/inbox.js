@@ -86,10 +86,13 @@ export function workerStates() {
     if (session.elsewhere) dot = `open${session.terminal?.working ? " busy" : ""}`;
     else if (asking.has(session.id)) dot = "waiting";
     else if (["working", "starting", "resuming"].includes(session.status) || section === "running") dot = "working";
+    // Its turn over with a command it started still running, none of its tasks open: at work
+    // (Home → Running, as followingUp has it; 0.1.80).
+    else if (session.background && !list.some((task) => OPEN.has(task.status))) dot = "working";
     else if (section === "monitoring") dot = "watching";
     // At work with none of its tasks open (its task finished, accepted even): at work all the
     // same, between tasks (as Usage says what such a worker spends), never "Nothing open".
-    const between = dot === "working" && session.status === "working" && !list.some((task) => OPEN.has(task.status));
+    const between = dot === "working" && (session.status === "working" || session.background) && !list.some((task) => OPEN.has(task.status));
     // A marker in words, not a color of its own: queued, overdue, checks back…
     const markers = [...new Set(list.map((task) => MARKED[phases.get(task.id)?.marker]).filter(Boolean))];
     // Its soonest check-back, and the worker it waits on (the sidebar says them).

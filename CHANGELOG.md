@@ -24,6 +24,13 @@
   line in a worker's chat also reached Home's draft lines, so a long "Replaced by a newer draft:
   …" wrapped into a tall, narrow column. On Home it's one line again, whole when you hover it;
   in the worker's chat it still wraps.
+- **A worker you told to go on after its task finished stays under Running while it works.**
+  Asked in its chat to carry on with a finished task, a worker went on (building a release, say),
+  but once its turn ended with a command still running in the background, Home said "Nothing
+  running" and the task sat under *Recently finished* as *Done*. It now shows under *Running*
+  while it works and while that command runs (*Waiting for background process*), the task itself
+  staying finished; once the command ends, it's back under *Recently finished*. A worker between
+  tasks with a command still running shows under *Running* too.
 
 ## 0.1.79 (2026-12-25)
 
