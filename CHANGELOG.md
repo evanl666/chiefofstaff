@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.79 (2026-12-24)
+## 0.1.79 (2026-12-25)
 
 - **More honest checks run on the command you allowed, and none that writes.** A worker that
   checks the result on the same line as the command you allowed (P-1 in 0.1.78) no longer asks
