@@ -2407,8 +2407,17 @@ number with `--repo`, or its number alone in the line's folder; one run through 
 the same card too (since 0.1.77; refused before, and your yes in chat couldn't allow them), a file
 tool's move from there too, which deletes what it moves: the card shows what it writes where, and
 *Allow once* lets that very write run, once (the worker can add a repository of yours with
-`add_repo` instead). Workers that read Slack can't fetch URLs without your OK, and their network
-reaches only GitHub when sandboxed. These checks read commands as text, which can't be fully parsed:
+`add_repo` instead). Workers that read Slack can't fetch URLs with their agent's own tool, and on
+Copilot and Claude (whose requests name the addresses a command reaches) a command of theirs that
+names an address waits for your OK on the same card, unless all it does is read and send nothing
+(since 0.1.80, with Autopilot on or off): `curl` or `wget` getting an `http(s)` address written
+plainly (`-I`/`--head`, `-s`, `-m`, `-L`, `-w`, headers and cookies written out, the download to
+`/dev/null`, to the screen or to a plain file in its folder, not a hidden one), `git ls-remote` or
+`git fetch`, `ping` or `dig` of a host, with checks that only read (`ls`, `head`, `jq`). A body or
+an upload, a method but GET or HEAD, an address, header or cookie built from a variable, a file or a
+command's output, a download piped into a shell, `ssh`, `scp`, `rsync` or `nc` still ask. An address
+written plainly can still carry words the worker read, in its path or query; their network reaches
+only GitHub when sandboxed. These checks read commands as text, which can't be fully parsed:
 they are a best effort (a line too long or complex to check is refused, saying so; see [Known
 limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
 

@@ -7004,6 +7004,232 @@ def asked_first(reason: str, card: str = "") -> str:
     return found
 
 
+# What a worker that reads Slack is held to, past every other check, for a line that names an
+# address (Copilot's request lists it; Claude's, as COMMAND_URL reads it): network access asks
+# first, as it could carry what the worker read in Slack out.
+SLACK_NETWORK = "network access from a worker that can read Slack"
+# A network read that sends nothing (sends_nothing; 0.1.80, the owner's card of 12-25 on Watch
+# for you: `curl -s -m 8 -o /dev/null -w "%{http_code}\n" https://slack.com/api/api.test` asked
+# first): an http(s) address written plainly; a host, a git remote and every option's value as
+# well (no `$`, backquote or substitution in them, nor a file `@` reads: what a variable or a
+# command's output holds may be Slack's words). And what's no network read: a bash socket.
+PLAIN_URL = re.compile(r"^https?://[^\s$`\x00]+$", re.IGNORECASE)
+PLAIN_HOST = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.:-]*$")
+NET_SOCKETS = re.compile(r"/dev/(?:tcp|udp)/")
+# curl's and wget's options that send nothing (an option of none of these, a body, an upload, a
+# config read from a file, a method but GET or HEAD, asks): those that take no value, and those
+# that do, short and long.
+CURL_FLAGS = frozenset({
+    "-s", "--silent", "-S", "--show-error", "-f", "--fail", "--fail-with-body", "-L",
+    "--location", "-I", "--head", "-i", "--include", "-v", "--verbose", "-k", "--insecure",
+    "--compressed", "--no-progress-meter", "-#", "--progress-bar", "--create-dirs", "-4",
+    "--ipv4", "-6", "--ipv6", "-N", "--no-buffer",
+    "-g", "--globoff", "--http1.1", "--http2", "--retry-connrefused", "--fail-early",
+})  # fmt: skip
+CURL_VALUED = frozenset({
+    "-o", "--output", "-m", "--max-time", "--connect-timeout", "-w", "--write-out", "-H",
+    "--header", "-b", "--cookie", "-A", "--user-agent", "-e", "--referer", "-r", "--range", "-X",
+    "--request", "-D", "--dump-header", "--retry", "--retry-delay", "--retry-max-time",
+    "--max-redirs", "--limit-rate", "--max-filesize", "--url",
+})  # fmt: skip
+WGET_FLAGS = frozenset({
+    "-q", "--quiet", "-S", "--server-response", "--spider", "-nv", "--no-verbose", "-v",
+    "--verbose", "-N", "--timestamping", "-c", "--continue", "--no-check-certificate", "-4",
+    "--inet4-only", "-6", "--inet6-only", "--no-cookies", "-nc", "--no-clobber", "-nd",
+    "--no-directories",
+})  # fmt: skip
+WGET_VALUED = frozenset({
+    "-O", "--output-document", "-T", "--timeout", "-t", "--tries", "--max-redirect", "-U",
+    "--user-agent", "--header", "-o", "--output-file", "-a", "--append-output", "--method",
+    "-w", "--wait", "--limit-rate", "--read-timeout",
+    "--connect-timeout", "--dns-timeout",
+})  # fmt: skip
+# git's network reads, and their options that run nothing (`--upload-pack` runs a program):
+# values after `=`.
+GIT_NET_READS = {
+    "ls-remote": frozenset({"--heads", "--tags", "--refs", "-q", "--quiet", "--exit-code",
+                            "--get-url", "--symref", "-t", "--sort"}),
+    "fetch": frozenset({"--all", "--prune", "-p", "--prune-tags", "-P", "--tags", "-t",
+                        "--no-tags", "-n", "-q", "--quiet", "-v", "--verbose", "--dry-run", "-f",
+                        "--force", "--unshallow", "--no-recurse-submodules", "--multiple",
+                        "--depth", "--deepen", "--shallow-since", "--shallow-exclude"}),
+}  # fmt: skip
+# Where they may write what they fetched: the options that name a file, and none but where it
+# can't run later (no `..`, no hidden folder or file: `.git/hooks`, `~/.zshrc`; the floor reads
+# no download's file). curl's `-O`/`-J` and wget's own names and folders, which the URL or the
+# server picks, ask; a write-out's `%output{…}` writes a file too.
+WEB_OUTPUTS = frozenset({"-o", "--output", "-D", "--dump-header", "-O", "--output-document",
+                         "--output-file", "-a", "--append-output"})  # fmt: skip
+# ping's and dig's options that send nothing of the worker's (ping's `-p` pads with its bytes).
+PING_FLAGS = frozenset("qno46D")
+PING_VALUED = frozenset("cWwti")
+DIG_OPTION = re.compile(r"^\+[a-z]+(?:=[A-Za-z0-9]+)?$")
+
+
+def options_read(
+    arguments: list[str],
+    flags: frozenset[str],
+    valued: frozenset[str],
+    value_ok: Callable[[str, str], bool],
+    operand_ok: Callable[[str], bool],
+) -> bool:
+    """Whether a program's words are each an option of `flags` or `valued` (its value after
+    `=`, attached to a short one, or the next word, as `value_ok` has it of that option) or an
+    operand `operand_ok` has; short options may run together (`-sSL`, `-qO-`). Anything else:
+    False."""
+    at = 0
+    ended = False
+    while at < len(arguments):
+        word = arguments[at]
+        at += 1
+        if ended or not word.startswith("-") or word == "-":
+            if not operand_ok(word):
+                return False
+            continue
+        if word == "--":
+            ended = True
+            continue
+        if word.startswith("--") or word in flags or word in valued:
+            name, given, value = word.partition("=")
+            if name in flags and not given:
+                continue
+            if name not in valued:
+                return False
+            if not given:
+                if at >= len(arguments):
+                    return False
+                value, at = arguments[at], at + 1
+            if not value_ok(name, value):
+                return False
+            continue
+        letters = word[1:]
+        for index, letter in enumerate(letters):
+            short = f"-{letter}"
+            if short in flags:
+                continue
+            if short not in valued:
+                return False
+            value = letters[index + 1 :]
+            if not value:
+                if at >= len(arguments):
+                    return False
+                value, at = arguments[at], at + 1
+            if not value_ok(short, value):
+                return False
+            break
+    return True
+
+
+def web_value(name: str, value: str) -> bool:
+    """An option's value curl or wget sends nothing of the worker's with: written plainly, no
+    file `@` reads; a method GET or HEAD only, a cookie written out (`name=value`, not a file)."""
+    if unread(value) or value.startswith("@"):
+        return False
+    if name in {"-X", "--request", "--method"}:
+        return value.upper() in {"GET", "HEAD"}
+    if name in WEB_OUTPUTS:
+        return value in {"-", "/dev/null"} or not (
+            Path(value).is_absolute()
+            or value.startswith("~")
+            or any(step == ".." or step.startswith(".") for step in Path(value).parts)
+        )
+    if name in {"-w", "--write-out"}:
+        return "%output" not in value
+    if name in {"-b", "--cookie"}:
+        return "=" in value
+    if name == "--url":
+        return bool(PLAIN_URL.match(value))
+    return True
+
+
+def plain_operand(word: str) -> bool:
+    return not unread(word) and "::" not in word and not word.startswith("-")
+
+
+def net_reads(name: str, arguments: list[str]) -> bool | None:
+    """Whether a network program, given these arguments, only reads and sends nothing of the
+    worker's (sends_nothing): curl or wget of http(s) addresses written plainly, with options
+    of CURL_FLAGS…; `git ls-remote` or `git fetch` (git's other reads, as checks_with has
+    them); ping or dig of a host written plainly. None for a program none of these."""
+    if name == "curl":
+        return bool(arguments) and options_read(
+            arguments, CURL_FLAGS, CURL_VALUED, web_value, lambda word: bool(PLAIN_URL.match(word))
+        )
+    if name == "wget":
+        named = any(
+            word == "--spider"
+            or word.startswith("--output-document")
+            or (word[:1] == "-" and word[1:2] != "-" and "O" in word)
+            for word in arguments
+        )
+        return named and options_read(
+            arguments, WGET_FLAGS, WGET_VALUED, web_value, lambda word: bool(PLAIN_URL.match(word))
+        )
+    if name == "git":
+        allowed = GIT_NET_READS.get(arguments[0] if arguments else "")
+        if allowed is None:
+            return checks_with(name, arguments)
+        return all(
+            word.partition("=")[0] in allowed and not unread(word)
+            if word.startswith("-")
+            else plain_operand(word)
+            for word in arguments[1:]
+        )
+    if name == "ping":
+        return options_read(
+            arguments,
+            frozenset(f"-{letter}" for letter in PING_FLAGS),
+            frozenset(f"-{letter}" for letter in PING_VALUED),
+            lambda _, value: value.replace(".", "", 1).isdigit(),
+            lambda word: bool(PLAIN_HOST.match(word)),
+        )
+    if name == "dig":
+        words = iter(arguments)
+        for word in words:
+            if word in {"-t", "-x", "-p"}:
+                if not PLAIN_HOST.match(next(words, "")):
+                    return False
+            elif not (
+                word in {"-4", "-6"}
+                or DIG_OPTION.match(word)
+                or (word.startswith("@") and PLAIN_HOST.match(word[1:]))
+                or PLAIN_HOST.match(word)
+            ):
+                return False
+        return True
+    return None
+
+
+def sends_nothing(command: str) -> bool:
+    """Whether a line that names an address only reads, and sends nothing a worker read out
+    (0.1.80: a worker that reads Slack runs it without asking first): each of its commands a
+    network read (net_reads) or a check that only reads (CHECKING_PROGRAMS, as checks_only
+    reads them: a pipe into a shell, nc, ssh, scp or rsync asks), nothing assigned or wrapped
+    before one, no substitution anywhere in it (what a command prints may be Slack's words), no
+    heredoc, no bash socket (`/dev/tcp`)."""
+    if len(command) > MOST_LINE or NET_SOCKETS.search(command):
+        return False
+    _, heredocs = without_heredocs(command)
+    if heredocs or "<(" in command or ">(" in command:
+        return False
+    parsed = shell_commands(command)
+    if parsed is None or parsed[1]:
+        return False
+    for _, words in parsed[0]:
+        if not words:
+            continue
+        name, start = command_name(words)
+        if start != 1:
+            return False
+        arguments = list(words[start:])
+        read = net_reads(name, arguments)
+        if read is None:
+            read = name in CHECKING_PROGRAMS and checks_with(name, arguments)
+        if not read:
+            return False
+    return True
+
+
 def shell_denial(
     command: str, cwd: str, reads_slack: bool, request: Any, own: "OwnWork | None" = None
 ) -> str | None:
@@ -7032,8 +7258,8 @@ def shell_denial(
         return first
     if gh_api_writes(command):
         return f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
-    if reads_slack and getattr(request, "possible_urls", None):
-        return "network access from a worker that can read Slack"
+    if reads_slack and getattr(request, "possible_urls", None) and not sends_nothing(command):
+        return SLACK_NETWORK
     return None
 
 

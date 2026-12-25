@@ -546,17 +546,22 @@ agents do. Choose **Ask before changing things** to have them ask before any for
 GitHub writes and other risky commands (on the same card), and stay inside their folders. The
 floor holds either way, and so does
 your choice for the turns Autopilot keeps going. Set it per worker in its header's **⋯** (*Ask
-first*). Workers that read Slack ask first unless you set otherwise for one.
+first*). Workers that read Slack ask first unless you set otherwise for one. Asking first on
+Copilot or Claude, they also ask before a command that could send what they read out over the
+network: a body or an upload, an address built from a variable, a file or a command's output, a
+download run in a shell, `ssh`, `scp`, `rsync` or `nc`. A network check that sends nothing, such
+as `curl -sI <address>`, `git fetch` or `dig`, runs without asking.
 
 **Sandbox** (Settings → General → Workers → *Advanced*; off by default; macOS and Linux) keeps
-workers inside their own folders: their commands run in an OS sandbox, write only there, never
-see your GitHub token, and can't read your SSH keys. Turn it on for repositories you don't trust:
+workers inside their own folders: their commands run in an OS sandbox, write only there, never see
+your GitHub token, and can't read your SSH keys. Turn it on for repositories you don't trust:
 settings a worker writes into its folder (hooks, MCP servers) then don't load without your word.
 Workers that read Slack are always sandboxed on Copilot and Claude, with the network limited to
-GitHub; on Codex they run without a sandbox and ask first, and Codex can't run workers while the
-sandbox is on. On macOS, Copilot workers use `gh` in the sandbox once Copilot's certificate is
-trusted: while the sandbox is on and it isn't, *Advanced* opens with *Trust the sandbox's
-certificate*, which runs Copilot's two commands for you, after asking.
+GitHub, so a check of another address that no longer asks still can't reach it there; on Codex they
+run without a sandbox and ask first, and Codex can't run workers while the sandbox is on. On macOS,
+Copilot workers use `gh` in the sandbox once Copilot's certificate is trusted: while the sandbox is
+on and it isn't, *Advanced* opens with *Trust the sandbox's certificate*, which runs Copilot's two
+commands for you, after asking.
 
 **Privacy.** Everything runs on your machine and stays in your data folder (`~/Library/Application
 Support/chiefofstaff` on macOS, `~/.local/share/chiefofstaff` on Linux). No account, no telemetry:

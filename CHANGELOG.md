@@ -2,6 +2,12 @@
 
 ## 0.1.80 (unreleased)
 
+- **A worker that reads Slack no longer asks before a network check that sends nothing.** A
+  status check such as `curl -s -o /dev/null -w "%{http_code}" https://slack.com/api/api.test`,
+  a `curl -I` or `wget --spider`, `git fetch`, `git ls-remote`, `ping` or `dig` of an address
+  written plainly now runs without a card, with Autopilot on or off. What could carry what it
+  read out still asks: a body or an upload, an address, header or cookie built from a variable,
+  a file or a command's output, a download run in a shell, `ssh`, `scp`, `rsync` or `nc`.
 - **A GitHub write that can't change a repository's visibility no longer counts your worker's
   repositories as public.** Once you allowed a GraphQL comment or issue whose words mention
   "visibility", or a `gh api` write Chief of Staff doesn't know (a deployment, an autolink, a
