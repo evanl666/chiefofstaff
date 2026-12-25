@@ -3486,6 +3486,7 @@ Most settings are in the UI. Environment variables for tuning and tests:
 | `CHIEFOFSTAFF_REQUEST_TIMEOUT` | `3600` | Seconds a session waits on a card for you (a worker's question then stays under *Needs you*) |
 | `CHIEFOFSTAFF_READ_SETTLE_MINUTES` | `10` | Minutes after you last had a report only open before it is accepted for you |
 | `CHIEFOFSTAFF_WATCHDOG_INTERVAL`, `_STALL`, `_LONG`, `_COOLDOWN` | `60`, `900`, `2700`, `600` | Watchdog timing (seconds) |
+| `CHIEFOFSTAFF_STOP_STEP`, `CHIEFOFSTAFF_STOP_SECONDS`, `CHIEFOFSTAFF_STOP_AGENTS`, `CHIEFOFSTAFF_EXIT_GRACE` | `5`, `15`, `15`, `15` | A stop's deadlines (seconds): each part's, all parts' together, the agents' together, and the grace after which whatever still runs is ended and it exits |
 | `CHIEFOFSTAFF_MIN_FREE_MEMORY` | `10` | New worker turns wait while less memory than this (percent) is free; `0` turns it off |
 | `CHIEFOFSTAFF_RELEASE_IDLE_MINUTES` | `10` | A quiet worker lets go of its Copilot session after this long |
 | `CHIEFOFSTAFF_DISK_WARNING_GB`, `_WARNING_PERCENT` | `30`, `5` | Below this much free space (whichever is more) the disk is low: an alert |
@@ -3507,8 +3508,10 @@ Linux; on Windows, Copilot for now). It runs on whichever is ready (Copilot, the
 Claude Code), and every session can run on any of them (Settings → Agents & models).
 
 - **Starting.** Your browser opens it through a private link printed in the terminal (keep it to
-  yourself). Ctrl+C stops it; sessions pick up where they left off. Options: `--port`,
-  `--data-dir`, `--no-browser`, `--demo`.
+  yourself). Ctrl+C stops it; sessions pick up where they left off. A stop ends within about 45
+  seconds whatever hangs: each part of Chief of Staff gets a few seconds, one that doesn't stop is
+  named in the log and left behind, and every agent's processes are ended; a second Ctrl+C (or
+  SIGTERM) ends it at once. Options: `--port`, `--data-dir`, `--no-browser`, `--demo`.
 - **Data** stays in `~/Library/Application Support/chiefofstaff` (macOS),
   `~/.local/share/chiefofstaff` (Linux) or `%LOCALAPPDATA%\chiefofstaff\chiefofstaff` (Windows;
   with a Python from the Store app, under that Python's `%LOCALAPPDATA%\Packages\...\LocalCache`).

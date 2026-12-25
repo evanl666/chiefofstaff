@@ -18,7 +18,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import quote
 
-from .. import receipts, threads
+from .. import bounded, receipts, threads
 from ..receipts import APPROVAL, listed
 from ..store import Store, now
 from . import SourceHost
@@ -670,12 +670,16 @@ class GitHubSource:
         self.job = asyncio.create_task(self.loop())
 
     async def stop(self):
-        if self.job:
-            self.job.cancel()
-            await asyncio.gather(self.job, return_exceptions=True)
-        # A call still under way (a share's POST, say) ends with Chief of Staff.
-        for process in list(self.running):
-            end(process)
+        """The watcher ended, a few seconds at most (bounded.ended, as Slack's): one that never
+        ends is said in the log and left behind. A call still under way (a share's POST, say)
+        ends with Chief of Staff whatever the watcher does, this stop cut short (Runtime.stop's
+        deadline) or not."""
+        try:
+            if self.job:
+                await bounded.ended([self.job], "the GitHub watcher", bounded.STEP_SECONDS)
+        finally:
+            for process in list(self.running):
+                end(process)
 
     def wake(self):
         self.changed.set()

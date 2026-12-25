@@ -5,6 +5,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -22,6 +23,8 @@ import uvicorn
 from platformdirs import user_data_path
 
 from . import claude_setup, stderr_relay, uv_tool
+from .processes import descendants, end_processes, process_table
+from .runtime import STOP_AGENTS_SECONDS, STOP_SECONDS
 from .store import DatabaseProblemError
 from .updates import UPDATE_NOTE, Install, Launch, own_args
 from .web import create_app
@@ -33,6 +36,12 @@ LAUNCH_FILE = "launch-url"
 # goes on.
 RESTART_TOKEN = "CHIEFOFSTAFF_RESTART_TOKEN"  # noqa: S105  (a variable's name)
 TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
+# However a stop goes, Chief of Staff ends (r80-shutdown-hang: the owner's waited for ever on a
+# part that never ended, its listener closed, Copilot's processes alive; a second SIGTERM did
+# nothing). Past its stop's own deadlines (Runtime.stop) and this many seconds more, what still
+# runs of it is ended and it exits, or starts again updated where it stopped to update; a second
+# Ctrl+C or SIGTERM does that at once (Server.exit_now).
+EXIT_GRACE = float(os.environ.get("CHIEFOFSTAFF_EXIT_GRACE", "15"))
 
 
 def lock_data_file(file):
@@ -85,17 +94,63 @@ class Server(uvicorn.Server):
         self.store = store
         # How to start again once stopped, to update (Runtime.update_when_idle).
         self.launch: Launch | None = None
+        # Its private link's token and data folder: what a restart it makes itself takes
+        # (exit_now, restart_into).
+        self.token = ""
+        self.directory: Path | None = None
+        self.exiting = threading.Lock()  # (One forced exit or restart, never two.)
+        self.past = False  # main() is past the server: a restart to update is under way.
+        self.watched = False
 
     def restart(self, launch: Launch):
         """Stop as on Ctrl+C, to start again updated (restart_into); on the server's loop."""
         self.launch = launch
         self.stopping()
+        self.watch_exit()
         self.should_exit = True
 
     def handle_exit(self, sig, frame):
+        if self.should_exit and sig in (signal.SIGINT, signal.SIGTERM):
+            # Asked again while it stops: it ends now (uvicorn takes a second SIGTERM as the
+            # first, and lets nothing cut a stop short).
+            threading.Thread(target=self.exit_now, args=("asked again",), daemon=True).start()
         if self.bus.loop and not self.bus.loop.is_closed():
             self.bus.loop.call_soon_threadsafe(self.stopping)
+        self.watch_exit()
         super().handle_exit(sig, frame)
+
+    def watch_exit(self):
+        """However this stop goes, Chief of Staff ends: its stop is given its own deadlines
+        (Runtime.stop) and EXIT_GRACE more, then exit_now."""
+        if self.watched:
+            return
+        self.watched = True
+        seconds = STOP_SECONDS + STOP_AGENTS_SECONDS + EXIT_GRACE
+
+        def watch():
+            time.sleep(seconds)
+            self.exit_now(f"its stop took longer than {seconds:g} s")
+
+        threading.Thread(target=watch, name="exit-watch", daemon=True).start()
+
+    def exit_now(self, why: str):
+        """Chief of Staff ends at once: what still runs of it (its agents, their commands, a
+        sign-in) is ended, then it exits, or starts again updated where it stopped to update
+        (restart_into). Not once main() is past the server: that restart is under way."""
+        with self.exiting:
+            if self.past:
+                return
+            print(f"Chief of Staff is ending now ({why}).", file=sys.stderr, flush=True)
+            relay = stderr_relay.RELAY.pid if stderr_relay.RELAY else 0
+            table = process_table()
+            # (Not its stderr relay: its last lines still reach the log; it ends with them.)
+            mine = descendants(table, os.getpid()) - {os.getpid(), relay}
+            end_processes({pid: table[pid][1] for pid in mine if pid in table}, wait=1.0)
+            if self.launch and self.directory:
+                restart_into(self.launch, self.token, self.directory)
+            sys.stdout.flush()
+            sys.stderr.flush()
+            os._exit(0)
 
     def stopping(self):
         """What the stop changes at once, so that it waits for nothing: open browser tabs' event
@@ -427,6 +482,7 @@ def main():
         use_colors=colors,
     )  # fmt: skip
     server = Server(config, app.state.bus, app.state.store)
+    server.token, server.directory = token, directory
     app.state.runtime.restarter = server.restart
     try:
         server.run(sockets=[listener])
@@ -437,6 +493,8 @@ def main():
         listener.close()
         data_lock.close()
     if server.launch:
+        with server.exiting:
+            server.past = True  # (Its watch makes no restart of its own now.)
         restart_into(server.launch, token, directory)
 
 

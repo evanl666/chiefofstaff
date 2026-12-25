@@ -50,6 +50,14 @@
   limit) ends that way only on a request on that model: work it paused isn't sent again each
   time another model's request goes through. The 5-hour and weekly meters stay current from
   every Claude worker's requests.
+- **Stopping Chief of Staff no longer hangs.** A stop (Ctrl+C, SIGTERM, or *Update and restart*)
+  that came while the Slack watcher was in the middle of a call to Slack could stop serving the
+  page and then never exit: the Slack watcher took the stop for a failed check and went on, and
+  the stop waited for it for ever, with Copilot still running; a second SIGTERM did nothing, and
+  only SIGKILL ended it. Now each part of Chief of Staff gets a few seconds to stop, one that
+  doesn't is named in the log and left behind, and every agent's processes are ended. A stop that
+  still runs past its deadline (about 45 seconds) ends at once, and so does a second Ctrl+C or
+  SIGTERM; an update then starts the new version as usual.
 
 ## 0.1.79 (2026-12-25)
 

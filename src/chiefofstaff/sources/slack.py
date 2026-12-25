@@ -27,7 +27,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.types import TextContent
 
-from .. import threads
+from .. import bounded, threads
 from ..models import slack_channel
 from ..store import Store, now
 from . import SourceHost
@@ -291,18 +291,25 @@ class SlackMcp:
         try:
             async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
                 return (await session.list_tools()).tools
-        except SlackError:
-            raise
         except Exception as exc:
+            if bounded.cancelled_now():
+                raise asyncio.CancelledError from exc  # (call's: below.)
+            if isinstance(exc, SlackError):
+                raise
             raise SlackError(unreachable(exc)) from exc
 
     async def call(self, name: str, arguments: dict) -> str:
         try:
             async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
                 result = await session.call_tool(name, arguments)
-        except SlackError:
-            raise
         except Exception as exc:
+            if bounded.cancelled_now():
+                # A cancel (Chief of Staff stopping) that mcp's session teardown turned into an
+                # error (anyio's ClosedResourceError, BrokenResourceError): still a cancel, never
+                # a failed call a loop goes on from (r80-shutdown-hang).
+                raise asyncio.CancelledError from exc
+            if isinstance(exc, SlackError):
+                raise
             if refused(exc):
                 said = unreachable(exc)
             elif timed_out(exc):
@@ -1415,6 +1422,7 @@ class SlackSource:
         self.fingerprint = ""
         self.changed = asyncio.Event()
         self.job: asyncio.Task | None = None
+        self.stopping = False  # (stop: the loop ends, whatever its poll raised.)
         # Messages whose delegate reactions were all others', and how many there were then.
         self.not_owners: dict[str, int] = {}
         self.reactions_failed = 0.0  # When Slack's reactions API last failed.
@@ -1481,9 +1489,12 @@ class SlackSource:
         self.job = asyncio.create_task(self.loop())
 
     async def stop(self):
+        """The watcher ended, a few seconds at most (bounded.ended): a stop's cancel that Slack's
+        MCP client turned into an error ends its loop too (`stopping`); one it never ends is said
+        in the log and left behind (r80-shutdown-hang: the owner's stop waited for it for ever)."""
+        self.stopping = True
         if self.job:
-            self.job.cancel()
-            await asyncio.gather(self.job, return_exceptions=True)
+            await bounded.ended([self.job], "the Slack watcher", bounded.STEP_SECONDS)
 
     def wake(self):
         self.changed.set()
@@ -1493,7 +1504,7 @@ class SlackSource:
         # wall clock, which may jump.
         clock = asyncio.get_running_loop().time
         polled, woken = 0.0, True
-        while True:
+        while not self.stopping:
             self.changed.clear()
             every = self.store.settings().slack_poll_seconds
             full = woken or clock() - polled >= self.poll_every(every) - 1
@@ -1505,6 +1516,10 @@ class SlackSource:
                 else:
                     await self.poll_hot()
             except Exception as exc:
+                if self.stopping or bounded.cancelled_now():
+                    # Stopping: what the poll raised is the stop's cancel as Slack's client
+                    # turned it (ClosedResourceError), not a failed poll to go on from.
+                    raise asyncio.CancelledError from exc
                 self.poll_failed(describe(exc)[:500], clock(), full)
             # Between polls, every FAST_SECONDS: the places active lately, for a reaction.
             wait = max(1.0, min(FAST_SECONDS, polled + self.poll_every(every) - clock()))

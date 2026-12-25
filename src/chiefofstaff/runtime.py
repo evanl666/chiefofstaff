@@ -50,6 +50,7 @@ from copilot import Tool, ToolResult
 from . import (
     agents,
     agentsetup,
+    bounded,
     caches,
     claude_setup,
     compat,
@@ -417,6 +418,14 @@ CHECK_NAMES = {"claude": "Claude Code"}
 CHECK_TAKES = {"claude": " (a few minutes)"}
 # How long Copilot's sessions are given to let go as it disconnects (seconds).
 DISCONNECT_WAIT = 5.0
+# A stop's deadlines (r80-shutdown-hang: the owner's stop waited for ever on the Slack watcher,
+# and Copilot's processes outlived it). Each of its jobs' and parts' stops STOP_STEP_SECONDS at
+# most, and all of them STOP_SECONDS together; then the agents' own stops STOP_AGENTS_SECONDS
+# together, after which whatever of theirs still runs is ended. What doesn't end in time is said
+# in the log and left behind (bounded); the stop goes on.
+STOP_STEP_SECONDS = bounded.STEP_SECONDS
+STOP_SECONDS = float(os.environ.get("CHIEFOFSTAFF_STOP_SECONDS", "15"))
+STOP_AGENTS_SECONDS = float(os.environ.get("CHIEFOFSTAFF_STOP_AGENTS", "15"))
 # A worker whose Copilot session is too large for Copilot to reopen here (Runtime.too_large):
 # at rest, with this, until the owner starts a fresh one for it.
 TOO_LARGE_WAIT = "waiting for you: its Copilot session is too large to reopen here"
@@ -1475,6 +1484,17 @@ class Runtime:
         return [self.slack, self.github, *self.sources]
 
     async def stop(self):
+        """Chief of Staff stopping, in bounded time (STOP_SECONDS, STOP_AGENTS_SECONDS): turns in
+        flight cut short first, what they were given kept; then its jobs and parts, each a few
+        seconds at most, one that doesn't end said in the log and left behind; then every
+        agent, whose processes end whatever its own stop does. r80-shutdown-hang: the owner's
+        stop waited for ever on the Slack watcher, and never reached Copilot's processes."""
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + STOP_SECONDS
+
+        def step() -> float:
+            return max(0.0, min(STOP_STEP_SECONDS, deadline - loop.time()))
+
         # Turns in flight are cut short by the stop: what they were given goes to them again
         # once they are open again (Delivery.settle_cut).
         with suppress(Exception):
@@ -1487,7 +1507,7 @@ class Runtime:
         remade = workspaces_module.CLONE_REMADE
         if remade and remade() == self.clone_remade:
             workspaces_module.CLONE_REMADE = None
-        for job in (
+        jobs = (
             self.recovery,
             self.process_job,
             self.watch_job,
@@ -1495,32 +1515,52 @@ class Runtime:
             self.alive_job,
             self.update_job,
             self.delivery.offline_watch,
-        ):
-            if job:
-                job.cancel()
-                await asyncio.gather(job, return_exceptions=True)
-        await self.plan_reads_ended()
+        )
+        await bounded.ended([job for job in jobs if job], "its jobs", step())
+        await bounded.within(self.plan_reads_ended(), "the plan reads", step())
         if self.started_at is not None:
             self.alive()  # Stopped: its run ends here.
             self.started_at = None
-        await self.others.stop()
-        for source in self.all_sources():
-            await source.stop()
-        await self.habits.stop()
-        await self.connector.stop()
-        await self.conversations.stop()
-        await self.claude_setup.stop()
-        await self.setups.stop()  # (A sign-in, install or update left running: ended.)
+        sources = [
+            (f"the {getattr(source, 'name', type(source).__name__)} source", source.stop())
+            for source in self.all_sources()
+        ]
+        await bounded.all_within(
+            [
+                ("others' sessions", self.others.stop()),
+                *sources,
+                ("habits", self.habits.stop()),
+                ("the connector", self.connector.stop()),
+                ("conversations", self.conversations.stop()),
+                ("Claude's setup", self.claude_setup.stop()),
+                # (A sign-in, install or update left running: ended.)
+                ("setups", self.setups.stop()),
+            ],
+            step(),
+        )
         # Every agent's processes end before Chief of Staff does (each in a few seconds; at once,
         # so the stop stays short): what runs a turn of a session would otherwise still hold it
-        # as the next start opens it again.
-        await asyncio.gather(
-            *(self.disconnect_agent(agent) for agent in self.agents), return_exceptions=True
+        # as the next start opens it again. Whatever an agent's own stop does (one that never
+        # answers), what it ran is ended after STOP_AGENTS_SECONDS.
+        running = await asyncio.to_thread(self.agent_processes)
+        await bounded.within(
+            asyncio.gather(
+                *(self.disconnect_agent(agent) for agent in self.agents),
+                self.disconnect(),
+                return_exceptions=True,
+            ),
+            "the agents' stops",
+            STOP_AGENTS_SECONDS,
         )
-        await self.disconnect()
+        if running:
+            await bounded.within(
+                asyncio.to_thread(lambda: end_processes(copilot_tree(running))),
+                "ending the agents' processes",
+                STOP_AGENTS_SECONDS,
+            )
         for task in list(self.jobs):
             task.cancel()
-        await asyncio.gather(*self.jobs, return_exceptions=True)
+        await bounded.ended(list(self.jobs), "its background work", max(step(), 1.0))
         for pool in (self.settings_pool, self.guard_pool):
             if pool:
                 pool.shutdown(wait=False, cancel_futures=True)
@@ -2638,6 +2678,17 @@ class Runtime:
         rest, else at its turn's end)."""
         await self.agent_back(agent, frozenset({agents.UNCHECKED}))
 
+    def agent_processes(self) -> dict[int, str]:
+        """What every agent's backend runs now (pid -> command line), Copilot's too: read as
+        Chief of Staff stops, before their own stops, so that what of it still runs after them
+        is ended (stop). Blocking: call it in a thread."""
+        found: dict[int, str] = {}
+        for backend in [self.backend, *(entry.backend for entry in self.agents.values())]:
+            if backend is not None:
+                with suppress(Exception):
+                    found |= backend.processes()
+        return found
+
     async def disconnect_agent(self, agent: str):
         """As disconnect, for another agent's backend: only its own sessions' handles and turns
         end."""
@@ -2651,7 +2702,16 @@ class Runtime:
         sessions = self.states.take_handles(mine)
         self.states.end_turns(mine)
         self.turn_gone(*mine)
-        await asyncio.gather(*(s.disconnect() for s in sessions), return_exceptions=True)
+        if sessions:
+            # Each given DISCONNECT_WAIT to let go, as Copilot's are: one that never does keeps
+            # its backend's stop from ending what it runs no longer.
+            letting = [asyncio.ensure_future(session.disconnect()) for session in sessions]
+            let_go, held = await asyncio.wait(letting, timeout=DISCONNECT_WAIT)
+            for task in let_go:
+                if not task.cancelled():
+                    task.exception()  # (Any error said as gather's return_exceptions did: none.)
+            for task in held:
+                task.cancel()
         if backend:
             with suppress(Exception):
                 await backend.stop()

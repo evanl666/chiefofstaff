@@ -721,6 +721,13 @@ class SetupRun:
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.process.pid, signal.SIGKILL)
 
+    def kill(self):
+        """Its process group killed now, if it runs still (its end cut short by the stop's
+        deadline: Setups.stop)."""
+        if self.process is not None and self.process.returncode is None:
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                kill_process_tree(self.process.pid)
+
     async def wait(self) -> int:
         if not self.process:
             return -1
@@ -1077,14 +1084,20 @@ class Setups:
         Cancel does, and so does the process of one over but not ended yet (a sign-in done by a
         look, its login given END_SECONDS to end by itself: watch, whose wait stops with Chief
         of Staff), another run in its place or not (QA's SI1-2). None is left waiting (a sign-in
-        on its local port, say)."""
+        on its local port, say): all are asked at once, and any still running when the stop's
+        few seconds are over (Runtime.stop cuts it short) is killed then."""
+        ending: list[SetupRun] = []
         for run in [*self.runs.values(), *self.replaced]:
             running = run.state == "running"
             if running:
                 run.finish("cancelled")
             if running or run.going():
-                with contextlib.suppress(Exception):
-                    await run.end()
+                ending.append(run)
+        try:
+            await asyncio.gather(*(run.end() for run in ending), return_exceptions=True)
+        finally:
+            for run in ending:
+                run.kill()
 
     def signs_in_again(self, name: str) -> bool:
         """Whether a sign-in to Claude begins while it is signed in already: its last look found
