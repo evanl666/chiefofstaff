@@ -6385,7 +6385,8 @@ class Runtime:
         extra usage on refuses nothing, and each other worker meets it on its next request.
         Used up until a time it said: the page says until when, new work for it is held, and
         its reset is waited for (limit_reset). Said to be over (a frame that lets requests go,
-        from any worker's stream: at once, not at its reset), what it held goes on, as at its
+        from any worker's stream that covers it: at once, not at its reset; a model's own window
+        only on a request on that model, ClaudeAgent.hold_stands), what it held goes on, as at its
         reset: work held for it (limit_over) and tasks it paused (TaskActions.go_on_now); so
         does what a refusal that is no plan window's paused (agents.refusal: nothing held,
         its paused tasks waiting a few minutes), saying that Claude took requests again."""

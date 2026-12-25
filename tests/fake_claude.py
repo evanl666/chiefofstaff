@@ -13,7 +13,8 @@ applied, say); SYSTEM (JSON merged into each turn's system/init: another permiss
 appended to); LOG (a file each message from the SDK is appended to); ON_ITS_OWN (a turn it starts
 after each one, past the gate: one no gate admitted); LIMIT (JSON: a rate_limit_event's info, sent
 as each turn's first request is answered; a file limit.json in FAKE_CLAUDE_HOME, when there is
-one, is read instead at each turn); GATE_DELAY (seconds a prompt waits before its gate);
+one, is read instead at each turn, and limit-<model>.json over it for a turn on that model);
+GATE_DELAY (seconds a prompt waits before its gate);
 NO_STEER (notes sent during a turn are taken up after it); MOVES_FOR_MESSAGES (a command a note came
 behind moves to the background, as 2.1.335's); AFTER_COMMAND (seconds before the result of a command
 it moved is given, as behind a slow hook of the owner's); EXIT_DELAY (seconds it takes to end once
@@ -36,7 +37,8 @@ says it. One saying "Trip the safety classifier" is refused by its model's safet
 2.1.335 says it (stop_reason "refusal"); so is every later turn on that model while that message is
 in its conversation, as Anthropic says of its models; another model answers. CREDITS (model
 values, comma-separated): models that need usage credits, listed, each turn on one refused as
-2.1.335 refused Fable's while the organization had usage credits off. Resumed with
+2.1.335 refused Fable's while the organization had usage credits off; MODELS: more models listed
+(opus, say). Resumed with
 --resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
 message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
 changes nothing). A message it is given is its transcript's entry under that message's own uuid.
@@ -107,9 +109,10 @@ MODELS = [
 ]
 # Models that need usage credits, which the account's organization has turned off (CREDITS:
 # their values, comma-separated): listed, and each turn on one refused as 2.1.335 refuses it
-# (Fake.credits_refused). Fable's model is claude-fable-5-2.
+# (Fake.credits_refused). Fable's model is claude-fable-5-2. FAKE_CLAUDE_MODELS: more listed.
 CREDITS = set(filter(None, os.environ.get("FAKE_CLAUDE_CREDITS", "").split(",")))
 CREDIT_MODELS = {"fable": ("claude-fable-5-2", "Fable")}
+LISTED = CREDITS | set(filter(None, os.environ.get("FAKE_CLAUDE_MODELS", "").split(",")))
 MODELS += [
     {
         "value": value,
@@ -117,7 +120,7 @@ MODELS += [
         "supportsEffort": True,
         "supportedEffortLevels": ["low", "medium", "high"],
     }
-    for value in sorted(CREDITS)
+    for value in sorted(LISTED)
 ]
 
 
@@ -720,6 +723,8 @@ class Fake:
         conversation.append({"role": "user", "content": entry["content"]})
         await self.chief_ready()
         said = HOME / "limit.json"
+        if (mine := HOME / f"limit-{self.model}.json").is_file():
+            said = mine  # (What a request on its model is answered: limit-<model>.json.)
         if limit := (said.read_text() if said.is_file() else os.environ.get("FAKE_CLAUDE_LIMIT")):
             # What its first request's answer said of the plan's limits (as Claude says it).
             self.send(

@@ -2740,15 +2740,17 @@ class ClaudeWorker:
             self.current_model = str(model)
 
     def limit_heard(self, info: dict):
-        """A frame of its stream (ClaudeAgent.limit_seen). One refusing its turn's request for no
-        plan window's limit is said as that turn ends (end_turn), once it is known whether the
-        refusal was of its model, for usage credits (this worker's: never Claude's limit, nor
-        anything held: the owner's report on 0.1.79, 12-25); its windows' figures at once."""
+        """A frame of its stream (ClaudeAgent.limit_seen), of a request on its model (as Claude
+        last said it ran: a model's own limit ends only on a frame of that model's). One refusing
+        its turn's request for no plan window's limit is said as that turn ends (end_turn), once
+        it is known whether the refusal was of its model, for usage credits (this worker's: never
+        Claude's limit, nor anything held: the owner's report on 0.1.79, 12-25); its windows'
+        figures at once."""
         if self.turn is not None and not self.checking and refuses(info):
             self.frame_refusal = info
             self.agent.windows_seen(info)
             return
-        self.agent.limit_seen(info)
+        self.agent.limit_seen(info, self.current_model or self.model)
 
     def needs_sign_in(self, name: str):
         """One of its MCP servers needs the owner's sign-in: they are asked as for Copilot's,
@@ -3107,13 +3109,22 @@ class ClaudeWorker:
             before = self.agent.turn_failed(message, self.turn_began, self.turn_error)
             said = {"before_sign_in": True} if before else {}
             if limited or message.get("api_error_status") == 429:
-                if model_refused is None and frame is not None:
-                    self.agent.limit_seen(frame)  # Claude's refusal, its frame said now.
+                if model_refused:
+                    limit = self.credits_limit(model_refused)
+                else:
+                    # Claude's refusal, its frame said now: as it said it for this worker (a
+                    # model's own limit standing meanwhile, Claude's stays that).
+                    own = (
+                        self.agent.limit_seen(frame, self.current_model or self.model)
+                        if frame is not None
+                        else {}
+                    )
+                    limit = own if agents.refusal(own) else self.limit_now()
                 self.emit(
                     "session.error",
                     message=self.failure(message),
                     error_type="plan_limit",
-                    limit=self.credits_limit(model_refused) if model_refused else self.limit_now(),
+                    limit=limit,
                     **said,
                 )
             else:
@@ -4438,7 +4449,7 @@ class ClaudeAgent:
         line = agents.limit_line(self.limit)
         return f"{line}." if line else ""
 
-    def limit_seen(self, info: dict):
+    def limit_seen(self, info: dict, model: str = "") -> dict:
         """The plan's limit as a worker's stream said it (nothing about the account): its
         windows' figures (2.1.335 says each in every frame: unifiedWindows), and what holds its
         workers. A frame refusing requests holds them until its plan window resets
@@ -4446,10 +4457,12 @@ class ClaudeAgent:
         owner's report on 0.1.79, 12-25: rejected, no rateLimitType, Claude's reset a month's
         start, its windows at 0% and 9%), holds nothing: what it paused tries again soon
         (refusal_wait). One refusing a model for its usage credits is that worker's to say
-        (ClaudeWorker.end_turn), never Claude's limit."""
+        (ClaudeWorker.end_turn), never Claude's limit. A hold ends only on a frame that covers
+        it (hold_stands: a model's own window, on one of a request on that model, `model` as
+        its worker last heard it ran). What the frame itself said, as it said it."""
         status = word_of(info, "status")
         if not status:
-            return
+            return {}
         now = time.time()
         self.billing_seen(now, True)  # (A plan's limit said: on a plan now.)
         windows = unified_windows(info)
@@ -4473,9 +4486,35 @@ class ClaudeAgent:
                     found |= {"window": window, "resets_at": resets_at}
                 else:
                     found = self.refusal_wait(spend_kind(info), now)
-        if not self.limit_said(found, now) and moved and self.on_usage:
+        kept = self.limit if self.hold_stands(found, info, windows, model, now) else found
+        if not self.limit_said(kept, now) and moved and self.on_usage:
             with suppress(Exception):
                 self.on_usage()
+        return found
+
+    def hold_stands(
+        self, found: dict, info: dict, windows: dict[str, dict], model: str, now: float
+    ) -> bool:
+        """Whether the hold standing, a model's own window (Opus's or Sonnet's weekly limit:
+        agents.window_model) until a reset to come, stays through a frame that would end it (one
+        letting requests go, or refusing one for no plan window's limit) but says nothing of that
+        window: of a request on another model (`model`; "" not known), naming another window,
+        its windows not saying that one lets requests go. Else a Sonnet worker's requests sent
+        what Opus's limit paused to be refused again, frame after frame. A shared window's hold,
+        or one with no window, ends on any such frame."""
+        held = self.limit
+        family = agents.window_model(str(held.get("window") or ""))
+        if not family or not agents.blocked(held) or agents.blocked(found):
+            return False
+        resets = held.get("resets_at") or 0
+        if resets and resets <= now:
+            return False
+        window = held["window"]
+        if (windows.get(window) or {}).get("status") in ALLOWS:
+            return False  # (Its windows say that one lets requests go.)
+        if word_of(info, "rateLimitType") == window and word_of(info, "status") in ALLOWS:
+            return False  # (A request limited by that very window went.)
+        return family not in model.lower()
 
     def windows_seen(self, info: dict):
         """A frame's figures of its plan's windows alone (one whose limit its worker says as its

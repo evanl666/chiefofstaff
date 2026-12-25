@@ -1751,6 +1751,39 @@ async def test_a_refusal_tries_again_after_5_minutes_doubling_to_an_hour(agent, 
     assert agent.limit["resets_at"] - clock[0] == 300, "allowed since: from the start"
 
 
+async def test_a_frame_that_lets_requests_go_ends_only_a_hold_it_covers(agent):
+    """0.1.80: a shared window's hold (5-hour, weekly) ends on any frame letting requests go; a
+    model's own (Opus's weekly) only on one of a request on that model (its worker's model, as
+    it ran), one whose windows say that window lets requests go, or one naming that window as
+    letting them go; never on one of another model's request or of one not known. Refused there
+    for no plan window's limit, that request's frame is its worker's to say; Opus's stands."""
+    now = int(time.time())
+    week = now + 3 * 86400
+    allowed = {"status": "allowed", "rateLimitType": "five_hour", "resetsAt": now + 3600,
+               "unifiedWindows": unified(now)}  # fmt: skip
+    opus = {"status": "rejected", "rateLimitType": "seven_day_opus", "resetsAt": week}
+    cases = [
+        ({"status": "rejected", "rateLimitType": "five_hour", "resetsAt": now + 600}, allowed,
+         "claude-sonnet-4-5", False),
+        (opus, allowed, "claude-sonnet-4-5", True),
+        (opus, allowed, "", True),
+        (opus, allowed, "claude-opus-5-5", False),
+        (opus, allowed | {"rateLimitType": "seven_day_opus"}, "", False),
+        (opus, allowed | {"unifiedWindows": unified(now) | {"seven_day_opus": {
+            "utilization": 0.5, "resetsAt": week, "status": "allowed"}}}, "", False),
+    ]  # fmt: skip
+    for hold, frame, model, stands in cases:
+        agent.limit_seen({"status": "allowed"})
+        agent.limit_seen(hold)
+        agent.limit_seen(frame, model)
+        assert bool(agents.limit_status(agent.limit, "claude")) == stands, (hold, frame, model)
+    refused = {"status": "rejected", "resetsAt": now + 6 * 86400}
+    agent.limit_seen({"status": "allowed"})
+    agent.limit_seen(opus)
+    own = agent.limit_seen(refused, "claude-sonnet-4-5")
+    assert agents.refusal(own) and agent.limit["window"] == "seven_day_opus"
+
+
 async def test_a_usage_reset_is_said_to_its_nearest_minute(agent):
     """The real-Claude lane (0.1.70 RC1, B9): Claude Code 2.1.335's /usage said its resets a
     fraction of a second before their minute; its own /usage showed 3:30pm and Dec 8 at 6am,

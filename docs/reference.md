@@ -2714,7 +2714,8 @@ opens the worker it went to.
   and chips say so; work you still name that agent for is saved with its card and starts there
   by itself after the reset. Nothing switches agents by itself. Once any Claude worker hears
   that Claude takes requests again, what Claude's limit held or paused goes on at once, before
-  its reset.
+  its reset; a model's own weekly limit (Opus, Sonnet) only once a request on that model goes
+  through, or Claude says that limit has room.
 - **A refusal that isn't a plan's limit** (Claude refusing a request without naming a window of
   your plan, or while each of them has room): nothing else waits, and the agent stays *Ready*.
   The worker pauses saying so ("Claude refused a request for a limit it didn't name · tries

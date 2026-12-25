@@ -46,7 +46,9 @@
   spending limit where Claude says which (your own spending limit, your team's pooled budget,
   your organization's cap or pause), and never says your usage limit is used up.
 - **What a plan's limit paused goes on once Claude takes requests again,** as soon as any Claude
-  worker hears so, not only at the limit's reset; the 5-hour and weekly meters stay current from
+  worker hears so, not only at the limit's reset. A model's own limit (the weekly Opus or Sonnet
+  limit) ends that way only on a request on that model: work it paused isn't sent again each
+  time another model's request goes through. The 5-hour and weekly meters stay current from
   every Claude worker's requests.
 
 ## 0.1.79 (2026-12-25)

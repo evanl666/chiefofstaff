@@ -637,6 +637,18 @@ WINDOWS = {
     "seven_day_opus": "weekly Opus limit",
     "seven_day_sonnet": "weekly Sonnet limit",
 }
+# The windows every request counts against; each other is a model's own (window_model).
+SHARED_WINDOWS = frozenset({"five_hour", "seven_day"})
+
+
+def window_model(window: str) -> str:
+    """The models a model's own window counts, as their names say them ("opus" for
+    seven_day_opus); "" for a shared window, or none."""
+    if window not in WINDOWS or window in SHARED_WINDOWS:
+        return ""
+    return window.rsplit("_", 1)[-1]
+
+
 # Claude refusing a request for a limit that is no plan window's (backend_claude.limit_seen: a
 # frame rejected naming none, or whose windows all allow; the owner's report on 0.1.79, 12-25),
 # by the spending limit its frame says (`refused`): what follows "refused a request" in its

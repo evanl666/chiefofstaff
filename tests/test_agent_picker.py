@@ -1790,6 +1790,7 @@ async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worke
     plainly in Claude's words, with one click back to its default model; that model is marked
     in its menu, and the Router can't pick it."""
     monkeypatch.setenv("FAKE_CLAUDE_CREDITS", "fable")
+    monkeypatch.setattr(backend_claude, "LISTED", {})  # (Its models as this stand-in lists them.)
     harness, runtime = await started(tmp_path)
     try:
         await saved(runtime, {"claude": {"enabled": True}})
@@ -1962,6 +1963,69 @@ async def test_an_allowed_frame_lets_what_a_plan_limit_paused_go_on_at_once(
         fake_claude_home().mkdir(parents=True, exist_ok=True)
         (fake_claude_home() / "limit.json").write_text(json.dumps(allowed))
         runtime.agents["claude"].backend.limit_seen(allowed)
+        assert runtime.agent_status("claude")["status"] == agents.READY
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+        assert harness.store.get(f"goonat:{task}") is None
+    finally:
+        await runtime.stop()
+
+
+def claude_process(runtime, row_id: str):
+    """A Claude worker's own process (what reads its stream), as its session has it."""
+    session = runtime.states.handle(row_id)
+    return session.worker if session else runtime.agents["claude"].backend.workers[row_id]
+
+
+async def test_a_models_own_limit_holds_until_a_frame_says_that_model_runs(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.80: a frame that lets requests go clears only a hold it covers. While Opus's own
+    weekly limit is used up, a Sonnet worker's request going through says nothing of it: what
+    that limit paused stays paused, unasked again and saying nothing new (else each Sonnet frame
+    sent it to be refused again). A frame of a request on Opus that goes through releases it, as
+    at its reset; a shared window's hold ends on any such frame (above)."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODELS", "opus")
+    monkeypatch.setattr(backend_claude, "LISTED", {})  # (Its models as this stand-in lists them.)
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    now = int(time.time())
+    resets = now + 3 * 86400
+    windows = {
+        "five_hour": {"utilization": 0.1, "resetsAt": now + 3600, "status": "allowed"},
+        "seven_day": {"utilization": 0.3, "resetsAt": resets, "status": "allowed"},
+    }
+    allowed = {"status": "allowed", "rateLimitType": "five_hour", "resetsAt": now + 3600,
+               "unifiedWindows": windows}  # fmt: skip
+    opus_used_up = {"status": "rejected", "rateLimitType": "seven_day_opus", "resetsAt": resets}
+    home = fake_claude_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "limit-sonnet.json").write_text(json.dumps(allowed))
+    (home / "limit-opus.json").write_text(json.dumps(opus_used_up))
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="On Sonnet", agent="claude",
+                              model="sonnet", instructions="Report done: Sonnet done.")  # fmt: skip
+        await until(lambda: harness.store.session(made["session_id"])["status"] == "done", 30)
+        sonnet = claude_process(runtime, made["session_id"])
+        made = await spawn_on(harness, runtime, title="On Opus", agent="claude", model="opus",
+                              instructions="Hit the usage limit")  # fmt: skip
+        worker, task = made["session_id"], made["task_id"]
+        await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
+        await until(lambda: harness.store.session(worker)["status"] == "idle")
+        assert harness.store.get(f"goonat:{task}") == str(resets)
+        assert runtime.agent_status("claude")["status"] == agents.LIMITED
+        said = harness.kinds(worker)
+        # The Sonnet worker's request went: Opus's own limit stands.
+        sonnet.limit_heard(allowed)
+        await asyncio.sleep(1)
+        assert runtime.tasks.get(task)["status"] == "waiting", "not sent to be refused again"
+        assert harness.kinds(worker) == said, "nothing sent, nothing new said"
+        assert harness.store.get(f"goonat:{task}") == str(resets)
+        assert runtime.agent_status("claude")["status"] == agents.LIMITED
+        assert json.loads(harness.store.get("agentlimit:claude"))["window"] == "seven_day_opus"
+        # A request on Opus went (its stream's frame): released, and the task goes on.
+        (home / "limit-opus.json").write_text(json.dumps(allowed))
+        claude_process(runtime, worker).limit_heard(allowed)
         assert runtime.agent_status("claude")["status"] == agents.READY
         await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
         assert harness.store.get(f"goonat:{task}") is None
