@@ -1192,6 +1192,9 @@ async def round_three(runtime, browser, failures: list[str]):
     problem line can be closed."""
     store = runtime.store
     router = store.get("router_id")
+    # Its own worker slots, this_round's 150: alone, the default 4 are all busy by "Watch CI on
+    # #12", which would wait for a slot.
+    store.save_settings(store.settings().model_copy(update={"max_workers": 150}))
 
     async def start(title, **extra):
         result = await call_tool(runtime, "spawn_worker", router, title=title,
