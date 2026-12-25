@@ -2196,6 +2196,12 @@ async def round_six(runtime, browser, failures: list[str]):
         "slack_names": {"U0BOB001": "Bob", "D0BOB0001": "Bob", "U0OWNER1": "Evan"},
         # Not still at the scan an earlier round started (the fake connector never ends it).
         "connector": {"after_hours_reason": "weekend", "scanning": False},
+        # A watch that scans, at 30 min after hours, for the resting line below: its own, not the
+        # one round_three saves (alone, this round has none), on any day.
+        "settings": {
+            "watches": [{"what": "Questions for me in #eng", "how": "", "enabled": True}],
+            "watch_after_hours_minutes": 30,
+        },
     }
 
     context = await browser.new_context(viewport={"width": 1440, "height": 900})
@@ -2620,6 +2626,9 @@ async def round_seven(runtime, browser, failures: list[str]):
     branch the owner named; a large new file said so."""
     store = runtime.store
     router = store.get("router_id")
+    # Its own worker slots, round_six's 60: alone, the default 4 are all busy by "Fix the
+    # exporter PR", which would wait for a slot.
+    store.save_settings(store.settings().model_copy(update={"max_workers": 60}))
     stamp = datetime.now(UTC).isoformat()
 
     async def start(title):
