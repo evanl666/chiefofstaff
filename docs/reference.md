@@ -2171,9 +2171,15 @@ stays, as it is when in doubt. Once a change of a repository's visibility you al
 floor counts that repository as public if a worker's task created it (it was recorded private
 as created), and asks GitHub again of others: a `gh repo edit … --visibility`, or a `gh api`
 write of `visibility` or `private` to it (by path or full URL), on the line, in a script it
-gives `sh -c` or `bash -c`, or in `eval`; one it can't tell the repository of counts every
-repository the worker's tasks created as public. An *Allow once* that reaches a card withdrawn
-meanwhile says the same command already ran, and on which card. *Don't allow*
+gives `sh -c` or `bash -c`, or in `eval`. Where it can't tell which repository changed (through
+another program that runs gh, such as `uv run` or `find -exec`, or a repository in a variable),
+and the card you allowed was for a change of visibility or for a write to GitHub the floor
+can't read (an endpoint or a GraphQL mutation it doesn't know, a GraphQL request it can't read),
+or a part of its line the card names was, every repository the worker's tasks created counts as
+public. A card you allow for anything else counts only the repositories its line changes by
+name: a line that sets its shell up with `eval "$(ssh-agent -s)"` counts none. An *Allow once*
+that reaches a card withdrawn meanwhile says the same command already ran, and on which card.
+*Don't allow*
 tells it so (a closed worker hears
 it with its next message, and isn't reopened for it), and the same command doesn't ask again for
 half an hour. This tier is:

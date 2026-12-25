@@ -3252,6 +3252,36 @@ async def test_an_allowed_card_that_says_visibility_leaves_its_repositories_as_t
 @pytest.mark.parametrize(
     "line",
     [
+        'eval "$(ssh-agent -s)" && git push origin main',
+        "eval `ssh-agent -s`; git push origin main",
+        'eval "$(/opt/homebrew/bin/brew shellenv)" && gh release create v2 -R acme/api --notes x',
+        'eval "$(ssh-agent -s)"; gh repo delete acme/old --yes',
+        'eval "$(pyenv init -)" && git push origin main',
+        'eval "$(direnv hook bash)" && git push origin main',
+        'eval "$(conda shell.bash hook)" && git push origin main',
+    ],
+)
+async def test_a_shell_set_up_by_eval_on_an_allowed_card_leaves_its_repositories_as_they_are(
+    tmp_path, line
+):
+    """0.1.79 RC2's QA (R2-2): an allowed card for something else on a line that sets its shell
+    up with `eval "$(…)"` (words the line makes up as it runs) counted every repository the
+    worker's tasks created as public, and a release in its own private one asked after. Only a
+    card for changing a visibility (or a GitHub write the floor can't read) counts those."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker, task = info["session_id"], info["task_id"]
+    github_says_private(harness, False)
+    runtime.task_actions.record_repo(task, "evanl666/tool", private=True)
+    release = "gh release create v1 -R evanl666/tool --notes x"
+    assert await asked(runtime, worker, release) is None
+    await allowed_once(harness, runtime, worker, line)
+    assert await asked(runtime, worker, line) is None
+    assert await asked(runtime, worker, release) is None, "its own private repository"
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
         "echo x | uniq - .git/config",
         "uniq -c - out.txt",
         "uniq -- - out.txt",
@@ -3325,6 +3355,26 @@ async def test_once_a_command_ran_elsewhere_its_card_here_stays(tmp_path):
         "bash -c 'gh api -X PATCH repos/evanl666/tool -f visibility=public'",
         "eval 'gh repo edit evanl666/tool --visibility public "
         "--accept-visibility-change-consequences'",
+        # 0.1.79 RC2's QA (R2-1): through a wrapper visibility_changes doesn't read, a card for
+        # changing a visibility (or a GitHub write the floor can't read), its OK used.
+        "find . -maxdepth 0 -exec gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences \\;",
+        "uv run gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences",
+        "npx gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences",
+        "mise exec -- gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences",
+        "parallel gh repo edit {} --visibility public --accept-visibility-change-consequences "
+        "::: evanl666/tool",
+        "find . -maxdepth 0 -exec gh api -X PATCH repos/evanl666/tool -f visibility=public \\;",
+        "uv run gh api -X PATCH repos/evanl666/tool -f visibility=public",
+        'gh api -X PATCH "repos/$OWNER/tool" -f visibility=public',
+        "gh api -X PATCH repositories/123456 -f visibility=public",
+        "gh api -X PATCH https://api.github.com:443/repos/evanl666/tool -f visibility=public",
+        "gh api graphql -F query=@mutation.graphql",
+        "git push origin main && uv run gh repo edit evanl666/tool --visibility public "
+        "--accept-visibility-change-consequences",
     ],
 )
 async def test_a_task_repository_made_public_on_the_owners_ok_is_public_after(tmp_path, public):

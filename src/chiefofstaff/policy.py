@@ -7010,6 +7010,10 @@ class Gated(str):
     parts: tuple[str, ...] = ()
     says: tuple[str, ...] = ()
     fills: bool = False  # Those words hold what gh fills in as it runs (posted_fills, RC1-5).
+    # It, or a part of it its card names (read alone), changes a repository's visibility, or
+    # writes to GitHub as the floor can't read (visibility_card): its OK may make one public
+    # (0.1.79 RC2's QA, R2-1).
+    visibility: bool = False
 
 
 # The owner allowed this very command once (Events.on_permission): the floor's checks that wait
@@ -8766,6 +8770,29 @@ GQL_SAYS = {
     "archiveRepository": "archiving a repository",
     "transferIssue": "moving an issue to another repository",
 }
+# Any other mutation (graphql_refusal).
+GQL_UNKNOWN = "a GraphQL mutation the floor doesn't know ({name})"
+# The cards whose OK may change a repository's visibility (visibility_card): a change of one
+# (VISIBILITY, through any wrapper the floor reads gh in; GraphQL's updateRepository), and a
+# write to GitHub the floor can't read (an endpoint or a GraphQL mutation it doesn't know, a
+# GraphQL document it can't read whole or from a file, a variable or `--input`).
+VISIBILITY_CARDS = (VISIBILITY, GQL_SAYS["updateRepository"], GH_API_UNREAD, GQL_UNREAD,
+                    GQL_VARIABLES)  # fmt: skip
+VISIBILITY_CARDS_START = (GH_API_WRITE.partition(" (")[0], GQL_UNKNOWN.partition(" (")[0])
+
+
+def visibility_card(reason: str) -> bool:
+    """Whether a card's reason (Gated.reason: its card's words) is one whose OK may change a
+    repository's visibility (VISIBILITY_CARDS). As such a line runs, a change visibility_changes
+    can't name counts every repository the worker's tasks created as public (0.1.79 RC2's QA,
+    R2-1: `uv run gh repo edit …`, `find -exec gh api …`); as any other card's line runs, only
+    those it names do (R2-2: an allowed push on a line that set its shell up with
+    `eval "$(ssh-agent -s)"`, words it makes up as it runs, counted them all)."""
+    return reason in {card_words(each) for each in VISIBILITY_CARDS} or reason.startswith(
+        tuple(card_words(each) for each in VISIBILITY_CARDS_START)
+    )
+
+
 # A GraphQL document's tokens as its spec reads them (gql_tokens; October 2021, with the draft's
 # `\u{…}`), as GitHub's lexer does: what it passes over (a byte order mark, spaces and tabs,
 # commas, a line's end, a line feed, a carriage return or both, a comment up to one), a block
@@ -8947,9 +8974,7 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
         if name == "createRepository" and not re.search(r"\bvisibility\s*:\s*PRIVATE\b", query):
             return gated(PUBLIC_REPO)
         if name not in GQL_FREE:
-            return gated(
-                GQL_SAYS.get(name) or f"a GraphQL mutation the floor doesn't know ({name})"
-            )
+            return gated(GQL_SAYS.get(name) or GQL_UNKNOWN.format(name=name))
     return None
 
 
@@ -11813,12 +11838,42 @@ def floor_denial(
                 reason.parts = gated_parts(command, folder, frozenset(own), request, folders)
                 reason.says = posted_words(command, folder)
                 reason.fills = posted_fills(command)
+                reason.visibility = card_visibility(
+                    reason, command, folder, frozenset(own), request, folders
+                )
     except Exception as exc:  # Any failure to check refuses, saying so.
         reason = f"{NOT_CHECKED} ({type(exc).__name__})"
     finally:
         for var, token in reversed(tokens):
             var.reset(token)  # type: ignore[attr-defined]
     return floor_said(reason, wanted) if reason else None
+
+
+def card_visibility(
+    reason: Gated, command: str, cwd: str, own: frozenset[str], request: Any, folders: Iterable[str]
+) -> bool:
+    """Whether the card of a line the floor holds is one whose OK may change a repository's
+    visibility (Gated.visibility): by its reason, or that of a part it names, read alone
+    (visibility_card; 0.1.79 RC2's QA, R2-1: `git push origin main && uv run gh repo edit …`).
+    What those reads would ask GitHub of is not the line's; one that fails counts as none."""
+    if visibility_card(reason.reason):
+        return True
+
+    def held_for(part: str) -> str:
+        try:
+            return getattr(floor_line(part, cwd, own, request, 0, folders), "reason", "")
+        except Exception:  # (A part it can't read alone: none.)
+            return ""
+
+    token = WANTED.set(set())
+    try:
+        return any(
+            visibility_card(held_for(part))
+            for part in reason.parts
+            if part.strip() != command.strip()
+        )
+    finally:
+        WANTED.reset(token)
 
 
 def unchained_push(
@@ -12301,6 +12356,7 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         said = Gated(f"Denied: {reason}. {tail}")
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
         said.says, said.fills = reason.says, reason.fills
+        said.visibility = reason.visibility
         return said
     if reason == CREDENTIALS_DELETED:
         return f"Denied: {reason}. {FLOOR_NEVER_DELETED}"

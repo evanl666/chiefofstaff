@@ -45,6 +45,8 @@ from .policy import (
     posted_words,
     run_folder,
     shell_commands,
+    visibility_card,
+    visibility_changes,
     write_key,
     write_shown,
     write_where,
@@ -508,7 +510,7 @@ class Approvals:
             self.settle(session_id, allowed)
         if not call:
             return
-        used = {key: grant[key] for key in ("command", "cwd", "words") if key in grant}
+        used = {key: grant[key] for key in ("command", "cwd", "words", "draft") if key in grant}
         used["command"] = grant.get("covers", grant["command"])
         calls = [one for one in self.calls(session_id) if one.get("call") != call]
         calls.append({**used, "call": call, "until": clock() + CALL_SECONDS})
@@ -585,6 +587,24 @@ class Approvals:
                 return used
         return None
 
+    def made_public(self, grant: dict, request: Any) -> set[str]:
+        """The repositories an OK's line may make public as it runs (PRE-3; Events.made_public):
+        those it changes the visibility of by name (policy.visibility_changes); and "" (every one
+        the worker's tasks created) for a change it can't name, on a card for one only
+        (Gated.visibility; on a card from before it, by its reason: visibility_card), there for
+        a change it reads none of too. 0.1.79 RC2's QA: R2-1, `uv run gh repo edit …` counted
+        none; R2-2, an allowed push after `eval "$(ssh-agent -s)"` (words made up) counted all."""
+        if getattr(request, "kind", "") != "shell":
+            return set()
+        changed = visibility_changes(str(getattr(request, "full_command_text", "") or ""))
+        try:
+            target = self.store.draft(grant.get("draft") or "")["target"]
+        except LookupError:
+            target = {}
+        if target.get("visibility") or visibility_card(target.get("what", "")):
+            return changed or {""}
+        return changed - {""}
+
     def spoke(self, session_id: str):
         """The owner wrote to the worker: their no to a command holds no longer (it asks on a
         card again, should it run it: their new words may have changed their mind)."""
@@ -659,6 +679,8 @@ class Approvals:
             target["words"] = words_digest(refusal.says)
             if refusal.fills:  # (What gh fills in as it runs, shown as written: RC1-5.)
                 target["says_note"] = SAYS_FILLED
+        if refusal.visibility:  # (Its OK may make a repository public: made_public, R2-1.)
+            target["visibility"] = True
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
         said = "\n".join(parts) if parts else target["shown"]
         said = said if len(said) <= MOST_SHOWN else said[:MOST_SHOWN] + "…"

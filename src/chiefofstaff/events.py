@@ -56,7 +56,6 @@ from .policy import (
     repo_new,
     sets_gh_repo,
     settings_write,
-    visibility_changes,
     vouched_labels,
     write_paths,
     written_file,
@@ -2254,9 +2253,7 @@ class Events:
             return PermissionDecisionReject(feedback=reason)
         if grant:
             self.runtime.approvals.use(row["id"], grant, call)  # (Its call's other asks: F-5.)
-            if getattr(request, "kind", "") == "shell" and (
-                changed := visibility_changes(getattr(request, "full_command_text", "") or "")
-            ):
+            if changed := self.runtime.approvals.made_public(grant, request):
                 self.made_public(row, changed)
         if row["role"] == WORKER and getattr(request, "kind", "") == "write":
             self.store.record(row["id"], "files", [written_file(row["cwd"], request)])

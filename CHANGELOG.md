@@ -9,11 +9,13 @@
   checksum's `-c` or `git ls-remote --upload-pack`). A check that writes a file through `uniq`'s
   output (`uniq - FILE`) or prints the environment through `jq` or gh's `--jq` (`jq -n env`) asks
   again; Claude's plan mode no longer counts `uniq - FILE` as only reading either.
-- **A repository made public on your OK counts as public, however the command said it.** A change
-  of visibility you allowed through GitHub's full API URL, inside `sh -c` or `bash -c`, or with
-  `eval`, still left a repository the worker's task created recorded as private, so its releases
-  ran without asking. They ask you again now; where Chief of Staff can't tell which repository
-  changed, every one the worker's tasks created counts as public.
+- **More repositories made public on your OK count as public.** A change of visibility you
+  allowed through GitHub's full API URL, inside `sh -c` or `bash -c`, with `eval`, or through a
+  program that runs gh for it (`uv run`, `npx`, `find -exec`…), still left a repository the
+  worker's task created recorded as private, so its releases ran without asking. They ask you
+  again now. Where Chief of Staff can't tell which repository a card you allowed for a change of
+  visibility (or for a write to GitHub it can't read) changed, every one the worker's tasks
+  created counts as public.
 - **A card closed because its command already ran says so.** An *Allow once* tapped on a card
   that was withdrawn meanwhile (the same command, allowed on another card, had just run) said
   "This draft was already handled."; it now says the same command already ran, and on which card.
