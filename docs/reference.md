@@ -1390,12 +1390,15 @@ Slack itself says is yours (`conversations.info`: a DM whose person is you, by u
 Slack's list of who is in it), never one read from the names Slack lists, which anyone's name
 can make look like you alone.
 
-**Within Slack's limits.** When Slack answers 429 (too many requests), Chief of Staff calls that
-tool or method again only once the wait Slack asks for (its `Retry-After`) is over, reads nothing
-between checks until a check works again, and for half an hour searches for your reaction
-(`hasmy::`) every five minutes rather than every minute: Slack's search allows a user about ten
-searches a minute, workers' searches included. Your DMs and mentions are still searched every
-minute; the log says how long Slack asked it to wait.
+**Within Slack's limits.** Chief of Staff keeps one session with Slack's MCP server for all its
+calls (the watcher's, and the reads it makes for workers), one call at a time: each call is one
+request. It opens another when Slack ends that one (and tries the call again, once) or your token
+changes. When Slack answers 429 (too many requests), Chief of Staff calls that tool or method again
+only once the wait Slack asks for (its `Retry-After`) is over, reads nothing between checks until a
+check works again, and for half an hour searches for your reaction (`hasmy::`) every five minutes
+rather than every minute: Slack's search allows a user about ten searches a minute, workers'
+searches included. Your DMs and mentions are still searched every minute; the log says how long
+Slack asked it to wait.
 
 ### The thread is your conversation
 

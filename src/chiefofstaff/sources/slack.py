@@ -9,24 +9,25 @@ Chief of Staff uses the owner's Slack *user* token in two places:
 """
 
 import asyncio
-import contextvars
 import hashlib
 import json
 import logging
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, Protocol, TypeVar
 
+import anyio
 import httpx
 import keyring
 from keyring.errors import KeyringError
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
-from mcp.types import TextContent
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED, TextContent
 
 from .. import bounded, threads
 from ..models import slack_channel
@@ -34,6 +35,7 @@ from ..store import Store, now
 from . import SourceHost
 
 logger = logging.getLogger(__name__)
+Asked = TypeVar("Asked")
 
 OFFICIAL_MCP_URL = "https://mcp.slack.com/mcp"
 SLACK_MCP_URL = os.environ.get("CHIEFOFSTAFF_SLACK_MCP_URL", OFFICIAL_MCP_URL)
@@ -116,11 +118,12 @@ COOL_SECONDS = 30 * 60
 DELEGATED_SEARCH_SECONDS = 300
 RETRY_UNSAID = 60.0  # A 429 that says no Retry-After: wait this long (seconds).
 RETRY_MOST = 3600.0
-# The 429s a call to Slack's MCP server gets, each how long it asks to wait (SlackMcp.connect's
-# requests, mcp's own tasks too: they copy the call's context).
-HEARD_429: contextvars.ContextVar[list[float] | None] = contextvars.ContextVar(
-    "slack_429", default=None
-)
+# One session of Slack's MCP server serves Chief of Staff's calls to it, one at a time: opened when
+# first needed and kept from poll to poll (r80-slack-429: each call opened one of its own and ended
+# it, 4 to 6 requests for one: initialize, notifications/initialized, the GET stream, the call,
+# the tools/list mcp checks an answer with, DELETE). Closed at a stop, or as another is opened:
+# CLOSE_SECONDS for its own end (DELETE), then cut short, as long again at most.
+CLOSE_SECONDS = 2.0
 # How long polls fail before the owner hears once on Home that Slack isn't answering (seconds).
 DOWN_TOLD_AFTER = 30 * 60
 HOT_SECONDS = 15 * 60
@@ -257,7 +260,62 @@ class SlackTokens:
             keyring.delete_password(self.service, "slack-user")
 
 
+class Kept:
+    """The session of Slack's MCP server SlackMcp keeps: opened with `token`, held open by its own
+    task (SlackMcp.keep) until `closing`."""
+
+    def __init__(self, token: str):
+        self.token = token
+        self.session: ClientSession | None = None
+        self.keeper: asyncio.Task[BaseException | None] | None = None
+        self.opened = asyncio.Event()
+        self.closing = asyncio.Event()
+
+    def usable(self, token: str) -> bool:
+        """Whether it serves a call made with `token`: open, its token, not closing."""
+        return (
+            self.token == token
+            and self.opened.is_set()
+            and not self.closing.is_set()
+            and not (self.keeper and self.keeper.done())
+        )
+
+
+def gone(error: BaseException) -> bool:
+    """Whether a call failed because Slack's server ended its session, or its connection closed
+    under it: Slack said 404 on its id (mcp: "Session terminated") or 400, or mcp's streams were
+    closed (ClosedResourceError, "Connection closed"). Another session can answer it."""
+    if isinstance(error, BaseExceptionGroup):
+        return any(gone(inner) for inner in error.exceptions)
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code in {400, 404}
+    if isinstance(error, McpError):
+        return error.error.code == CONNECTION_CLOSED or error.error.message == "Session terminated"
+    if isinstance(error, anyio.ClosedResourceError | anyio.BrokenResourceError | anyio.EndOfStream):
+        return True
+    return error.__cause__ is not None and gone(error.__cause__)
+
+
+def retrieved(task: asyncio.Future):
+    """(A call let go: what it ended with is not said again at exit.)"""
+    if not task.cancelled():
+        task.exception()
+
+
+class SessionGone(logging.Filter):
+    """mcp's warning as it ends (DELETE) a session Slack's server had ended first (its 404, after
+    which SlackMcp opened another): nothing to say."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return record.getMessage() != "Session termination failed: 404"
+
+
+logging.getLogger("mcp.client.streamable_http").addFilter(SessionGone())
+
+
 class SlackMcp:
+    """Slack's MCP server, through one session of it (Kept), and Slack's Web API."""
+
     def __init__(self, token: Callable[[], str], url: str = SLACK_MCP_URL, api: str = ""):
         self.token = token
         self.url = url
@@ -266,6 +324,14 @@ class SlackMcp:
         )
         # By tool or method: until when (monotonic) Slack asked not to call it (Retry-After).
         self.quiet: dict[str, float] = {}
+        # Its session, those being closed (ended), its calls one at a time, the 429s the call
+        # under way got (each how long Slack asks to wait), and whether it was closed for good
+        # (close: Chief of Staff stopping).
+        self.kept: Kept | None = None
+        self.ending: set[asyncio.Future] = set()
+        self.lock = asyncio.Lock()
+        self.limited: list[float] | None = None
+        self.closed = False
 
     def held(self, method: str):
         """While Slack asks that `method` is not called (a 429's Retry-After): SlackRateLimitError,
@@ -326,22 +392,33 @@ class SlackMcp:
 
     @asynccontextmanager
     async def connect(self) -> AsyncIterator[ClientSession]:
-        """A session of Slack's MCP server; each 429 its requests get, how long it asks to wait,
-        goes into the call's HEARD_429 (mcp raises one on a request, and only logs one on its
-        session's own notifications: post_writer, whose call then fails as BrokenResourceError)."""
+        """A session of Slack's MCP server (one is kept: keep). Each 429 its requests get, how
+        long it asks to wait, goes to the call under way (`limited`): mcp raises one on a
+        request, and only logs one on its session's own notifications (post_writer, which closes
+        the session's streams then). It asks for no stream of Slack's own messages (the GET mcp
+        opens after initialize, and again whenever one ends): none is read, and each is a
+        request."""
         token = self.token()
         if not token:
             raise SlackError("Slack is not connected. Add your Slack user token in Settings.")
 
         async def heard(response: httpx.Response):
-            if response.status_code == 429 and (limited := HEARD_429.get()) is not None:
+            if (
+                response.status_code == 429
+                and response.request.method == "POST"
+                and (limited := self.limited) is not None
+            ):
                 limited.append(retry_after(response.headers))
+
+        async def unasked(request: httpx.Request):
+            if request.method == "GET":
+                raise SlackError("No stream of Slack's own messages is read.")
 
         async with (
             httpx.AsyncClient(
                 headers={"Authorization": f"Bearer {token}"},
                 timeout=httpx.Timeout(30, read=60),
-                event_hooks={"response": [heard]},
+                event_hooks={"request": [unasked], "response": [heard]},
             ) as http,
             streamable_http_client(self.url, http_client=http) as (read, write, _),
             ClientSession(read, write) as session,
@@ -349,40 +426,159 @@ class SlackMcp:
             await session.initialize()
             yield session
 
-    async def list_tools(self) -> list:
-        self.held("tools/list")
-        limited: list[float] = []
-        heard = HEARD_429.set(limited)
+    async def keep(self, kept: Kept) -> BaseException | None:
+        """`kept`'s own task (anyio's scopes end in the task they began in): opens its session,
+        holds it open until it is closed (`closing`), and ends when it can't go on (an HTTP error
+        of one of its requests ends mcp's session: Slack's 429, a 400 on its id). What it ended
+        with, if not closed."""
         try:
-            async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
-                return (await session.list_tools()).tools
+            async with self.connect() as session:
+                kept.session = session
+                kept.opened.set()
+                await kept.closing.wait()
+        except (Exception, BaseExceptionGroup) as exc:
+            return exc
+        return None
+
+    async def opened(self) -> Kept:
+        """Its session: the one kept, or one opened now (none yet, it ended, or the token
+        changed: the one before closed)."""
+        if self.closed:
+            raise SlackError("Slack's connection is closed: Chief of Staff is stopping.")
+        token = self.token()
+        if not token:
+            if self.kept:
+                self.retire(self.kept)
+            raise SlackError("Slack is not connected. Add your Slack user token in Settings.")
+        kept = self.kept
+        if kept and kept.usable(token):
+            return kept
+        if kept:
+            self.retire(kept)
+        kept = self.kept = Kept(token)
+        keeper = kept.keeper = asyncio.create_task(self.keep(kept))
+        waiting = asyncio.ensure_future(kept.opened.wait())
+        try:
+            await asyncio.wait({waiting, keeper}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            waiting.cancel()
+            if not kept.opened.is_set():
+                self.retire(kept)  # (It could not open, or the call was cut short meanwhile.)
+        if not kept.opened.is_set():
+            raise keeper.result() or SlackError("Slack's MCP session ended as it opened.")
+        return kept
+
+    async def asked(self, kept: Kept, ask: Callable[[ClientSession], Awaitable[Asked]]) -> Asked:
+        """`ask` of `kept`'s session (in a task of its own), until it is answered or the session
+        ends under it (an HTTP error of its request ends mcp's session: Slack's 429, a 400 on its
+        id; or it was closed: Chief of Staff stopping). One not answered (that, or this call cut
+        short: its deadline, a stop) is let go, and so is the session, whose request may still
+        wait for Slack's answer."""
+        session, keeper = kept.session, kept.keeper
+        if session is None or keeper is None:
+            raise SlackError("Slack's MCP session is not open.")
+        asking = asyncio.ensure_future(ask(session))
+        try:
+            await asyncio.wait({asking, keeper}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            if not asking.done():
+                asking.cancel()
+                asking.add_done_callback(retrieved)
+                self.retire(kept)
+        if asking.done():
+            if (error := asking.exception()) is None:
+                return asking.result()
+            # What ended the session, which the call says only as "Connection closed".
+            raise (keeper.done() and not keeper.cancelled() and keeper.result()) or error
+        raise (None if keeper.cancelled() else keeper.result()) or SlackError(
+            "Slack's MCP session was closed."
+        )
+
+    async def on_session(
+        self, method: str, ask: Callable[[ClientSession], Awaitable[Asked]]
+    ) -> Asked:
+        """`ask` (of `method`: a tool, or tools/list) of its session, one call at a time, within
+        CALL_SECONDS: the session opened first if need be. One that Slack ended under it, or
+        whose connection closed (gone), is opened again and `ask` tried again on it, once.
+        Slack's 429 is not tried again (SlackRateLimitError): nothing goes to that method before
+        Slack's wait is over, and the session it ended is let go."""
+        self.held(method)
+        async with self.lock:
+            self.held(method)  # (A 429 the call before got.)
+            limited: list[float] = []
+            self.limited = limited
+            kept: Kept | None = None
+            try:
+                async with asyncio.timeout(CALL_SECONDS):
+                    kept = await self.opened()
+                    try:
+                        return await self.asked(kept, ask)
+                    except Exception as exc:
+                        if limited or self.closed or bounded.cancelled_now() or not gone(exc):
+                            raise
+                        logger.info(
+                            "Slack's MCP session ended (%s); another opened.", describe(exc)[:200]
+                        )
+                        self.retire(kept)
+                    kept = await self.opened()
+                    return await self.asked(kept, ask)
+            except Exception as exc:
+                if bounded.cancelled_now():
+                    # A cancel (Chief of Staff stopping) some client code turned into an error
+                    # (anyio's ClosedResourceError): still a cancel, never a failed call a loop
+                    # goes on from (r80-shutdown-hang).
+                    raise asyncio.CancelledError from exc
+                if limited:
+                    # Slack's 429, however mcp said it (HTTPStatusError, ClosedResourceError).
+                    if kept:
+                        self.retire(kept)
+                    raise self.rate_limited(method, max(limited)) from exc
+                raise
+            finally:
+                self.limited = None
+
+    def retire(self, kept: Kept):
+        """`kept` used no more: closed in the background (ended), which close waits for."""
+        if self.kept is kept:
+            self.kept = None
+        if kept.closing.is_set():
+            return
+        kept.closing.set()
+        if kept.keeper and not kept.keeper.done():
+            ending = asyncio.ensure_future(self.ended(kept))
+            self.ending.add(ending)
+            ending.add_done_callback(self.ending.discard)
+
+    async def ended(self, kept: Kept):
+        """`kept`'s task ended: CLOSE_SECONDS for its own end (mcp tells Slack's server: DELETE),
+        then cut short (bounded.ended: as long again at most, said in the log if it goes on)."""
+        if (keeper := kept.keeper) is None:
+            return
+        if kept.opened.is_set():
+            await asyncio.wait({keeper}, timeout=CLOSE_SECONDS)
+        await bounded.ended([keeper], "Slack's MCP session", CLOSE_SECONDS)
+
+    async def close(self):
+        """Chief of Staff stopping: its session closed (ended, a few seconds at most), and none
+        opened after; a call under way ends with it."""
+        self.closed = True
+        if self.kept:
+            self.retire(self.kept)
+        if self.ending:
+            await asyncio.wait(set(self.ending))
+
+    async def list_tools(self) -> list:
+        try:
+            return (await self.on_session("tools/list", lambda session: session.list_tools())).tools
         except Exception as exc:
-            if bounded.cancelled_now():
-                raise asyncio.CancelledError from exc  # (call's: below.)
-            if limited:
-                raise self.rate_limited("tools/list", max(limited)) from exc
             if isinstance(exc, SlackError):
                 raise
             raise SlackError(unreachable(exc)) from exc
-        finally:
-            HEARD_429.reset(heard)
 
     async def call(self, name: str, arguments: dict) -> str:
-        self.held(name)
-        limited: list[float] = []
-        heard = HEARD_429.set(limited)
         try:
-            async with asyncio.timeout(CALL_SECONDS), self.connect() as session:
-                result = await session.call_tool(name, arguments)
+            result = await self.on_session(name, lambda session: session.call_tool(name, arguments))
         except Exception as exc:
-            if bounded.cancelled_now():
-                # A cancel (Chief of Staff stopping) that mcp's session teardown turned into an
-                # error (anyio's ClosedResourceError, BrokenResourceError): still a cancel, never
-                # a failed call a loop goes on from (r80-shutdown-hang).
-                raise asyncio.CancelledError from exc
-            if limited:
-                # Slack's 429, however mcp said it (HTTPStatusError, BrokenResourceError).
-                raise self.rate_limited(name, max(limited)) from exc
             if isinstance(exc, SlackError):
                 raise
             if refused(exc):
@@ -392,8 +588,6 @@ class SlackMcp:
             else:
                 said = describe(exc)
             raise SlackError(f"Slack MCP call {name} failed: {said}"[:500]) from exc
-        finally:
-            HEARD_429.reset(heard)
         text = "\n".join(item.text for item in result.content if isinstance(item, TextContent))
         if result.isError:
             raise SlackError(f"Slack rejected {name}: {text[:400]}")
@@ -1572,12 +1766,22 @@ class SlackSource:
         self.job = asyncio.create_task(self.loop())
 
     async def stop(self):
-        """The watcher ended, a few seconds at most (bounded.ended): a stop's cancel that Slack's
-        MCP client turned into an error ends its loop too (`stopping`); one it never ends is said
-        in the log and left behind (r80-shutdown-hang: the owner's stop waited for it for ever)."""
+        """The watcher ended, and Slack's session closed, a few seconds at most (bounded): a
+        stop's cancel that Slack's MCP client turned into an error ends its loop too
+        (`stopping`); one it never ends is said in the log and left behind (r80-shutdown-hang:
+        the owner's stop waited for it for ever). The session closes as the watcher ends, a call
+        Slack holds open on it with it."""
         self.stopping = True
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + bounded.STEP_SECONDS
+        closing = (
+            asyncio.ensure_future(self.mcp.close()) if isinstance(self.mcp, SlackMcp) else None
+        )
         if self.job:
             await bounded.ended([self.job], "the Slack watcher", bounded.STEP_SECONDS)
+        if closing:
+            left = max(0.0, deadline - loop.time())
+            await bounded.within(closing, "closing Slack's session", left)
 
     def wake(self):
         self.changed.set()

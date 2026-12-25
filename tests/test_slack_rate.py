@@ -6,16 +6,24 @@ heeded neither: the 429's Retry-After was dropped (SlackMcp turned it into words
 reads between polls (poll_hot, every FAST_SECONDS) went on through a failing streak, and each
 poll searched three times (to:me, <@you>, hasmy::emoji:). Now a 429 is waited out as long as Slack
 asks, nothing is read between polls while they fail, and the watcher's own searches stay well
-under Slack's limit."""
+under Slack's limit.
+
+At rest, too, each call to Slack's MCP server opened a session of its own and ended it: initialize,
+notifications/initialized, the stream of Slack's own messages (GET), the call, DELETE: 4 to 6
+requests for one. One session serves them now, kept across polls, one call at a time."""
 
 import asyncio
 import json
+import logging
 import threading
 import time
+from contextlib import asynccontextmanager
 
+import anyio
 import pytest
 import uvicorn
 from conftest import FakeSlackMcp, FakeTokens, slack_tool
+from mcp.types import CallToolResult, TextContent
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -23,6 +31,7 @@ from starlette.routing import Route
 from test_send import free_port
 from test_slack_source import FakeHost
 
+from chiefofstaff import bounded
 from chiefofstaff.models import Settings
 from chiefofstaff.sources import slack as slack_module
 from chiefofstaff.sources.slack import PLACES, SEARCH_TOOL, SlackError, SlackMcp, SlackSource
@@ -30,17 +39,43 @@ from chiefofstaff.store import Store
 
 
 class SlackHere:
-    """Slack's MCP server (Streamable HTTP, with a session) and its Web API, here: each request
-    counted, and a 429 with Retry-After where `limited` says (by MCP method, or "web:<method>")."""
+    """Slack's MCP server (Streamable HTTP, with sessions as it keeps them: an id each, a request
+    on one it ended answered `gone`) and its Web API, here: each request counted ("initialize",
+    "tools/call", "GET", "DELETE", "web:<method>"), a 429 with Retry-After where `limited` says (by
+    MCP method, or "web:<method>"), calls held while `holding` (the session's DELETE too while
+    `delete_held`), and how many calls were under way at once, at most."""
+
+    ANSWER = '{"messages": "", "pagination_info": ""}'
 
     def __init__(self):
         self.requests: list[str] = []
         self.limited: dict[str, str] = {}
+        self.sessions: set[str] = set()
+        self.opened = 0
+        self.authorized: list[str] = []  # (Each session's token, as it was opened.)
+        self.gone = 404  # (What a request on a session Slack ended gets: 404; some say 400.)
+        self.ends_each = False  # (Each call answered `gone`: Slack ending each session at once.)
+        self.holding = self.delete_held = False
+        self.released = threading.Event()  # (Set as the test ends: what is held is let go.)
+        self.slow = 0.0
+        self.busy = self.most_busy = 0
+
+    async def held(self):
+        await asyncio.to_thread(self.released.wait)
 
     async def mcp(self, request: Request):
+        session = request.headers.get("mcp-session-id", "")
+        if request.method == "DELETE":
+            self.requests.append("DELETE")
+            if self.delete_held:
+                await self.held()
+            if session not in self.sessions:
+                return Response(status_code=404)
+            self.sessions.discard(session)
+            return Response(status_code=200)
         if request.method != "POST":
             self.requests.append(request.method)
-            return Response(status_code=405 if request.method == "GET" else 200)
+            return Response(status_code=405)
         body = await request.json()
         method = body.get("method", "")
         self.requests.append(method)
@@ -48,6 +83,10 @@ class SlackHere:
             return JSONResponse({"error": "ratelimited"}, status_code=429,
                                 headers={"Retry-After": self.limited[method]})  # fmt: skip
         if method == "initialize":
+            self.opened += 1
+            session = f"s{self.opened}"
+            self.sessions.add(session)
+            self.authorized.append(request.headers.get("authorization", ""))
             return JSONResponse(
                 {
                     "jsonrpc": "2.0",
@@ -58,14 +97,26 @@ class SlackHere:
                         "serverInfo": {"name": "slack", "version": "1"},
                     },
                 },
-                headers={"mcp-session-id": "s1"},
+                headers={"mcp-session-id": session},
             )
+        if session not in self.sessions or (self.ends_each and method == "tools/call"):
+            return JSONResponse({"jsonrpc": "2.0", "id": body.get("id"),
+                                 "error": {"code": -32001, "message": "Session not found"}},
+                                status_code=self.gone)  # fmt: skip
         if "id" not in body:
             return Response(status_code=202)
         if method == "tools/list":
             tools = [{"name": SEARCH_TOOL, "inputSchema": {"type": "object"}}]
             return JSONResponse({"jsonrpc": "2.0", "id": body["id"], "result": {"tools": tools}})
-        content = [{"type": "text", "text": '{"messages": "", "pagination_info": ""}'}]
+        self.busy += 1
+        self.most_busy = max(self.most_busy, self.busy)
+        try:
+            if self.holding:
+                await self.held()
+            await asyncio.sleep(self.slow)
+        finally:
+            self.busy -= 1
+        content = [{"type": "text", "text": self.ANSWER}]
         return JSONResponse({"jsonrpc": "2.0", "id": body["id"],
                              "result": {"content": content, "isError": False}})  # fmt: skip
 
@@ -95,20 +146,39 @@ def slack_here():
         time.sleep(0.02)
     here.url = f"http://127.0.0.1:{port}"
     yield here
+    here.released.set()
     server.should_exit = True
     thread.join(10)
 
 
+@pytest.fixture
+async def slack_mcp(slack_here):
+    """SlackMcp on the stand-in (`api`: its Web API too), each closed after the test."""
+    made: list[SlackMcp] = []
+
+    def make(api: bool = False, token=lambda: "xoxp-test") -> SlackMcp:
+        url = slack_here.url
+        made.append(SlackMcp(token, url=f"{url}/mcp", api=f"{url}/api" if api else ""))
+        return made[-1]
+
+    yield make
+    for mcp in made:
+        await mcp.close()
+
+
 @pytest.mark.parametrize("where", ["tools/call", "notifications/initialized"])
-async def test_a_429_from_slacks_mcp_server_is_waited_out_as_long_as_slack_asks(slack_here, where):
+async def test_a_429_from_slacks_mcp_server_is_waited_out_as_long_as_slack_asks(
+    slack_here, slack_mcp, where
+):
     """Slack's search answered 429, Retry-After 30 (on the call, or on the session's own
     notification, which mcp only logs): the call says how long to wait, and nothing more is sent
-    to Slack's search until then."""
+    to Slack's search until then (no session opened again to try it once more either)."""
     slack_here.limited[where] = "30"
-    mcp = SlackMcp(lambda: "xoxp-test", url=f"{slack_here.url}/mcp", api="")
+    mcp = slack_mcp()
     with pytest.raises(SlackError) as first:
         await mcp.call(SEARCH_TOOL, {"query": "to:me"})
     assert getattr(first.value, "seconds", None) == 30, first.value
+    assert slack_here.requests.count("initialize") == 1, slack_here.requests
     sent = len(slack_here.requests)
     with pytest.raises(SlackError) as again:
         await mcp.call(SEARCH_TOOL, {"query": "to:me"})
@@ -117,10 +187,10 @@ async def test_a_429_from_slacks_mcp_server_is_waited_out_as_long_as_slack_asks(
 
 
 async def test_a_429_from_slacks_web_api_is_waited_out_and_holds_up_that_method_only(
-    slack_here,
+    slack_here, slack_mcp
 ):
     slack_here.limited["web:conversations.history"] = "45"
-    mcp = SlackMcp(lambda: "xoxp-test", url=f"{slack_here.url}/mcp", api=f"{slack_here.url}/api")
+    mcp = slack_mcp(api=True)
     with pytest.raises(SlackError) as first:
         await mcp.web("conversations.history", channel="D0OWNSELF")
     assert getattr(first.value, "seconds", None) == 45, first.value
@@ -130,6 +200,133 @@ async def test_a_429_from_slacks_web_api_is_waited_out_and_holds_up_that_method_
     assert len(slack_here.requests) == sent, "nothing sent while Slack asked to wait"
     # (Slack: "Calls to other methods on behalf of this workspace are not restricted.")
     assert (await mcp.web("conversations.replies", channel="D0OWNSELF", ts="1.000001"))["ok"]
+
+
+def polling(store: Store, mcp: SlackMcp) -> SlackSource:
+    """The watcher on Slack's MCP server (the stand-in), polling from now."""
+    store.save_settings(Settings(slack_enabled=True))
+    store.set("slack_cursor", str(time.time()))
+    return SlackSource(store, FakeHost(store), tokens=FakeTokens(), mcp=mcp)
+
+
+async def test_one_session_of_slacks_mcp_server_serves_the_watchers_polls(
+    slack_here, slack_mcp, tmp_path
+):
+    """Each call opened a session of its own (initialize, notifications/initialized, the GET
+    stream, the call, the tools/list mcp checks its answer with, DELETE). One session serves them
+    now: opened once, kept from poll to poll, each call one request. A new token opens a new one
+    (its tools listed once, for mcp's check), the old one ended."""
+    slack = polling(Store(tmp_path / "data"), mcp := slack_mcp())
+    await slack.poll_once()
+    first = list(slack_here.requests)
+    slack_here.requests.clear()
+    await slack.poll_once()
+    await slack.poll_once()
+    calls = slack_here.requests.count("tools/call")
+    assert calls >= 2 and slack_here.requests == ["tools/call"] * calls, slack_here.requests
+    assert first.count("initialize") == 1 and "GET" not in first, first
+    mcp.token = lambda: "xoxp-new"
+    slack_here.requests.clear()
+    await mcp.call(SEARCH_TOOL, {"query": "to:me"})
+    assert slack_here.authorized == ["Bearer xoxp-test", "Bearer xoxp-new"]
+    for _ in range(100):  # (The old session ends as the new one works.)
+        if "DELETE" in slack_here.requests:
+            break
+        await asyncio.sleep(0.02)
+    assert sorted(slack_here.requests) == sorted(
+        ["DELETE", "initialize", "notifications/initialized", "tools/list", "tools/call"]
+    ), slack_here.requests
+
+
+async def test_calls_to_slack_go_one_at_a_time_on_its_one_session(slack_here, slack_mcp):
+    """Calls made at once (the owner's DM's threads, read together): one at a time, on the one
+    session."""
+    slack_here.slow = 0.2
+    mcp = slack_mcp()
+    said = await asyncio.gather(*(mcp.call(SEARCH_TOOL, {"query": f"q{n}"}) for n in range(3)))
+    assert said == [SlackHere.ANSWER] * 3
+    assert slack_here.most_busy == 1 and slack_here.requests.count("initialize") == 1
+
+
+@pytest.mark.parametrize("gone", [404, 400])
+async def test_a_session_slack_ended_is_opened_again_and_the_call_tried_once_more(
+    slack_here, slack_mcp, gone, caplog
+):
+    """Slack ended the session (expired: 404 on its id, as the MCP spec says; 400, as some
+    servers say): another is opened, and the call tried again on it, once (mcp's warning as it
+    ends the one Slack had ended, a 404 on its DELETE, not said). One that Slack ends again at
+    once is said, not tried again and again."""
+    slack_here.gone = gone
+    mcp = slack_mcp()
+    await mcp.call(SEARCH_TOOL, {"query": "to:me"})
+    slack_here.sessions.clear()  # (Slack ended it.)
+    slack_here.requests.clear()
+    assert await mcp.call(SEARCH_TOOL, {"query": "to:me"}) == SlackHere.ANSWER
+    assert slack_here.requests.count("tools/call") == 2, slack_here.requests
+    assert slack_here.requests.count("initialize") == 1, slack_here.requests
+    for _ in range(100):
+        if gone != 404 or "DELETE" in slack_here.requests:
+            break
+        await asyncio.sleep(0.02)
+    await asyncio.sleep(0.1)
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING], caplog.text
+    slack_here.ends_each = True
+    slack_here.requests.clear()
+    with pytest.raises(SlackError):
+        await mcp.call(SEARCH_TOOL, {"query": "to:me"})
+    assert slack_here.requests.count("tools/call") == 2, slack_here.requests
+
+
+async def test_a_session_whose_connection_closed_is_opened_again():
+    """The session's connection closed under it (anyio's ClosedResourceError, as mcp's streams
+    say it once its writer ended): another is opened, and the call tried again on it."""
+
+    class Closed:
+        async def call_tool(self, name, arguments):
+            raise anyio.ClosedResourceError
+
+    class Answers:
+        async def call_tool(self, name, arguments):
+            return CallToolResult(content=[TextContent(type="text", text="ok")], isError=False)
+
+    sessions = [Closed(), Answers()]
+    opened = []
+
+    @asynccontextmanager
+    async def connect():
+        opened.append(sessions[len(opened)])
+        yield opened[-1]
+
+    mcp = SlackMcp(lambda: "xoxp-test", url="http://127.0.0.1:9/mcp", api="")
+    mcp.connect = connect  # type: ignore[method-assign]
+    try:
+        assert await mcp.call(SEARCH_TOOL, {"query": "to:me"}) == "ok"
+        assert len(opened) == 2
+    finally:
+        await mcp.close()
+
+
+@pytest.mark.parametrize("delete_held", [False, True], ids=["delete-answered", "delete-held"])
+async def test_a_stop_closes_slacks_session_in_its_few_seconds_a_call_held_open_on_it(
+    slack_here, slack_mcp, tmp_path, delete_held
+):
+    """The watcher's search held open by Slack on the session it keeps (and Slack's end of that
+    session held too): the stop ends both within its few seconds, nothing of it left running."""
+    slack = polling(Store(tmp_path / "data"), mcp := slack_mcp())
+    await slack.poll_once()  # (The session opened, its first calls answered.)
+    slack_here.holding, slack_here.delete_held = True, delete_held
+    await slack.start()
+    for _ in range(250):
+        if slack_here.busy:
+            break
+        await asyncio.sleep(0.02)
+    assert slack_here.busy == 1 and slack_here.requests.count("initialize") == 1
+    began = time.monotonic()
+    await slack.stop()
+    assert time.monotonic() - began < bounded.STEP_SECONDS
+    assert slack.job and slack.job.done()
+    assert mcp.kept is None and not mcp.ending, "its session closed"
+    assert "DELETE" in slack_here.requests, "Slack told the session ended"
 
 
 class Limited(FakeSlackMcp):
