@@ -9,8 +9,9 @@ permissions:
 jobs:
   build:
     runs-on: ubuntu-latest
-    # The whole suite runs first: about 50–55 minutes on v0.1.73's release.
-    timeout-minutes: 90
+    # The whole suite runs first: about 55–75 minutes on Ubuntu (53–64 for v0.1.77–v0.1.79's
+    # releases), but one runner took over 90 (v0.1.79's first try, which timed out).
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
