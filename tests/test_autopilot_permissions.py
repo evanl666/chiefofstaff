@@ -104,6 +104,35 @@ async def test_a_slack_readers_line_that_could_carry_what_it_read_out_waits_for_
     assert entry["title"].endswith("only you can allow publishing and making things public")
 
 
+async def test_on_copilot_a_slack_readers_send_is_their_card_from_its_url_request(tmp_path):
+    """Copilot asks for the address of a line (a url request, with no command) before the line
+    itself: 0.1.80 RC1 refused it outright, with no card at all (its Copilot lane). It is the
+    line's card now, which Autopilot leaves for the owner, saying why; the check that sends
+    nothing runs."""
+    from copilot.generated.session_events import PermissionRequestUrl
+
+    harness, runtime, worker = await started(tmp_path, slack=True)
+    session = harness.session(worker)
+
+    async def url_asked(call: str, command: str, url: str) -> str | None:
+        session.emit("tool.execution_start", tool_call_id=call, tool_name="bash",
+                     arguments={"command": command})  # fmt: skip
+        await settle(runtime)
+        request = PermissionRequestUrl(intention="Run", url=url, tool_call_id=call)
+        decision = await runtime.events.on_permission(request, {"session_id": worker})
+        return decision.feedback if decision.kind == "reject" else None
+
+    assert await url_asked("c1", OWNERS_CURL, SLACK_URLS[0]) is None, "it runs"
+    refused = await url_asked("c2", SLACK_OUT, SLACK_OUT_URLS[0])
+    assert refused and "network access from a worker that can read Slack" in refused, refused
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["status"] == "pending" and card["target"]["command"] == SLACK_OUT, "theirs"
+    assert entries(runtime, "allowed") == []
+    [entry] = entries(runtime, "parked")
+    assert entry["title"].endswith("only you can allow publishing and making things public")
+
+
 async def test_autopilot_allows_a_card_for_the_owner_once_and_says_so(tmp_path):
     """A card Autopilot may allow (a worker asking first closes an issue): allowed with the
     owner's own Allow once (the worker told so, once, within half an hour), recorded, and *While

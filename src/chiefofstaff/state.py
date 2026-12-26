@@ -192,6 +192,9 @@ class SessionState:
     mcp_calls: dict[str, tuple[str, str]] = field(default_factory=dict)
     # Its calls that read, type into or stop a shell, by call id: (tool, shell id).
     shell_calls: dict[str, tuple[str, str]] = field(default_factory=dict)
+    # Its shell tool's command lines, by call id, until each call ends: what Copilot's ask for an
+    # address a line names is checked as (Events.line_of).
+    lines: dict[str, str] = field(default_factory=dict)
     # Its commands (their rows) it ran to wait for their result that were moved to the
     # background (for a message steered into its turn): no result of a task is taken while one
     # of that task's runs on (Tools.left_running).

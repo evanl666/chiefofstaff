@@ -420,6 +420,25 @@ def tool_opened_pr(output: str) -> str | None:
     return urls.pop() if len(urls) == 1 else None
 
 
+# The command lines kept of a worker's shell calls not ended yet (SessionState.lines).
+LINES_KEPT = 32
+
+
+class LineAsked:
+    """Copilot's ask for an address its call's command line names, as the line's own shell
+    ask (Events.line_of): that line, which may reach that address."""
+
+    kind = "shell"
+
+    def __init__(self, request: Any, line: str):
+        self.request = request
+        self.full_command_text = line
+        self.possible_urls = [SimpleNamespace(url=str(getattr(request, "url", "") or ""))]
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.request, name)
+
+
 class Events:
     """Turns session events into state, timeline entries, commands and usage."""
 
@@ -1147,6 +1166,10 @@ class Events:
             return
         if name in receipts.SHELL_TOOLS and isinstance(arguments, dict):
             self.record_command(row["id"], call, arguments)
+            lines = self.states[row["id"]].lines
+            lines[call] = str(arguments.get("command") or "")
+            while len(lines) > LINES_KEPT:  # (Calls that never said they ended.)
+                lines.pop(next(iter(lines)))
         elif name in receipts.SHELL_READERS | receipts.SHELL_STOPPERS:
             shell = (
                 str((arguments or {}).get("shellId") or "") if isinstance(arguments, dict) else ""
@@ -1157,6 +1180,7 @@ class Events:
         data = event.data
         sub = bool(getattr(data, "parent_tool_call_id", None))
         self.states[row["id"]].output_at.pop(getattr(data, "tool_call_id", "") or "", None)
+        self.states[row["id"]].lines.pop(getattr(data, "tool_call_id", "") or "", None)
         if not sub and self.states[row["id"]].steps.pop(
             getattr(data, "tool_call_id", "") or "", None
         ):
@@ -2255,10 +2279,30 @@ class Events:
                 return reason
         return None
 
+    def line_of(self, row: dict, request: Any) -> Any:
+        """Copilot's ask for an address that a command line of a worker that reads Slack names,
+        as that line's own ask (LineAsked): checked as the line is, by every check, on the
+        line's card, its OK the line's. Copilot asks for a line's addresses apart from the line,
+        under the same call, mostly first, with no command (0.1.80 RC1's Copilot lane, 1.0.129):
+        refused as a fetch of the web, the owner's check that sends nothing never ran there, and
+        a line that could send out was refused with no card. A fetch of no line (Copilot's fetch
+        tool) stays one, refused; another agent's asks are as they were."""
+        if (
+            getattr(request, "kind", "") != "url"
+            or row["role"] != WORKER
+            or not row["slack"]
+            or not self.runtime.on_copilot(row["id"])
+        ):
+            return request
+        call = str(getattr(request, "tool_call_id", "") or "")
+        line = self.states[row["id"]].lines.get(call) if call else None
+        return LineAsked(request, line) if line else request
+
     async def on_permission(self, request: Any, invocation: dict):
         row = self.store.find_session(self.runtime.row_id(invocation.get("session_id", "")))
         if not row:
             return PermissionDecisionReject(feedback="Unknown session.")
+        request = self.line_of(row, request)
         call = str(getattr(request, "tool_call_id", "") or "")
         if call and getattr(request, "kind", "") == "shell":
             self.states[row["id"]].asked.add(call)  # (Asked: not checked again, unasked.)
