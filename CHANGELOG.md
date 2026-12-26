@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.80 (unreleased)
+## 0.1.80 (2026-12-26)
 
 - **A worker that reads Slack no longer asks before a network check that sends nothing.** A
   status check such as `curl -s -o /dev/null -w "%{http_code}" https://slack.com/api/api.test`,
