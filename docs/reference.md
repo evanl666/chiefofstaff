@@ -2454,10 +2454,19 @@ command may reach the network when it names an address, or runs `curl`, `wget`, 
 `dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, `open`, `osascript` or `xdg-open`
 (which hand an address to your browser, outside the worker's sandbox), a command whose name a
 variable or a command's output makes (`$N`, `$(…)`), git with a remote given by a variable, an
-address, `ext::` or its own `-c` (`remote.….url`, `url.….insteadOf`), or a bash socket
-(`/dev/tcp`), in a shell's `-c`, `eval`, `find -exec`, a substitution or code a shell is fed too
-(a heredoc, `<<<`, a pipe from `echo` or `printf`, `<(…)`; code fed so that the check can't read,
-`cat s.sh | sh`, asks), whether or not its agent reports an address. What runs: `curl` or
+address, `ext::`, its own `-c` or `git config` (`remote.….url`, `url.….insteadOf`), or a bash
+socket (`/dev/tcp`), in a shell's `-c`, `eval`, `find -exec`, a substitution or code a shell is fed
+too (a heredoc, `<<<`, a pipe from `echo` or `printf`, `<(…)`; code fed so that the check can't
+read, `cat s.sh | sh`, asks), whether or not its agent reports an address. It reads the commands
+the floor reads: past the runners and launchers the floor reads past (`uv run`, `poetry run`,
+`npx`, `caffeinate`, `script`, `arch`, `flock`, `setsid`, `mise exec`, `direnv exec`…), in what
+starts a command later (`tmux`, `screen`, `watch`, `at`, `launchctl`, `crontab`, `coproc`; one
+it can't read asks), in a program's editor, pager or ssh command set for it (`GIT_EDITOR`,
+`PAGER`, `GIT_SSH_COMMAND`…) and in code a variable keeps for arithmetic or `eval`. What a
+program does on its own isn't read: an interpreter's code (`python3 -c 'import webbrowser; …'`),
+a script the worker wrote, an app that opens an address it is given; the sandbox limits the
+worker's own network, but an address handed to your browser or another app leaves through that
+app, which no text check can fully close. What runs: `curl` or
 `wget` getting an `http(s)` address written plainly (`-I`/`--head`, `-s`, `-m`, `-L`, `-w`, headers
 and cookies written out, the download to `/dev/null`, to the screen or to a plain file in its
 folder, by `-o` or by `>`, not a hidden one), `git ls-remote` or `git fetch`, `ping`, `dig`, `host`
