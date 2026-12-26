@@ -13,8 +13,14 @@
   `nc`, an address handed to your browser (`open`, `osascript`, `xdg-open`: outside the worker's
   sandbox), a command named by a variable or a command's output, code fed to a shell by `<<<`, a
   pipe or `<(…)` that reaches the network or can't be read, and git given a remote's address in
-  its own `-c`. What it types into an address itself runs: the check can't tell it from other
-  text. Not yet on Codex.
+  its own `-c`. The check reads the commands a line runs itself or through the wrappers it
+  knows (`env`, `sudo`, `xargs`, `timeout`…), and those in `sh -c`, `eval`, `find -exec`,
+  a substitution or a heredoc. It doesn't yet read what another launcher or runner starts
+  (`caffeinate`, `uv run`, `tmux`, `at`, `launchctl`…), `git config` changing a remote's address,
+  `coproc`, a program's editor, pager, browser or ssh-command variables, code a variable keeps
+  for arithmetic or `eval`, or what an interpreter or app does on its own: those run with no card
+  (see *Known limits* in `SECURITY.md`). What it types into an address itself runs: the check
+  can't tell it from other text. Not yet on Codex.
 - **A GitHub write that can't change a repository's visibility no longer counts your worker's
   repositories as public.** Once you allowed a GraphQL comment or issue whose words mention
   "visibility", or a `gh api` write Chief of Staff doesn't know (a deployment, an autolink, a

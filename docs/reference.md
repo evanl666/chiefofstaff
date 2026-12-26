@@ -2455,8 +2455,10 @@ command may reach the network when it names an address, or runs `curl`, `wget`, 
 (which hand an address to your browser, outside the worker's sandbox), a command whose name a
 variable or a command's output makes (`$N`, `$(…)`), git with a remote given by a variable, an
 address, `ext::` or its own `-c` (`remote.….url`, `url.….insteadOf`), or a bash socket
-(`/dev/tcp`), in a shell's `-c`, `eval`, `find -exec`, a substitution or code a shell is fed too
-(a heredoc, `<<<`, a pipe from `echo` or `printf`, `<(…)`; code fed so that the check can't read,
+(`/dev/tcp`), run by the line itself or behind `env`, `command`, `exec`, `nice`,
+`nohup`, `time`, `timeout`, `stdbuf`, `busybox`, `sudo`, `doas` or `xargs`, in a shell's
+`-c`, `eval`, `find -exec`, a substitution or code a shell is fed too (a heredoc,
+`<<<`, a pipe from `echo` or `printf`, `<(…)`; code fed so that the check can't read,
 `cat s.sh | sh`, asks), whether or not its agent reports an address. What runs: `curl` or
 `wget` getting an `http(s)` address written plainly (`-I`/`--head`, `-s`, `-m`, `-L`, `-w`, headers
 and cookies written out, the download to `/dev/null`, to the screen or to a plain file in its
@@ -2468,10 +2470,19 @@ redirection) to a hidden file or outside its folder, `ssh`, `scp`, `rsync`, `nc`
 ask. By design, what the worker types into an address written plainly runs: its path, query or
 host, a header, a cookie, a user agent or a git address can carry words it read in Slack, typed
 out, and the check can't tell them from any other text; their network reaches only GitHub when
-sandboxed. On Codex, Slack readers' commands aren't read for the network yet. These checks read
-commands as text, which can't be fully parsed: they are a best effort (a line too long or complex
-to check is refused, saying so; see [Known limits](../SECURITY.md#known-limits)). Protect your
-default branch on GitHub as well.
+sandboxed. On Codex, Slack readers' commands aren't read for the network yet. Elsewhere, the check
+doesn't yet read a command started through another launcher or runner (`caffeinate`, `script`,
+`arch`, `flock`, `uv run`, `poetry run`, `mise exec`, `parallel`, `tmux`, `screen`, `watch`,
+`at`, `launchctl`, `crontab`…), `git config` changing a remote's address before a push or fetch,
+`coproc`, a program's editor, pager, browser or ssh-command variables (`GIT_EDITOR`, `GH_PAGER`,
+`BROWSER`…), code a variable keeps for arithmetic or `eval`, or what an interpreter or app does
+on its own (`python3 -c 'import webbrowser…'`): those run with no card. The sandbox limits the
+worker's own network, but an address handed to your browser or another app leaves through that
+app, and what `launchctl`, `at`, `crontab`, `tmux` or `screen` start may run outside it; Autopilot
+never allows the cards that do appear. Keep *Ask first* on for workers that read Slack, and don't
+give them work that could carry secrets. These checks read commands as text, which can't be fully
+parsed: they are a best effort (a line too long or complex to check is refused, saying so; see
+[Known limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
 
 **Yolo** is on by default: workers act on their own, as in your own sessions. Choose *Ask before
 changing things* under *Workers* in Settings → General (under the choice, a line says what holds
