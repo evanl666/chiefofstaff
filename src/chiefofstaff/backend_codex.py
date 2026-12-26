@@ -3875,6 +3875,9 @@ class CodexSession:
                 commands=[],
                 possible_paths=[],
                 possible_urls=[],
+                # (No address it reaches: a Slack reader's line isn't read for the network on
+                # Codex yet, policy.slack_network.)
+                reports_addresses=False,
                 has_write_file_redirection=False,
                 can_offer_session_approval=False,
                 tool_call_id=params.get("itemId"),

