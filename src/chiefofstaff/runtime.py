@@ -7681,8 +7681,25 @@ class Runtime:
             kept = [e for e in self.credits_needed(agent) if not names & set(e["names"])]
             kept.append({"names": sorted(names), "at": time.time()})
             self.store.set(f"creditsneeded:{agent}", json.dumps(kept))
-        _, runs = self.credits_default(row, agent)
+        choice, runs = self.credits_default(row, agent)
+        if choice == "default":
+            # Its own default needs them too (Settings' model for new workers): its agent's
+            # own, named, which it never ran on (server QA's L-credits-default on 0.1.80 RC1).
+            return limit | {"default_name": self.native_default_name(agent), "default_native": True}
         return limit | {"default_name": self.agent_model_label(agent, runs)}
+
+    def native_default_name(self, agent: str) -> str:
+        """An agent's own default as its card names it, by the model it stands for now ("Opus
+        5.5 (Claude's default)"; "Claude's default" while that isn't known)."""
+        models, resolved = self.known_models(agent), self.stands_for(agent, "")
+        exact = next((m for m in models if resolved and m["id"] == resolved), None)
+        aliases = [m for m in models if m["id"] != "default" and m.get("resolved") == resolved]
+        alias = aliases[0] if resolved and aliases else None
+        name = str((exact or alias or {}).get("name") or "") or (
+            agents.model_words(resolved) if resolved else ""
+        )
+        whose = f"{agents.display(agent)}'s default"
+        return f"{name} ({whose})" if name else whose
 
     def credits_ran(self, agent: str, models: list[str]):
         """A turn ran on these models: one kept as needing usage credits no longer does (its
@@ -7710,8 +7727,8 @@ class Runtime:
     def agent_model_label(self, agent: str, model: str) -> str:
         """A model of an agent as words name it: its name as listed ("Sonnet"); its agent's own
         default ("", "default") by the model it stands for now ("Opus"), else "its default
-        model"."""
-        models = self.agent_models_cache.get(agent, (0.0, []))[1]
+        model". As its models are known (known_models: a worker's process listed them)."""
+        models = self.known_models(agent)
         if model and model != "default":
             found = next((m for m in models if m["id"] == model), None)
             return str((found or {}).get("name") or model)

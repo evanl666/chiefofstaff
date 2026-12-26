@@ -1866,6 +1866,40 @@ async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worke
         await runtime.stop()
 
 
+async def test_a_worker_whose_own_default_needs_usage_credits_is_told_where_it_switches(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Server QA's L-credits-default on 0.1.80 RC1: Settings' model for new Claude workers is
+    Fable, which Claude refuses for usage credits. A new worker on it was paused, and its card
+    said "Switch this worker back to its default model", which for that worker is Fable, while
+    its one click went to Claude's own default. It names that model now, and goes on there."""
+    monkeypatch.setenv("FAKE_CLAUDE_CREDITS", "fable")
+    monkeypatch.setenv("FAKE_CLAUDE_DEFAULT", "claude-opus-5-5")
+    monkeypatch.setattr(backend_claude, "LISTED", {})  # (Its models as this stand-in lists them.)
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True, "model": "fable"}})
+        made = await spawn_on(harness, runtime, title="Fix it", agent="claude",
+                              instructions="Report done: Fixed it.")  # fmt: skip
+        worker, task = made["session_id"], made["task_id"]
+        await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
+        await until(lambda: harness.store.session(worker)["status"] == "idle")
+        paused = runtime.task_actions.view(runtime.tasks.get(task))["paused"]
+        assert paused["default_name"] == "Opus 5.5 (Claude's default)"  # (Switch to <it>.)
+        assert paused["line"] == (
+            "Fable 5.2 requires usage credits, which your organization has turned off. Switch "
+            "this worker to Opus 5.5 (Claude's default), or turn on usage credits."
+        )
+        await runtime.task_actions.default_model(task)
+        assert runtime.agent_choice(worker).get("model") == "default"
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+        working = {"working", "queued", "starting"}
+        await until(lambda: harness.store.session(worker)["status"] not in working, 30)
+        assert harness.store.get(f"stopped:{task}") is None, "not refused there"
+    finally:
+        await runtime.stop()
+
+
 # A frame rejected naming no plan window, its plan's windows all allowing (the owner's report,
 # 0.1.79, 12-25), its reset 6 days out.
 def unnamed_refusal(now: int) -> dict:

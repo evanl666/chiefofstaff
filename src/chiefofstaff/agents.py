@@ -853,10 +853,12 @@ def credits_line(facts: dict) -> str:
     title = " ".join(str(facts.get("title") or "").split()).rstrip(".")[:120]
     reason = str(facts.get("reason") or "")
     back = str(facts.get("default_name") or "its default model")
+    # (Its own default needing credits too: its agent's own, which it never ran on: L-credits.)
+    to = "to" if facts.get("default_native") else "back to"
     remedy = "buy usage credits" if reason == "out_of_credits" else "turn on usage credits"
     return (
         f"{title or f'{model} needs usage credits'}{CREDITS_OFF.get(reason, '')}. Switch this "
-        f"worker back to {back}, or {remedy}."
+        f"worker {to} {back}, or {remedy}."
     )
 
 
@@ -927,7 +929,7 @@ def pause_facts(limit: Any, name: str) -> dict:
     limit = limit if isinstance(limit, dict) else {}
     resets = limit.get("resets_at")
     if credits_refused(limit):
-        said = ("model", "model_name", "title", "reason", "default_name")
+        said = ("model", "model_name", "title", "reason", "default_name", "default_native")
         return {
             "agent": name, "resets_at": 0, "rate": False, "refused": CREDITS,
             **{key: str(limit[key]) for key in said if limit.get(key)},
