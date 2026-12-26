@@ -463,13 +463,16 @@ class Autopilot(Answers, Results, Permissions):
         return stopped, turns
 
     async def end(self, run: dict, *, by: str, at_its_time: bool):
-        """The run's end: its `ended` entry, the head kept, the summary card, the Router told."""
+        """The run's end: its `ended` entry, the head kept, the summary card, the Router told; an
+        Allow once it gave that wasn't used yet taken back, as Stop takes it back (0.1.80 RC2,
+        QA's L-timed: one ran after its run ended at its time)."""
         self.abandon()
         with self.store.transaction():
             if not self.book.move_run(
                 run["id"], (ON, STOPPING), state=ENDED, ended_at=now(), ended_by=by
             ):
                 return
+            taken = take_back_oks(self.store, self.book)
             actions, _ = self.counted(run["id"])
             entry = self.book.append(
                 run["id"],
@@ -480,6 +483,8 @@ class Autopilot(Answers, Results, Permissions):
                 payload={"actions": actions},
             )
             self.book.queue(run["id"], entry["id"], "summary", {}, self.book.generation())
+        for card in taken:
+            self.runtime.approvals.taken_back(card)
         self.book.keep_head()
         self.tidy()
         if actions:

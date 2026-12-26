@@ -30,6 +30,7 @@ from .delivery import OFFLINE, digest, owner_pick
 from .envelope import SWITCHED, from_owner, news_tasks, tasks_named, wrap
 from .policy import (
     CREATED_PR_URL,
+    MERGES_HELD,
     MERGING_ASKS,
     MOVE_UNREAD,
     MOVE_UNREAD_SAID,
@@ -1932,9 +1933,13 @@ class Events:
         A check that may ask git (a push's branch) runs aside, as denial's."""
         if owners and not OWNERS_ONLY.get():
             token = OWNERS_ONLY.set(True)
+            # (A worker that asks first: a merge is the owner's, by any route, as Ask first
+            # holds it: 0.1.80 RC2, QA's B-1.)
+            merges = MERGES_HELD.set(not self.runtime.yolo(row))
             try:
                 return await self.floor(row, request, lifted, record=record)
             finally:
+                MERGES_HELD.reset(merges)
                 OWNERS_ONLY.reset(token)
         if row["role"] != WORKER:
             return None

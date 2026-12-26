@@ -1252,14 +1252,17 @@ and the sidebar *Autopilot until 6:00 PM*.
   a stopped task waits for you. Its OK lets through only what Autopilot may allow, however the
   command reads when it runs. The permissions that protect you wait for you,
   saying why (*Set aside: only you can allow pushes to a default branch and force pushes*): a
-  push to a default branch or a force push; anything posted as you (a comment, reply, review or
-  approval, on GitHub or Slack), or taken off an issue but its labels and milestones (a
-  reaction); deleting a repository; your tokens and credentials (secrets, keys, gh's sign-in,
-  what GitHub Actions may do with its token); your own files and work (your checkouts, your home
-  folder's dotfiles, anything outside the worker's folders, another PR's branch deleted as it
-  closes); publishing and making something public (a release in a public repository, a
-  repository made public, a package, a gist, what a worker that reads Slack could send out);
-  deleting your home folder and the like on your computer; and what Chief of Staff can't read.
+  push to a default branch or a force push, and a PR's merge by a worker that asks first (by
+  `gh pr merge`, GitHub's API or its MCP server: it lands on the PR's base); anything posted as
+  you (a comment, reply, review or approval, on GitHub or Slack), or taken off an issue but its
+  labels and milestones (a reaction); deleting a repository; your tokens and credentials
+  (secrets, keys, gh's sign-in, what GitHub Actions may do with its token); your own files and
+  work (your checkouts, your home folder's dotfiles, anything outside the worker's folders,
+  another PR's branch deleted as it closes); publishing and making something public (a release
+  in a public repository, a repository made public, a package, a gist, what a worker that reads
+  Slack could send out, Actions variables of an organization or an environment or shown to other
+  repositories: a repository's own it allows); deleting your home folder and the like on your
+  computer, and any command run with `sudo`; and what Chief of Staff can't read.
   So does a command whose line holds
   one of them anywhere, a card from before Autopilot could read it, and every card once today's
   credits are used. What the floor refuses outright (your credentials printed, a line it can't
@@ -1309,7 +1312,9 @@ when one carries its work) stop, their tasks waiting with *Go on*, and what it w
 checking is yours again (a card it was judging is drawn for you; an answer that hadn't gone out
 yet comes back under *Needs you*, saying so). An *Allow once* it gave that its worker hasn't used
 yet is withdrawn: its card comes back under *Needs you*, saying so, and the worker's run of it is
-refused until you allow it. A command already running on its OK runs on.
+refused until you allow it. A command already running on its OK runs on. A run that ends at its
+time (or that Chief of Staff, starting, finds past it) takes back such an *Allow once* the same
+way.
 
 **Spend.** *Credits a day* is a daily limit on what Autopilot spends. Its judge and the turns it
 starts count against it, each turn once it ends (Copilot's credits as Copilot counts them; on

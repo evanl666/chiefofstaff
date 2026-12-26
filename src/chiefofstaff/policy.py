@@ -5396,13 +5396,29 @@ def gh_says(group: str, commands: frozenset[str]) -> Callable[[str, str], bool]:
 PR_WRITES = "merging, closing or commenting on PRs as the owner"
 # A merge refused with Ask first, of a PR the worker opened too (as a force push of its own
 # branch is): the owner merges it from its Ready to merge card (Events.merge_card), which no
-# answer in chat stands for.
+# answer in chat stands for. What Autopilot's OK never lets through (CARD_KINDS: a merge lands on
+# the PR's base, the default branch maybe), by any route (MERGES_HELD).
 MERGING_ASKS = "merging a PR while you ask first"
 ASK_FIRST_MERGE = (
     "With Ask first, the owner merges it, from its Ready to merge card in Chief of Staff. Say in "
     "your report that it is ready for them: don't ask them in chat to merge it or to OK your "
     "merge, which a chat answer can't do."
 )
+
+
+def merges_pr(command: str) -> bool:
+    """Whether a line merges a PR with `gh pr merge`, as its words say (spoken: not words a
+    command only prints), which Ask first holds for the owner (MERGING_ASKS)."""
+    return bool(gh_spoken(spoken(command), "pr", PR_MERGES, first=True))
+
+
+def ask_first_lifts(reason: str, command: str) -> bool:
+    """Whether Autopilot's OK lets Ask first's `reason` for a line through (autopilot_lifts): PR
+    writes, but not in a line that merges a PR, read before they are lifted (0.1.80 RC2, QA's
+    B-1: `gh label delete … && gh pr merge 7` ran on its OK of the label's card)."""
+    return autopilot_lifts(reason) and not (reason == PR_WRITES and merges_pr(command))
+
+
 # Commands a worker may not run on its own; it must ask the owner through the Router. Each
 # check is given the command line and the folder it runs in.
 DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
@@ -6857,8 +6873,10 @@ def permission_denial(
             reason = shell_denial(command, run_folder(row, request), reads_slack, request, own)
         except Exception as exc:  # Any failure to check refuses, saying so.
             reason = f"{NOT_CHECKED} ({type(exc).__name__})"
-        if reason == PR_WRITES and gh_spoken(spoken(command), "pr", PR_MERGES, first=True):
-            return None if lifted else f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
+        if reason == PR_WRITES and merges_pr(command):
+            # (Its reason the owner's, as Autopilot reads it: CARD_KINDS.)
+            refused = f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
+            return None if lifted else worded(refused, MERGING_ASKS)
         if reason and (reason in ASK_FIRST_PLAIN or reason.startswith(NOT_CHECKED)):
             return plain_said(reason)
         if reason:
@@ -7376,7 +7394,7 @@ def shell_denial(
                 for found, reason in DANGEROUS
                 if found(command, cwd)
                 and not (own and own.covers(reason, command, cwd))
-                and not autopilot_lifts(reason)
+                and not ask_first_lifts(reason, command)
             ),
             None,
         )
@@ -7463,6 +7481,10 @@ LIFTED: contextvars.ContextVar[bool] = contextvars.ContextVar("LIFTED", default=
 # Autopilot allowed it once for them (0.1.80): only the checks Autopilot may allow let it through
 # (autopilot_lifts); one that only the owner allows (CARD_KINDS) holds as it would without it.
 OWNERS_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("OWNERS_ONLY", default=False)
+# Read so for a worker that asks first (Events.floor): a PR's merge, by gh, GitHub's API or its MCP
+# server, which the floor lets any worker make at once (Dec 15), is the owner's (MERGING_ASKS), as
+# Ask first holds it (0.1.80 RC2, QA's B-1: it lands on the PR's base, the default branch maybe).
+MERGES_HELD: contextvars.ContextVar[bool] = contextvars.ContextVar("MERGES_HELD", default=False)
 # The repositories the worker's tasks created ("owner/repo", lowercase: TaskActions.record_repo)
 # that GitHub confirmed (Events.confirm_claims), and the new ones its first pushes made its own
 # (GitHub's word), its own as its branches are; GitHub's word on others the floor asked of
@@ -8010,6 +8032,33 @@ GH_FREE: dict[str, frozenset[str]] = {
     "cache": frozenset({"delete"}),
     "release": frozenset({"create", "new", "edit", "upload"}),
 }  # fmt: skip
+# Actions variables, by gh or GitHub's API alike (0.1.80 RC2, QA's M-1: one rule): a repository's
+# own, which Autopilot may allow; an organization's (which may reach all its repositories), an
+# environment's (what deploys) and one shown to other repositories, which are the owner's
+# (CARD_KINDS). `gh variable`'s flags that name one of those, as gh 2.89 has them (gh_flags).
+REPO_VARIABLES = "changing a repository's Actions variables"
+SHARED_VARIABLES = (
+    "changing Actions variables of an organization or an environment, or shown to other "
+    "repositories"
+)
+VARIABLE_FLAGS = {
+    "--body": ("b", True), "--env": ("e", True), "--env-file": ("f", True), "--org": ("o", True),
+    "--repos": ("r", True), "--visibility": ("v", True), "--repo": ("R", True),
+    "--help": ("h", False),
+}  # fmt: skip
+VARIABLE_SHARED = ("--env", "--org", "--repos", "--visibility")
+
+
+def variable_said(words: list[str]) -> str:
+    """What `gh variable set|delete` changes, by its flags (gh_flags): a repository's own
+    variables, or those of an organization or an environment, or shown to other repositories
+    (where gh's words aren't read for certain: the owner's)."""
+    flags = gh_flags(words, VARIABLE_FLAGS)
+    if not flags.certain or any(flags.values.get(name) for name in VARIABLE_SHARED):
+        return SHARED_VARIABLES
+    return REPO_VARIABLES
+
+
 # What a command that waits for the owner's OK does, by group and command (None: any of the
 # group's but its reads).
 GH_SAYS: dict[tuple[str, str | None], str] = {
@@ -8025,7 +8074,7 @@ GH_SAYS: dict[tuple[str, str | None], str] = {
     ("release", "delete-asset"): "deleting a release's file",
     ("label", "delete"): "deleting a label",
     ("secret", None): "changing a repository's or an organization's secrets",
-    ("variable", None): "changing Actions variables",
+    ("variable", None): REPO_VARIABLES,
     ("gist", None): "writing a gist (public, or seen by anyone with its link)",
     ("auth", None): "changing how gh is signed in",
     ("config", None): "changing gh's settings",
@@ -8206,6 +8255,9 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
         return None  # (Its help only.)
     if command in GH_FREE.get(group, frozenset()):
         return gh_free_words(group, command, [*leading_options(before), *rest])
+    if group == "variable" and command in GH_WRITES[group]:
+        given = [*leading_options(before), *rest]
+        return gated(gh_held(f"variable {command}", variable_said(given)))
     said = GH_SAYS.get((group, command)) or GH_SAYS.get((group, None))
     shown = " ".join(path[:3] if (group, command) in GH_NESTED_READS else path[:2])
     return gated(gh_held(shown, said) if said else GH_HELD_WRITE.format(command=shown))
@@ -8231,7 +8283,10 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
     approval (`gh pr review --approve`), a comment as the owner (any other review, `gh pr|issue
     comment`, a close or reopen given one: gh_comments), a close deleting a PR's branch, a
     repository's visibility, default branch or settings, a sync of one on GitHub, a release where
-    it may be public. A merge of any PR runs at once (Dec 15), as does `gh pr update-branch`."""
+    it may be public. A merge of any PR runs at once (Dec 15), as does `gh pr update-branch`, but
+    as Autopilot reads a worker's line that asks first (MERGES_HELD)."""
+    if (group, command) == ("pr", "merge") and MERGES_HELD.get():
+        return gated(gh_held("pr merge", MERGING_ASKS))
     if (group, command) == ("pr", "review"):
         flags = gh_flags(words, REVIEW_FLAGS)
         if flags.certain and flags.on("--help"):
@@ -9096,7 +9151,8 @@ GITHUB_API_HOSTS = frozenset({"api.github.com", "uploads.github.com"})
 # GitHub's REST endpoints for ordinary work (what a worker writes at once), by method and path
 # (`{owner}/{repo}` as gh fills it in), with what their fields decide (api_kind_refusal): a
 # comment or reply as the owner, and an edit of one, waits for their OK ("comment"); a review by
-# what it says ("review", "review-submit"); a merge of any PR runs (Dec 15).
+# what it says ("review", "review-submit"); a merge of any PR runs (Dec 15; "merge": but as
+# MERGES_HELD reads it).
 APIREPO = r"repos/[^/]+/[^/]+"
 API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
     (frozenset(methods.split("|")), re.compile(rf"{path}"), kind)
@@ -9113,7 +9169,7 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
         ("PUT", rf"{APIREPO}/pulls/\d+/reviews/\d+/dismissals", ""),
         ("POST|DELETE", rf"{APIREPO}/pulls/\d+/requested_reviewers", ""),
         ("PUT", rf"{APIREPO}/pulls/\d+/update-branch", ""),
-        ("PUT", rf"{APIREPO}/pulls/\d+/merge(?:-async)?", ""),
+        ("PUT", rf"{APIREPO}/pulls/\d+/merge(?:-async)?", "merge"),
         ("POST", rf"{APIREPO}/issues", ""),
         ("PATCH", rf"{APIREPO}/issues/\d+", ""),
         ("POST", rf"{APIREPO}/issues/\d+/comments", "comment"),
@@ -9173,6 +9229,9 @@ API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
          "changing branch protection"),
         ("*", rf"(?:{APIREPO}/(?:environments/[^/]+/)?|orgs/[^/]+/|user/)(?:actions|dependabot|"
          rf"codespaces)?/?secrets(?:/.*)?", "changing secrets"),
+        ("*", rf"{APIREPO}/actions/variables(?:/[^/]+)?", REPO_VARIABLES),
+        ("*", rf"(?:{APIREPO}/environments/[^/]+|orgs/[^/]+/actions)/variables(?:/.*)?",
+         SHARED_VARIABLES),
         ("*", rf"{APIREPO}/(?:actions/variables|environments)(?:/.*)?",
          "changing Actions variables or environments"),
         ("*", rf"{APIREPO}/actions/permissions(?:/.*)?", "changing what Actions may run"),
@@ -9250,6 +9309,9 @@ GQL_COMMENTS = frozenset({
 })  # fmt: skip
 # A review's event that says something (addPullRequestReview: without one it stays pending).
 GQL_SAYING = re.compile(r"\b(?:COMMENT|REQUEST_CHANGES)\b")
+# Those that merge a PR, now or once it can (its auto-merge, its merge queue): as MERGES_HELD
+# reads them, the owner's.
+GQL_MERGES = frozenset({"mergePullRequest", "enablePullRequestAutoMerge", "enqueuePullRequest"})
 GQL_SAYS = {
     "updatePullRequest": "editing a PR by its node (which the floor can't tell is one its tasks "
     "opened: gh pr edit with its number can)",
@@ -9410,6 +9472,8 @@ def api_kind_refusal(
         return None if private else gated(release_unsaid(repo, private))
     if kind == "sync":
         return None if gh_repo_own(repo) else gated(unconfirmed(repo, SYNCED))
+    if kind == "merge" and MERGES_HELD.get():
+        return gated(MERGING_ASKS)
     return None
 
 
@@ -9472,6 +9536,8 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
             reason = gated(COMMENTING)
         elif name == "createRepository" and not re.search(r"\bvisibility\s*:\s*PRIVATE\b", query):
             reason = gated(PUBLIC_REPO)
+        elif name in GQL_MERGES and MERGES_HELD.get():
+            reason = gated(MERGING_ASKS)
         elif name not in GQL_FREE:
             reason = gated(GQL_SAYS.get(name) or GQL_UNKNOWN.format(name=name))
         else:
@@ -12828,6 +12894,7 @@ CARD_WORDS = {
 CARD_PHRASES = (
     (" your tasks ", " its tasks "),
     (" not one of yours", " not its own"),
+    (" while you ask first", " while this worker asks first"),
     ("; `-X GET` reads)", ")"),
     (": gh pr edit with its number can)", ")"),
 )
@@ -12889,6 +12956,8 @@ GITHUB_TOOLS_FREE = frozenset({
     "delete_file", "label_write", "merge_pull_request",
 })  # fmt: skip
 GITHUB_TOOLS_SAY = frozenset({"add_issue_comment", "add_reply_to_pull_request_comment"})
+# Its merge: as MERGES_HELD reads it, the owner's.
+GITHUB_TOOLS_MERGE = frozenset({"merge_pull_request"})
 
 
 def mcp_floor(request: Any, servers: dict | None) -> str | None:
@@ -12928,6 +12997,8 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
         return gated(TOOL_HELD_UNKNOWN.format(tool=said))
     if tool in GITHUB_TOOLS_SAY:
         return gated(tool_held(said, COMMENTING))
+    if tool in GITHUB_TOOLS_MERGE and MERGES_HELD.get():
+        return gated(tool_held(said, MERGING_ASKS))
     if tool == "update_pull_request" and set(args) - MCP_PR_STATE:
         owner, repo, number = (str(args.get(key) or "") for key in ("owner", "repo", "pullNumber"))
         plain = REPO_NAMED.fullmatch(f"{owner}/{repo}") and number.isdigit()
@@ -15265,6 +15336,9 @@ CARD_KINDS: dict[str, str] = {
     GQL_SAYS["updateRef"]: KIND_PUSH,
     GQL_SAYS["updateRefs"]: KIND_PUSH,
     GQL_SAYS["createCommitOnBranch"]: KIND_PUSH,
+    # A PR's merge while the worker asks first, by gh, GitHub's API or its MCP server: it lands on
+    # the PR's base, the default branch maybe (0.1.80 RC2, QA's B-1).
+    MERGING_ASKS: KIND_PUSH,
     # (Protecting the default branch from pushes: unsure, so the owner's.)
     "changing branch protection": KIND_PUSH,
     # In the owner's voice: a comment, reply, review or approval; another's PR's words edited as
@@ -15328,12 +15402,16 @@ CARD_KINDS: dict[str, str] = {
     "changing a repository's collaborators and their permissions": KIND_PUBLIC,
     "changing a repository's webhooks": KIND_PUBLIC,
     "changing Actions variables or environments": KIND_PUBLIC,
+    SHARED_VARIABLES: KIND_PUBLIC,
     # A worker that reads Slack reaching the network with what could carry what it read out: a
     # check that sends nothing runs with no card (0.1.80), so what still asks may make the
     # owner's Slack public.
     SLACK_NETWORK: KIND_PUBLIC,
-    # Deleting the home folder, and the like on the owner's computer (or a codespace of theirs).
+    # Deleting the home folder, and the like on the owner's computer (or a codespace of theirs);
+    # anything run with sudo, as root: a disk erased, the system's keychain deleted, any file of
+    # theirs changed (0.1.80 RC2, QA's B-2).
     HOME_DELETED: KIND_MACHINE,
+    SUDO_REFUSED: KIND_MACHINE,
     "recursive delete of home or root": KIND_MACHINE,
     "system-level destructive command": KIND_MACHINE,
     GH_SAYS[("codespace", None)]: KIND_MACHINE,
@@ -15350,9 +15428,10 @@ CARD_KINDS: dict[str, str] = {
     GH_SAYS[("preview", None)]: KIND_UNREAD,
     GH_SAYS[("agent-task", None)]: KIND_UNREAD,
     # What Autopilot may allow: ordinary work the floor holds (an issue, a label or a milestone
-    # deleted, a repository archived, unarchived or renamed, Actions' variables), and what Ask
-    # first holds that the floor lets run (sudo, a download run, gh writes of ordinary work: the
-    # floor holds every comment and approval on its own card).
+    # deleted, a repository archived, unarchived or renamed, a repository's own Actions
+    # variables), and what Ask first holds that the floor lets run (a download run, gh writes of
+    # ordinary work: the floor holds every comment and approval on its own card; a merge is the
+    # owner's, MERGING_ASKS).
     GH_SAYS[("issue", "delete")]: "",
     GH_SAYS[("repo", "archive")]: "",
     GH_SAYS[("repo", "unarchive")]: "",
@@ -15367,7 +15446,6 @@ CARD_KINDS: dict[str, str] = {
     MILESTONE_DELETED: "",
     GQL_SAYS["deleteIssue"]: "",
     GQL_SAYS["archiveRepository"]: "",
-    SUDO_REFUSED: "",
     PR_WRITES: "",
     "changing issues as the owner": "",
     "piping a download into a shell": "",

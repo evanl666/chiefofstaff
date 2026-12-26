@@ -15,9 +15,10 @@ why, and *While you were away* lists it with what it left them.
   allow let through). Its OK lets through only that, wherever it is used (Events.on_permission).
 - **What it keeps**: one `allowed` entry per command it allowed (the worker, the command, the
   card's reason), one `parked` entry per card it left (why), in its record.
-- **Stop takes back what wasn't used** (take_back_oks): an OK it gave that its worker hasn't
-  used yet is withdrawn, its card the owner's again (so before a downgrade: an earlier version
-  reads any OK as the owner's own). A command that ran on its OK, or runs, isn't touched here."""
+- **Stop, and any end of its run, take back what wasn't used** (take_back_oks): an OK it gave
+  that its worker hasn't used yet is withdrawn, its card the owner's again (so before a
+  downgrade: an earlier version reads any OK as the owner's own). A command that ran on its OK,
+  or runs, isn't touched here."""
 
 from __future__ import annotations
 

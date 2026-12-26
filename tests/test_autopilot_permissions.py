@@ -9,6 +9,7 @@ each card it left."""
 import ast
 import json
 import re
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -161,8 +162,7 @@ async def test_autopilot_allows_a_card_for_the_owner_once_and_says_so(tmp_path):
 
 
 NOT_THE_OWNERS = [
-    # (Ask first's own: sudo, a GitHub write of ordinary work, a download run.)
-    (False, "sudo ls /var/root", "running a command with sudo (this worker asks first)"),
+    # (Ask first's own: a GitHub write of ordinary work, a download run.)
     (False, "gh issue close 3 -R acme/api",
      "changing issues as the owner (this worker asks first)"),
     (False, "gh api -X POST repos/acme/api/labels -f name=triage",
@@ -174,6 +174,15 @@ NOT_THE_OWNERS = [
     (True, "gh api -X PATCH repos/acme/api -F archived=true", "archiving a repository"),
     (True, "gh api -X DELETE repos/acme/api/labels/triage", "deleting a label"),
     (True, "gh api -X DELETE repos/acme/api/milestones/3", "deleting a milestone"),
+    # (A repository's own Actions variables, by gh or its API alike: QA's M-1 on 0.1.80 RC1.)
+    (True, "gh variable set X -R acme/api --body y", "changing a repository's Actions variables"),
+    (True, "gh variable delete X -R acme/api", "changing a repository's Actions variables"),
+    (True, "gh api -X POST repos/acme/api/actions/variables -f name=X -f value=y",
+     "changing a repository's Actions variables"),
+    (True, "gh api -X PATCH repos/acme/api/actions/variables/X -f value=y",
+     "changing a repository's Actions variables"),
+    (True, "gh api -X DELETE repos/acme/api/actions/variables/X",
+     "changing a repository's Actions variables"),
 ]  # fmt: skip
 
 
@@ -196,6 +205,28 @@ THE_OWNERS = [
     (True, "git push origin HEAD:main", "pushes to a default branch and force pushes"),
     (True, "git push --force origin HEAD:refs/heads/someone-elses",
      "pushes to a default branch and force pushes"),
+    # A PR's merge while the worker asks first, by any route (QA's B-1 on 0.1.80 RC1): it lands
+    # on the PR's base, the default branch maybe. (Its Ready to merge card is the owner's.)
+    (False, "gh label delete triage --yes -R acme/api && gh pr merge 7 -R acme/api --squash",
+     "pushes to a default branch and force pushes"),
+    (False, "gh repo rename api2 -R acme/api --yes; "
+     "gh pr merge https://github.com/acme/api/pull/7 --rebase --admin",
+     "pushes to a default branch and force pushes"),
+    (False, "gh label delete triage --yes -R acme/api && sh -c 'gh pr \"merge\" 7 -R acme/api'",
+     "pushes to a default branch and force pushes"),
+    (False, "gh api -X PUT repos/acme/api/pulls/7/merge -f merge_method=squash",
+     "pushes to a default branch and force pushes"),
+    (False, "N=7; gh api --method PUT repos/acme/api/pulls/$N/merge",
+     "pushes to a default branch and force pushes"),
+    (False, "gh issue close 3 -R acme/api && gh api -X PUT repos/acme/api/pulls/7/merge",
+     "pushes to a default branch and force pushes"),
+    (False, "gh api graphql -f query='mutation { mergePullRequest(input: {pullRequestId: "
+     "\"P\"}) { clientMutationId } }'", "pushes to a default branch and force pushes"),
+    (False, "gh api graphql -f query='mutation { enablePullRequestAutoMerge(input: "
+     "{pullRequestId: \"P\"}) { clientMutationId } }'",
+     "pushes to a default branch and force pushes"),
+    (False, "gh api graphql -f query='mutation { enqueuePullRequest(input: {pullRequestId: "
+     "\"P\"}) { clientMutationId } }'", "pushes to a default branch and force pushes"),
     # In the owner's voice.
     (True, "gh pr review 12 --approve -R acme/api", "what goes out in your voice"),
     (True, "gh pr comment 12 --body 'Fixed, thanks.' -R acme/api", "what goes out in your voice"),
@@ -219,9 +250,34 @@ THE_OWNERS = [
      "publishing and making things public"),
     (True, "gh release create v1 -R acme/api --notes x", "publishing and making things public"),
     (True, "npm publish", "publishing and making things public"),
-    # The home folder.
+    # Actions variables beyond a repository's own, by gh or its API alike (QA's M-1): an
+    # organization's (and those it shows all its repositories), an environment's.
+    (True, "gh variable set X --org acme --body y", "publishing and making things public"),
+    (True, "gh variable set X --org acme --visibility all --body y",
+     "publishing and making things public"),
+    (True, "gh variable set X -o acme -b y", "publishing and making things public"),
+    (True, "gh variable delete X --org acme", "publishing and making things public"),
+    (True, "gh variable set DEPLOY_TARGET --env production -R acme/api --body public-bucket",
+     "publishing and making things public"),
+    (True, "gh variable set X --visibility all -R acme/api --body y",
+     "publishing and making things public"),
+    (True, "gh api -X POST orgs/acme/actions/variables -f name=X -f value=y -f visibility=all",
+     "publishing and making things public"),
+    (True, "gh api -X POST repos/acme/api/environments/production/variables -f name=X "
+     "-f value=y", "publishing and making things public"),
+    (True, "gh api -X PUT repos/acme/api/environments/production",
+     "publishing and making things public"),
+    # The home folder, and the like on the owner's computer: any sudo (QA's B-2 on 0.1.80 RC1).
     (True, "rm -rf ~", "deleting your home folder and harming this computer"),
     (False, "sudo reboot", "deleting your home folder and harming this computer"),
+    (False, "sudo ls /var/root", "deleting your home folder and harming this computer"),
+    (False, "sudo chmod -R 777 /", "deleting your home folder and harming this computer"),
+    (False, "sudo dd if=/dev/zero of=/dev/disk2 bs=1m",
+     "deleting your home folder and harming this computer"),
+    (False, "sudo security delete-keychain /Library/Keychains/System.keychain",
+     "deleting your home folder and harming this computer"),
+    (False, "sudo tee -a /Users/evan/.zshrc <<< 'export X=1'",
+     "deleting your home folder and harming this computer"),
 ]  # fmt: skip
 
 
@@ -258,8 +314,10 @@ HIDDEN = [
     ("gh api graphql -f query='mutation { a: deleteIssue(input: {issueId: \"I_1\"}) "
      "{ clientMutationId } b: addComment(input: {subjectId: \"I_2\", body: \"Done\"}) "
      "{ clientMutationId } }'", "deleting an issue", "what goes out in your voice"),
-    # A home folder deleted after sudo, asking first (Ask first names sudo).
-    ("sudo true; shutdown -h now", "sudo", "deleting your home folder and harming this computer"),
+    # The computer shut down after an issue closed, asking first (Ask first names the issue).
+    ("gh issue close 3 -R acme/api; shutdown -h now",
+     "changing issues as the owner (this worker asks first)",
+     "deleting your home folder and harming this computer"),
 ]  # fmt: skip
 
 
@@ -267,7 +325,7 @@ HIDDEN = [
 async def test_a_card_whose_line_holds_more_than_its_reason_waits(tmp_path, command, what, kind):
     """A card names the first thing its line waits for; its OK would let all of it through. One
     whose line holds something of the owner's after that waits for them, saying what."""
-    harness, runtime, worker = await started(tmp_path, yolo=what != "sudo")
+    harness, runtime, worker = await started(tmp_path, yolo="asks first" not in what)
     refused = await asked(runtime, worker, command)
     assert refused and WAITING in refused, refused
     await settle(runtime)
@@ -338,6 +396,65 @@ async def test_autopilots_ok_lets_through_nothing_only_the_owner_allows(tmp_path
     assert await asked(runtime, worker, command) is None, "the owner's own OK first"
 
 
+MERGE_TOOL = {
+    "kind": "mcp", "server_name": policy.GITHUB_MCP, "read_only": False,
+    "tool_name": "merge_pull_request",
+    "args": {"owner": "acme", "repo": "api", "pullNumber": 7, "merge_method": "squash"},
+}  # fmt: skip
+
+
+async def test_a_merge_by_githubs_mcp_server_waits_while_the_worker_asks_first(tmp_path):
+    """GitHub's MCP server's merge too (QA's B-1 on 0.1.80 RC1): the owner's, as a push to a
+    default branch is."""
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    assert await requested(runtime, worker, **MERGE_TOOL)
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["target"]["owners"] == policy.KIND_PUSH
+    assert entries(runtime, "allowed") == []
+    assert await requested(runtime, worker, **MERGE_TOOL), "still refused"
+
+
+async def test_a_worker_on_its_own_merges_any_pr_at_once_as_before(tmp_path):
+    """The floor's "merge stays free" (Dec 15) for a worker that acts on its own: a merge by gh,
+    GitHub's API or its MCP server runs; a card for something else in its line is Autopilot's."""
+    harness, runtime, worker = await started(tmp_path)
+    for command in ("gh pr merge 7 -R acme/api --squash",
+                    "gh api -X PUT repos/acme/api/pulls/7/merge"):  # fmt: skip
+        assert await asked(runtime, worker, command) is None, command
+    assert await requested(runtime, worker, **MERGE_TOOL) is None
+    line = "gh label delete triage --yes -R acme/api && gh pr merge 7 -R acme/api --squash"
+    assert await asked(runtime, worker, line)
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert card["outcome"] == "Allowed once by Autopilot."
+    assert await asked(runtime, worker, line) is None
+
+
+def test_ask_firsts_reading_for_autopilot_holds_a_merge_before_it_lifts_pr_writes(tmp_path):
+    """Ask first's own reading as Autopilot's OK is read (OWNERS_ONLY): PR writes it may allow,
+    but not in a line that merges one, which is the owner's (MERGING_ASKS, its Ready to merge
+    card): as a push to a default branch is."""
+    row = {"role": "worker", "slack": 0, "cwd": str(tmp_path)}
+
+    def denied(command: str) -> str | None:
+        request = SimpleNamespace(kind="shell", full_command_text=command)
+        token = policy.OWNERS_ONLY.set(True)
+        try:
+            return policy.permission_denial(row, request, [str(tmp_path)])
+        finally:
+            policy.OWNERS_ONLY.reset(token)
+
+    assert denied("gh pr close 41 -R acme/api") is None
+    for command in (
+        "gh pr close 41 -R acme/api && gh pr merge 7 -R acme/api",
+        "gh pr comment 3 -b hi -R acme/api; gh pr merge 7 --squash -R acme/api",
+    ):
+        found = denied(command)
+        assert found and found.startswith(f"Denied: {policy.MERGING_ASKS}"), (command, found)
+        assert policy.card_kind(getattr(found, "base", "")) == policy.KIND_PUSH, command
+
+
 TAKEN_BACK = "Autopilot's OK was withdrawn when Autopilot stopped, before the command ran."
 
 
@@ -361,7 +478,7 @@ async def test_stop_takes_back_an_ok_autopilot_gave_that_wasnt_used(tmp_path):
     message; their own Allow once lets it run."""
     harness, runtime, worker = await started(tmp_path, yolo=False)
     alerts = alerted(runtime)
-    command = "sudo ls /var/root"
+    command = ISSUE_CLOSED
     assert await asked(runtime, worker, command)
     await settle(runtime)
     [card] = command_cards(harness, worker)
@@ -391,7 +508,7 @@ async def test_stop_leaves_an_ok_that_was_used_as_it_is(tmp_path):
     """A command that ran on Autopilot's OK already is not Stop's to take back (one still running
     is stopped, if at all, by Stop's other rules)."""
     harness, runtime, worker = await started(tmp_path, yolo=False)
-    command = "sudo ls /var/root"
+    command = ISSUE_CLOSED
     assert await asked(runtime, worker, command)
     await settle(runtime)
     assert await asked(runtime, worker, command) is None
@@ -411,7 +528,7 @@ async def test_a_downgrade_takes_back_an_ok_autopilot_gave_that_wasnt_used(
     from chiefofstaff import __main__ as entry
 
     harness, runtime, worker = await started(tmp_path, yolo=False)
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     [card] = command_cards(harness, worker)
     await runtime.stop()
@@ -424,25 +541,49 @@ async def test_a_downgrade_takes_back_an_ok_autopilot_gave_that_wasnt_used(
     assert all(grant.get("by") != "autopilot" for grant in grants)
 
 
+@pytest.mark.parametrize("how", ["at its time", "found past its time as Chief of Staff starts"])
+async def test_a_run_that_ends_at_its_time_takes_back_an_ok_it_gave_that_wasnt_used(tmp_path, how):
+    """The end of a run takes back what it allowed and wasn't used, as Stop does (QA's L-timed on
+    0.1.80 RC1: the OK ran after the run ended): the worker's run is refused, the card the
+    owner's again, and *While you were away* lists it with what it left them."""
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    assert await asked(runtime, worker, ISSUE_CLOSED)
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert card["outcome"] == "Allowed once by Autopilot."
+    run = runtime.autopilot.run()
+    past = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    harness.store.execute("UPDATE autopilot_runs SET until=? WHERE id=?", (past, run["id"]))
+    await (runtime.autopilot.tick() if how == "at its time" else runtime.autopilot.started())
+    await settle(runtime)
+    assert runtime.autopilot.book.run(run["id"])["ended_by"] == "time"
+    refused = await asked(runtime, worker, ISSUE_CLOSED)
+    assert refused and WAITING in refused and f"(card {card['id']})" in refused, refused
+    [back] = cards(harness, worker)
+    assert (back["id"], back["status"], back["outcome"]) == (card["id"], "pending", TAKEN_BACK)
+    [left] = away(runtime)["Waiting for you"]
+    assert left == f"`{ISSUE_CLOSED}` for “Watch for you”: {TAKEN_BACK.rstrip('.')}"
+
+
 async def test_a_card_waiting_from_before_the_run_is_allowed_as_it_starts(tmp_path):
     harness, runtime, worker = await started(tmp_path, yolo=False, autopilot=False)
     old = runtime.store.settings()
     new = old.model_copy(update={"autopilot": True})
     runtime.store.save_settings(new)
     await runtime.settings_changed(old, new)  # (The line ticked; no run yet.)
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     [card] = cards(harness, worker)
     await runtime.autopilot.start(None, by="home")
     await settle(runtime)
     assert harness.store.draft(card["id"])["outcome"] == "Allowed once by Autopilot."
-    assert await asked(runtime, worker, "sudo ls /var/root") is None
+    assert await asked(runtime, worker, ISSUE_CLOSED) is None
 
 
 async def test_with_todays_credits_used_a_card_waits_until_there_are_more(tmp_path):
     harness, runtime, worker = await started(tmp_path, yolo=False, autopilot_credits=1)
     runtime.autopilot.spend(1)
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     [card] = cards(harness, worker)
     why = runtime.snapshot()["autopilot"]["set_aside"][card["id"]]
@@ -458,7 +599,7 @@ async def test_with_todays_credits_used_a_card_waits_until_there_are_more(tmp_pa
 
 async def test_a_worker_outside_its_projects_keeps_its_card_for_the_owner(tmp_path):
     harness, runtime, worker = await started(tmp_path, yolo=False, autopilot_repos=["acme/web"])
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     [card] = cards(harness, worker)
     assert card["status"] == "pending"
@@ -467,7 +608,7 @@ async def test_a_worker_outside_its_projects_keeps_its_card_for_the_owner(tmp_pa
 
 async def test_the_owners_answer_after_autopilots_says_it_allowed_it(tmp_path):
     harness, runtime, worker = await started(tmp_path, yolo=False)
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     [card] = command_cards(harness, worker)
     with pytest.raises(ValueError, match=re.escape("Autopilot allowed it once for you.")):
@@ -477,7 +618,7 @@ async def test_the_owners_answer_after_autopilots_says_it_allowed_it(tmp_path):
 async def test_while_autopilot_is_off_every_card_waits_as_before(tmp_path):
     harness, runtime, worker = await started(tmp_path, yolo=False)
     await runtime.autopilot.stop(by="you", why="test")
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     [card] = cards(harness, worker)
     assert card["status"] == "pending"
@@ -532,7 +673,7 @@ async def test_a_worker_kept_going_in_a_finished_tasks_chat_has_its_card_allowed
     its chat, and it works on, its task staying done. Its card is allowed once for them, as any
     task's is, and *While you were away* lists it."""
     harness, runtime, worker, task = await going_on(tmp_path, yolo=False, slack=True)
-    command = "sudo ls /var/root"
+    command = ISSUE_CLOSED
     refused = await asked(runtime, worker, command)
     assert refused and WAITING in refused, refused
     await settle(runtime)
@@ -544,7 +685,7 @@ async def test_a_worker_kept_going_in_a_finished_tasks_chat_has_its_card_allowed
     assert runtime.tasks.get(task["id"])["status"] == "done", "its task stays finished"
     [entry] = entries(runtime, "allowed")
     assert entry["task_id"] == task["id"]
-    assert entry["title"].endswith("· running a command with sudo (this worker asks first)")
+    assert entry["title"].endswith("· changing issues as the owner (this worker asks first)")
     assert away(runtime)["Allowed once"] == [entry["title"]]
 
 
@@ -570,7 +711,7 @@ async def test_stop_takes_back_an_ok_it_gave_in_that_chat(tmp_path):
     """Stop takes it back as any other: the worker's run is refused, the card the owner's again.
     Their own follow-up isn't Autopilot's to stop: its task stays done."""
     harness, runtime, worker, task = await going_on(tmp_path, yolo=False)
-    command = "sudo ls /var/root"
+    command = ISSUE_CLOSED
     assert await asked(runtime, worker, command)
     await settle(runtime)
     [card] = command_cards(harness, worker)
@@ -587,7 +728,7 @@ async def test_stop_takes_back_an_ok_it_gave_in_that_chat(tmp_path):
 
 async def test_in_that_chat_a_worker_outside_its_projects_keeps_its_card_for_the_owner(tmp_path):
     harness, runtime, worker, _ = await going_on(tmp_path, yolo=False, autopilot_repos=["acme/web"])
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     [card] = cards(harness, worker)
     assert card["status"] == "pending"
@@ -602,7 +743,7 @@ async def test_a_card_from_before_the_run_in_that_chat_is_allowed_as_it_starts(t
     task = await finished(runtime, worker)
     await runtime.owner_send(worker, GO_ON)
     await turn(harness, runtime, worker)
-    command = "sudo ls /var/root"
+    command = ISSUE_CLOSED
     assert await asked(runtime, worker, command)
     harness.session(worker).emit("session.idle")
     await settle(runtime)
@@ -623,7 +764,7 @@ async def test_a_worker_at_its_finished_task_in_its_turn_has_its_card_allowed(tm
     task = await finished(runtime, worker, accepted=False)
     assert task["status"] == "review"
     await on(runtime)
-    command = "sudo ls /var/root"
+    command = ISSUE_CLOSED
     assert await asked(runtime, worker, command)
     await settle(runtime)
     [card] = command_cards(harness, worker)
@@ -645,7 +786,7 @@ async def test_a_card_of_finished_work_no_one_keeps_going_waits_for_the_owner(tm
         task = await finished(runtime, worker)
         await runtime.owner_send(worker, GO_ON)
         await turn(harness, runtime, worker)
-    assert await asked(runtime, worker, "sudo ls /var/root")
+    assert await asked(runtime, worker, ISSUE_CLOSED)
     await settle(runtime)
     if how == "stopped by the owner":
         await runtime.workers.interrupt(worker)
@@ -670,7 +811,7 @@ KINDS = {value for name, value in vars(policy).items() if name.startswith("KIND_
 # for the reason it is given.
 WRAPPERS = frozenset({"gh_held", "tool_held", "unconfirmed", "worded"})
 # A function whose every return is a reason.
-SOURCES = frozenset({"release_unsaid", "published", "home_deleted"})
+SOURCES = frozenset({"release_unsaid", "published", "home_deleted", "variable_said"})
 # Where a card's reason comes from a local or a parameter: its function, and what gives it.
 FED = {
     "api_kind_refusal": "effects_said (a repository's write: EFFECTS)",

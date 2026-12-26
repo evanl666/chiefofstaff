@@ -275,7 +275,16 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   card there, or a habit you wrote or kept there, each cited with its exact quote. Slack, away
   answers, Send to Chief, workers' notes and the Router's words never count. A helper proposes
   the answer; code accepts it only if it is still pending, asks no permission and settles
-  nothing irreversible. Everything else waits for you.
+  nothing irreversible. Any other question or decision waits for you.
+- **It allows a worker's *Allow once* cards for you,** as your own *Allow once* would (the
+  command runs once, within half an hour), except the kinds that protect you, which wait for
+  you, saying why: a push to a default branch or a force push (and a merge, when the worker asks
+  first); anything posted as you; deleting a repository; your tokens and credentials; your own
+  files; publishing or making something public; deleting your home folder or harming this
+  computer (any `sudo` too); and what Chief of Staff can't read. Its OK lets through only what
+  it may allow, however the command reads when it runs, and what the floor refuses outright
+  stays refused. **Stop**, and the end of its run, take back an OK it gave that wasn't used yet:
+  its card is yours again.
 - **It accepts a result only after Chief of Staff runs its checks itself,** at the exact commit,
   in a private copy, offline (no network, no credentials, no keychain).
 - **Nothing goes out in your name.** Every turn Autopilot continued carries its origin, and what
