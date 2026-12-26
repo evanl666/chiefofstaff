@@ -4078,7 +4078,18 @@ FED_SHELLS = SHELLS | {"ash", "csh", "tcsh", "mksh", "yash", "posh", "rbash", "s
 # value (`timeout` takes its duration too; `xargs`: the command may be given its script).
 FED_WRAPPERS = {"env": "CPSuLUa", "command": "", "exec": "a", "nice": "n", "nohup": "",
                 "time": "", "timeout": "sk", "stdbuf": "ioe", "busybox": "",
-                "sudo": "ugCDhprtTU", "doas": "uC", "xargs": "IJLnPsEdaRS"}  # fmt: skip
+                "sudo": "ugCDhprtTU", "doas": "uC", "xargs": "IJLnPsEdaRS",
+                # Launchers (QA's B-6 on 0.1.80 RC3): macOS's own (caffeinate, script, arch,
+                # taskpolicy, sandbox-exec), and ssh-agent, chronic, unbuffer, flock. (setsid: the
+                # floor's GH_LATER reads it as starting what runs past the line; launched.)
+                "caffeinate": "tw", "script": "t", "arch": "de", "taskpolicy": "ctlp",
+                "sandbox-exec": "fnpD", "ssh-agent": "aEOPt", "chronic": "", "unbuffer": "",
+                "flock": "wE"}  # fmt: skip
+# What of a wrapper's words is no option and comes before the command it runs: timeout's
+# duration, script's file, flock's lock; and its single-dash words that take a value (`arch
+# -arch x86_64`).
+WRAPPER_OPERANDS = {"timeout": 1, "script": 1, "flock": 1}
+WRAPPER_VALUED_WORDS = {"arch": frozenset({"-arch"})}
 FED_LONG_VALUED = frozenset({"--chdir", "--split-string", "--unset", "--argv0", "--signal",
                              "--kill-after", "--adjustment", "--user", "--group", "--input",
                              "--output", "--error", "--rcfile", "--init-file", "--emulate",
@@ -4126,6 +4137,10 @@ def unwrapped(words: list[str]) -> tuple[list[str], bool]:
             option, split = rest.popleft(), None
             if option == "--":
                 break
+            if option in WRAPPER_VALUED_WORDS.get(name, ()):
+                if rest:
+                    rest.popleft()
+                continue
             if option.startswith("--"):
                 if option in FED_LONG_VALUED and rest:
                     value = rest.popleft()
@@ -4145,8 +4160,11 @@ def unwrapped(words: list[str]) -> tuple[list[str], bool]:
                 rest.extendleft(reversed(split.split()))
         while rest and (isinstance(rest[0], Assignment) or ASSIGNMENT.match(rest[0])):
             rest.popleft()  # (`env A=b cmd`, `sudo A=b cmd`.)
-        if name == "timeout" and rest:
-            rest.popleft()  # Its duration.
+        for _ in range(WRAPPER_OPERANDS.get(name, 0)):
+            if rest:
+                rest.popleft()  # (timeout's duration, script's file, flock's lock.)
+        if name == "flock" and len(rest) > 1 and rest[0] in {"-c", "--command"}:
+            rest = collections.deque(["sh", "-c", rest[1]])  # (Run as `sh -c` runs it.)
         xargs = xargs or name == "xargs"
     return list(rest), xargs
 
@@ -7322,7 +7340,8 @@ DNS_OPTION = re.compile(r"^-[A-Za-z0-9]+(?:=[A-Za-z0-9]+)?$")
 def net_git(arguments: list[str]) -> bool:
     """Whether git, given these arguments, reaches a remote a Slack reader's line is read for:
     one of GIT_REMOTES with a remote not named plainly (a word read from a variable or a
-    command, a `::` transport, a program it runs there, an address)."""
+    command, a `::` transport, a program it runs there, an address); or `git config` setting
+    where a remote is (config_sets_address: QA's B-6 on 0.1.80 RC3)."""
     at = 0
     settings: list[str] = []
     while at < len(arguments) and arguments[at].startswith("-"):
@@ -7332,6 +7351,8 @@ def net_git(arguments: list[str]) -> bool:
         elif option.startswith(("--config-env=", "-c")) and option != "-c":
             settings.append(option.partition("=")[2] if option[1] == "-" else option[2:])
         at += 2 if option in GIT_GLOBAL_VALUED else 1  # (Its options before its command.)
+    if at < len(arguments) and arguments[at] == "config":
+        return config_sets_address(arguments[at + 1 :])
     if at >= len(arguments) or arguments[at] not in GIT_REMOTES:
         return False
     if any(GIT_ADDRESS_SETTING.fullmatch(given.partition("=")[0]) for given in settings):
@@ -7346,12 +7367,248 @@ def net_git(arguments: list[str]) -> bool:
     return any(GIT_ADDRESS.search(word) for word in named)
 
 
+def config_sets_address(words: Sequence[str]) -> bool:
+    """Whether `git config`, given these words, sets where a remote is (GIT_ADDRESS_SETTING:
+    `git config remote.origin.url …`, `git config set url.….insteadOf …`, `--global` too), as
+    git's own `-c` does, read as the floor reads `git config` (git_config_given); one that reads
+    (`--get`, `-l`, `git config get`) or sets another key (`user.name`) sets none."""
+    given = git_config_given(words)
+    return isinstance(given, tuple) and bool(GIT_ADDRESS_SETTING.fullmatch(given[0]))
+
+
+def launched(rest: Sequence[str], depth: int = 0) -> list[list[str]]:
+    """A command's words (as unwrapped has them, past env, caffeinate, script's file…), and those
+    of each command it runs in turn: what a runner runs (runs_at: `uv run X`, `npx X`, `find
+    -exec X`, `mise exec -- X`, `parallel X ::: …`), what `coproc` and setsid run; each
+    unwrapped again, MOST_NESTED deep. The floor's lists (FED_WRAPPERS, COMMAND_RUNNERS,
+    RUN_FIRST): a Slack reader's network check reads past what the floor reads past (QA's B-6
+    on 0.1.80 RC3)."""
+    found = [list(rest)]
+    if not rest or depth > MOST_NESTED:
+        return found
+    program = program_of(rest[0])
+    started: list[list[str]] = []
+    if program == "coproc":  # (`coproc nc …`, `coproc NAME { nc …; }`.)
+        after = list(rest[1:])
+        started.append(after[after.index("{") + 1 :] if "{" in after else after)
+    elif program == "setsid":  # (GH_LATER's, as the floor has it: past its options.)
+        started.append(list(itertools.dropwhile(lambda word: word.startswith("-"), rest[1:])))
+    else:
+        for at in runs_at(tuple(rest), program):
+            started.append(runner_command(program, list(rest[at:])))
+    for words in started:
+        inner, _ = unwrapped(words)
+        found += launched(inner, depth + 1)
+    return found
+
+
+def runner_command(program: str, words: list[str]) -> list[str]:
+    """The command a runner runs, from where runs_at has it start: past its options and their
+    values (the floor's RUN_VALUED and RUNNER_VALUED, MANAGER_VALUED) and `--`, a tool's version
+    (`mise exec node@20 -- …`), direnv's folder; find's, up to its `;` or `+`."""
+    if program == "find":
+        return list(itertools.takewhile(lambda word: word not in {";", "+"}, words))
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if word == "--":
+            return words[at + 1 :]
+        if not (word.startswith("-") or ("@" in word and program in {"mise", "asdf"})):
+            break
+        valued = RUN_VALUED | RUNNER_VALUED | MANAGER_VALUED
+        at += 1 + ("=" not in word and word in valued)
+    if program == "direnv" and at < len(words):
+        at += 1  # (Its folder: `direnv exec . X`.)
+    return words[at:]
+
+
+# What starts a command later, past the line and its turn (QA's B-6 on 0.1.80 RC3), read for the
+# command it starts (started_later): tmux's commands that run a shell command or type one, and
+# their options that take a value; tmux's own (before its command); screen's; keys send-keys types
+# that are no text; watch's.
+TMUX_STARTS = frozenset({
+    "new", "new-session", "new-window", "neww", "split-window", "splitw", "respawn-pane",
+    "respawnp", "respawn-window", "respawnw", "run-shell", "run", "display-popup", "popup",
+    "send-keys", "send", "if-shell", "if", "pipe-pane", "pipep",
+})  # fmt: skip
+TMUX_VALUED = frozenset("tsncxyeFfTNpwlL")
+TMUX_GLOBAL_VALUED = frozenset({"-L", "-S", "-f", "-T"})
+TMUX_KEYS = re.compile(
+    r"(?:Enter|KPEnter|Escape|Space|Tab|BTab|BSpace|Up|Down|Left|Right|Home|End|PPage|NPage|"
+    r"PageUp|PageDown|DC|IC|F\d+|[CMS]-.+)"
+)
+SCREEN_VALUED = frozenset("SpTtcehs")
+SCREEN_NOTHING = frozenset({"-ls", "-list", "-wipe", "-r", "-R", "-x", "-D", "-v", "-version",
+                            "--version", "-h", "--help", "-Q"})  # fmt: skip
+WATCH_VALUED = frozenset({"-n", "--interval", "-q", "--equexit"})
+LAUNCHCTL_STARTS = frozenset({"submit", "asuser"})
+LAUNCHCTL_UNREAD = frozenset({"bootstrap", "load", "kickstart", "start", "enable"})
+
+
+def started_later(program: str, arguments: Sequence[str]) -> list[str] | None:
+    """The code a program starts that runs after this line (its turn over too), as text to read
+    as a line of its own: tmux's and screen's shell commands and the keys they type, watch's
+    command, `launchctl submit`'s and `asuser`'s, nix-shell's `--run`; None for one that can't
+    be read: a job launchctl loads from a file or starts by name, `crontab` given jobs, `at -f`.
+    (at's and batch's from their input: fed_code.) [] for none."""
+    words = list(arguments)
+    if program == "tmux":
+        texts: list[str] = []
+        at = 0
+        while at < len(words) and words[at].startswith("-"):
+            if words[at] == "-c" and at + 1 < len(words):
+                texts.append(words[at + 1])  # (`tmux -c 'cmd'`: run as a shell's.)
+            at += 1 + (words[at] in TMUX_GLOBAL_VALUED | {"-c"})
+        segment: list[str] = []
+        for word in [*words[at:], ";"]:
+            if word not in {";", "\\;"}:
+                segment.append(word)
+                continue
+            if segment and segment[0] in TMUX_STARTS:
+                given, index = [], 1
+                while index < len(segment):
+                    item = segment[index]
+                    index += 1
+                    if item[:1] == "-" and len(item) > 1:
+                        index += item[-1] in TMUX_VALUED and len(item) == 2
+                        continue
+                    if segment[0] in {"send-keys", "send"} and TMUX_KEYS.fullmatch(item):
+                        given.append("\n")
+                        continue
+                    given.append(item)
+                if text := " ".join(given).strip():
+                    texts.append(text)
+            segment = []
+        return texts
+    if program == "screen":
+        at = 0
+        while at < len(words) and words[at].startswith("-"):
+            option = words[at]
+            at += 1
+            if option in SCREEN_NOTHING:
+                return []
+            if option == "-X":
+                command = words[at:]
+                if command[:1] == ["stuff"]:
+                    return [" ".join(command[1:]).replace("\\n", "\n").replace("\\r", "\n")]
+                if command[:1] in (["exec"], ["screen"]):
+                    return [shlex.join(command[1:])]
+                return []
+            letters = option[1:]
+            for index, letter in enumerate(letters):
+                if letter in SCREEN_VALUED:
+                    at += not letters[index + 1 :]
+                    break
+        return [shlex.join(words[at:])] if at < len(words) else []
+    if program == "watch":
+        at, direct = 0, False
+        while at < len(words) and words[at].startswith("-"):
+            direct = direct or words[at] in {"-x", "--exec"}
+            at += 1 + (words[at] in WATCH_VALUED)
+        if at >= len(words):
+            return []
+        return [shlex.join(words[at:]) if direct else " ".join(words[at:])]
+    if program == "launchctl":
+        command = words[:1]
+        if command and command[0] in LAUNCHCTL_UNREAD:
+            return None
+        if command and command[0] in LAUNCHCTL_STARTS:
+            rest = words[1:]
+            if "--" in rest:
+                return [shlex.join(rest[rest.index("--") + 1 :])]
+            at = 1 if command[0] == "asuser" else 0  # (asuser's user id.)
+            while at < len(rest) and rest[at].startswith("-"):
+                at += 2
+            return [shlex.join(rest[at:])] if at < len(rest) else []
+        return []
+    if program == "crontab":
+        return [] if any(word in {"-l", "-r", "-T", "-V"} for word in words) else None
+    if program in {"at", "batch"}:
+        return None if any(word.startswith("-f") for word in words) else []
+    if program == "nix-shell":
+        return [
+            words[at + 1] for at, word in enumerate(words[:-1]) if word in {"--run", "--command"}
+        ]
+    return []
+
+
+def run_networked(run: Sequence[str], depth: int) -> bool:
+    """Whether a command (one launched runs) reaches the network itself (NET_PROGRAMS; scp and
+    rsync to a host; git, net_git; openssl's connections), or starts code later that may
+    (started_later), or that can't be read."""
+    name, start = command_name(list(run))
+    program = program_of(name) if name else ""
+    arguments = list(run[start:])
+    if arguments and set(arguments) <= ABOUT_ITSELF:
+        return False
+    if (
+        program in NET_PROGRAMS
+        or (program in HOSTED_COPIES and any(":" in word for word in arguments))
+        or (program == "git" and net_git(arguments))
+        or (program == "openssl" and arguments[:1] and arguments[0] in OPENSSL_CONNECTS)
+    ):
+        return True
+    texts = started_later(program, arguments)
+    return texts is None or any(networked(text, depth + 1) for text in texts)
+
+
+# Variables whose value a program runs: the floor's (GIT_RUN_VARIABLES: git's editors, pager, ssh
+# command…), read as a line of the line's own; and BASH_ENV, a file bash runs first.
+RUN_FILE_VARIABLES = frozenset({"BASH_ENV"})
+
+
+def runs_settings(words: Sequence[str], rest: Sequence[str], depth: int) -> bool:
+    """Whether a command (line_commands' words, and them unwrapped) sets a variable whose value a
+    program runs to code that may reach the network, or to a file (BASH_ENV): before it
+    (`GIT_EDITOR='…' git commit`) or by export (`export EDITOR='…'`)."""
+    given = assigned(words[: len(words) - len(rest)])
+    if rest and program_of(rest[0]) in {"export", "declare", "typeset", "local", "readonly"}:
+        given |= assigned(rest[1:])
+    if RUN_FILE_VARIABLES & given.keys():
+        return True
+    run = [value for key, value in given.items() if key in GIT_RUN_VARIABLES]
+    return any(networked(value, depth + 1) for value in run)
+
+
+# What evaluates a variable's value as arithmetic or code later in a line: `((…))`, `$((…))`, let,
+# declare -i, `[[ … -gt … ]]`, eval.
+LATER_EVALUATED = re.compile(
+    r"\(\(|\blet\b|\beval\b|\[\[[^\]]*\s-(?:eq|ne|lt|le|gt|ge)\s|"
+    r"\b(?:declare|typeset|local)\s+-[A-Za-z]*i"
+)
+
+
+def deferred_code(command: str) -> list[str] | None:
+    """What a line keeps in a variable's value as text and runs later (QA's B-6 on 0.1.80 RC3:
+    `n='a[$(nc …)]'; (( n > 1 ))`, bash runs the substitution as it reads the arithmetic): the
+    substitutions (`$(…)`, backquotes) of each value written in quotes, where the line has
+    arithmetic or eval that may read it (LATER_EVALUATED); None where the line can't be read."""
+    if ("$(" not in command and "`" not in command) or not LATER_EVALUATED.search(command):
+        return []
+    parsed = shell_commands(command)
+    if parsed is None:
+        return None
+    found: list[str] = []
+    for _, words in parsed[0]:
+        for word in words:
+            _, given, value = str(word).partition("=")
+            if given and ("$(" in value or "`" in value):
+                found += without_substitutions(value, quoted=True)[1]
+    return found
+
+
 def networked(command: str, depth: int = 0) -> bool:
     """Whether a line may reach the network (a Slack reader's is then read for what it sends:
-    sends_nothing): a bash socket, or a command of it that runs a network program (NET_PROGRAMS;
-    scp and rsync to a host; git, net_git), past what runs the command after it (env, timeout,
-    xargs, sudo…), in a shell's `-c`, eval, find's `-exec`, a substitution, or a heredoc a shell
-    reads. A line that doesn't parse, where a network program's name stands as a word."""
+    sends_nothing). The floor's own walk of the line (line_commands: each simple command, in a
+    shell's `-c`, eval, trap, a substitution too) with the floor's runners and launchers
+    (launched: COMMAND_RUNNERS, RUN_FIRST, FED_WRAPPERS, coproc), so the two read the same
+    commands and share the same limits (QA's B-6 on 0.1.80 RC3); of each: a network program
+    (run_networked: NET_PROGRAMS, scp and rsync to a host, git and its config, openssl's
+    connections), code it starts later (started_later: tmux, screen, watch, launchctl, at,
+    crontab), a variable whose value a program runs (runs_settings). And as read before: a bash
+    socket, a command whose name an expansion makes (`$N`, `$(…)`), code a shell is fed
+    (fed_code, heredocs), code a variable keeps for arithmetic or eval (deferred_code). A line
+    that doesn't parse: where a network program's name stands as a word."""
     if NET_SOCKETS.search(command):
         return True
     if depth > MOST_NESTED:
@@ -7365,33 +7622,38 @@ def networked(command: str, depth: int = 0) -> bool:
         if not words:
             continue
         rest, _ = unwrapped(words)
-        name, start = command_name(rest)
-        program = program_of(name) if name else ""
-        arguments = rest[start:]
-        fed = fed or program in FED_SHELLS
+        name, _ = command_name(rest)
         if name and made_up(name) and not joiner.endswith("((") and not looked_up(words):
             return True  # (A command whose name an expansion makes, `$N`, `$(…)`: any, B-5.)
-        if arguments and set(arguments) <= ABOUT_ITSELF:
-            continue
-        if (
-            program in NET_PROGRAMS
-            or (program in HOSTED_COPIES and any(":" in word for word in arguments))
-            or (program == "git" and net_git(arguments))
-            or (program == "openssl" and arguments[:1] and arguments[0] in OPENSSL_CONNECTS)
-        ):
-            return True
         scripts = inner_scripts(words)
-        if program in EVALUATORS - {"alias"}:
-            scripts.append(" ".join(arguments))
-        for option in FIND_EXECS & set(arguments) if program == "find" else ():
-            ran = arguments[arguments.index(option) + 1 :]
-            scripts.append(" ".join(itertools.takewhile(lambda w: w not in {";", "+"}, ran)))
+        for at, run in enumerate(launched(rest)):
+            run_name, start = command_name(run)
+            program = program_of(run_name) if run_name else ""
+            if at and run_name and made_up(run_name):
+                return True  # (One a runner runs: `uv run $N …`.)
+            fed = fed or program in FED_SHELLS | {"at", "batch"}
+            if run_networked(run, depth):
+                return True
+            scripts += inner_scripts(run) if at else []
+            if program in EVALUATORS - {"alias"}:
+                scripts.append(" ".join(run[start:]))
         if any(networked(script, depth + 1) for script in scripts if script):
+            return True
+    try:
+        walked = line_commands(command)
+    except TooComplexError:
+        return True
+    for words, rest in walked:  # (The floor's walk: what it reads, this reads.)
+        if runs_settings(words, rest, depth):
+            return True
+        if any(run_networked(run, depth) for run in launched(rest)):
             return True
     if any(networked(text, depth + 1) for text in inside):
         return True
     if (texts := fed_code(command)) is None or any(networked(t, depth + 1) for t in texts):
         return True  # (A shell fed code by `<<<`, a pipe or `<(…)`: read, or asks, B-5.)
+    if (kept := deferred_code(command)) is None or any(networked(t, depth + 1) for t in kept):
+        return True
     return fed and any(networked(body, depth + 1) for body, _ in heredocs(command)[1])
 
 
@@ -7463,6 +7725,10 @@ def fed_code(command: str) -> list[str] | None:
             continue
         piped = "|" in joiner.replace("||", "")
         kind, _ = code_of(rest, piped, xargs)
+        if name in {"at", "batch"}:  # (They run their input later: as a shell reads it, B-6.)
+            kind = "stdin"
+            if any(isinstance(word, Redirecting) and word[word.at :] == "<" for word in words):
+                return None  # (A file's: not read here.)
         if kind not in {"stdin", "fed"}:
             continue
         for at, word in enumerate(words):
@@ -10175,11 +10441,18 @@ COMMAND_RUNNERS = {
     "uv": {"run"}, "poetry": {"run"}, "pdm": {"run"}, "pipx": {"run"}, "hatch": {"run"},
     "rye": {"run"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx"}, "bun": {"x"},
     "npm": {"exec"}, "find": {"-exec", "-execdir", "-ok", "-okdir"},
+    # Version and environment managers (QA's B-6 on 0.1.80 RC3).
+    "mise": {"exec", "x"}, "asdf": {"exec"}, "direnv": {"exec"}, "devbox": {"run"},
+    "conda": {"run"}, "nix": {"-c", "--command"},
 }  # fmt: skip
-RUN_FIRST = frozenset({"npx", "bunx", "pnpx", "uvx"})
+RUN_FIRST = frozenset({"npx", "bunx", "pnpx", "uvx", "parallel"})
 RUN_VALUED = frozenset({"--from", "--with", "--with-requirements", "--with-editable", "-p",
                         "--python", "--package", "--index", "--index-url", "--extra-index-url",
-                        "-c", "--call"})  # fmt: skip
+                        "-c", "--call", "-j", "--jobs", "-S", "--sshlogin", "-a", "--arg-file",
+                        "--joblog"})  # fmt: skip
+# An environment manager's options that take a value before the command it runs (`conda run -n
+# base X`), past the floor's runners' own (RUN_VALUED, RUNNER_VALUED): runner_command.
+MANAGER_VALUED = frozenset({"-n", "--name"})
 # A command's name that only a variable or a substitution makes (`$P`, `"$PY"`, `$(which x)`):
 # a program the line or an earlier one chose, read by what it is given (maybe_tool).
 NAME_VARIABLE = re.compile(r"\$\{?(?:[A-Za-z_]\w*|[0-9@*#?])\}?|\x00|\$\x01\w+")
@@ -11024,7 +11297,18 @@ def git_once(key: str, value: str, check: Callable[[str], str | None]) -> str | 
 
 def git_config_sets(words: Sequence[str], start: int = 0) -> str | None:
     """Why `git config <words>` (from `start`) may not run: it sets what git_setting refuses, or
-    opens git's configuration in an editor. Read up to its third word but options (`set k v`)."""
+    opens git's configuration in an editor (git_config_given)."""
+    given = git_config_given(words, start)
+    if given == "edit":
+        return GIT_RUNS.format(key="git config --edit")
+    return git_setting(*given) if isinstance(given, tuple) else None
+
+
+def git_config_given(words: Sequence[str], start: int = 0) -> tuple[str, str] | str | None:
+    """What `git config <words>` (from `start`) sets: its key and value; "edit" where it opens
+    git's configuration in an editor; None where it reads, or sets nothing. Read up to its
+    third word but options (`set k v`). The floor's (git_config_sets) and a Slack reader's
+    network check's (config_sets_address)."""
     positional, options, at = [], set(), start
     while at < len(words) and len(positional) < 3:
         word = words[at]
@@ -11036,14 +11320,14 @@ def git_config_sets(words: Sequence[str], start: int = 0) -> str | None:
             continue
         positional.append(word)
     if options & {"-e", "--edit"} or positional[:1] == ["edit"]:
-        return GIT_RUNS.format(key="git config --edit")
+        return "edit"
     if positional[:1] == ["set"]:
         positional = positional[1:]
     elif (positional[:1] and positional[0] in GIT_CONFIG_COMMANDS) or options & GIT_CONFIG_READS:
         return None
     if len(positional) < 2:
         return None
-    return git_setting(positional[0], positional[1])
+    return positional[0], positional[1]
 
 
 @functools.lru_cache(maxsize=16)
