@@ -74,7 +74,8 @@
   messages show up as soon as before. The log says how long Slack asked it to wait.
 - **Autopilot allows a worker's commands for you.** While Autopilot is on, a command that waits
   on an *Allow once?* card is allowed once for you, as your own Allow once would, and the worker
-  runs it. The permissions that protect you still wait for you: a push to a default branch or a
+  runs it. So is one from a worker you told to go on after its task finished. The permissions
+  that protect you still wait for you: a push to a default branch or a
   force push, anything posted as you (a comment, reply, review or approval), deleting a
   repository, your tokens and credentials, your own files, publishing or making something public
   (what a worker that reads Slack could send out too), and deleting your home folder. So does a

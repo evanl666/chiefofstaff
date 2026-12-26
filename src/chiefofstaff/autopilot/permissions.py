@@ -6,8 +6,10 @@ and going public, their home folder and computer). Such a card waits for them as
 why, and *While you were away* lists it with what it left them.
 
 - **Which cards**: a worker's in its scope (Autopilot.takes: its projects) while a run is on and
-  today's credits last; as the card is made (then no notification), and those waiting from before
-  (check_commands, at a run's start and each tick: a card from before the run, credits again).
+  today's credits last, of work that goes on (keeps_going: a task open, or one finished that its
+  worker goes on with in its chat; never one the owner stopped); as the card is made (then no
+  notification), and those waiting from before (check_commands, at a run's start and each tick:
+  a card from before the run, credits again).
 - **What it reads**: what of the command only the owner may allow, read as its card was made
   (Approvals.owners_part: its reason, and the whole line read again with only what Autopilot may
   allow let through). Its OK lets through only that, wherever it is used (Events.on_permission).
@@ -38,7 +40,7 @@ CREDITS = "today's credits for Autopilot are used"
 # What its entry says of why it allowed one; and why one it gave is withdrawn (its card's note).
 NONE_OF_YOURS = "none of the checks that protect you"
 TAKEN_BACK = "Autopilot's OK was withdrawn when Autopilot stopped, before the command ran"
-# A task that ended, or that the owner stopped: nothing is allowed for it.
+# A task that ended: its cards are answered only while its worker goes on with it (keeps_going).
 ENDED = frozenset({"review", "done", "cancelled", "failed"})
 
 
@@ -47,16 +49,16 @@ class Permissions:
 
     def command_card(self: Autopilot, row: dict, draft: dict) -> bool:  # type: ignore[misc]
         """A worker's command waiting for the owner's OK, its card made now or asked about again
-        (or still waiting: check_commands): while a run is on, of a worker it takes, allowed
-        once for the owner where nothing on it is only theirs to allow (its `owners`: ""), else
-        left for them, saying why (once). Whether it allowed it."""
+        (or still waiting: check_commands): while a run is on, of a worker it takes on work that
+        goes on (keeps_going), allowed once for the owner where nothing on it is only theirs to
+        allow (its `owners`: ""), else left for them, saying why (once). Whether it allowed it."""
         if not self.ticked or draft["kind"] != KIND or draft["status"] != "pending":
             return False
         if self.run() is None or row.get("closed_at") or not self.takes(row):
             return False
         task_id = draft["target"].get("task_id") or ""
         task = self.runtime.tasks.find(task_id) if task_id else None
-        if task and (task["status"] in ENDED or self.store.get(f"stopped:{task_id}")):
+        if task and not self.keeps_going(row, task):
             return False  # (Not started again for its sake.)
         kept = self.store.get(f"autopilot:setaside:{draft['id']}")
         if kept and (json.loads(kept).get("why") != CREDITS or self.paused()):
@@ -72,6 +74,24 @@ class Permissions:
         else:
             return self.allow_command(row, draft, ticket)
         return False
+
+    def keeps_going(self: Autopilot, row: dict, task: dict) -> bool:  # type: ignore[misc]
+        """Whether a card of `task`'s is Autopilot's to answer: its task goes on (open, and not
+        stopped), or it finished and its worker goes on with it in its chat (0.1.80 RC2, the
+        owner's "来吧 继续做" once a task was done: that work shows under Running): its follow-up
+        (the owner's words there since, say), or the worker at it in a turn now. Finished work
+        no one goes on with isn't started again for a card's sake. For command cards only: a
+        question is answered from the owner's words alone."""
+        if self.store.get(f"stopped:{task['id']}"):
+            return False
+        if task["status"] not in ENDED:
+            return True
+        if task["session_id"] != row["id"]:
+            return False
+        if self.store.get(f"followup:{task['id']}"):
+            return True
+        on = self.runtime.in_turn_on(row["id"])
+        return bool(on and on["id"] == task["id"])
 
     def allow_command(self: Autopilot, row: dict, draft: dict,  # type: ignore[misc]
                       ticket: tuple[str, int] | None) -> bool:  # fmt: skip

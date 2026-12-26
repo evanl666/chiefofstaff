@@ -13,7 +13,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import Harness, settle
+from conftest import Harness, call_tool, settle
 from test_autopilot_answers import on
 from test_gh_tiers import WAITING, cards, published, spawn, told
 
@@ -481,6 +481,183 @@ async def test_while_autopilot_is_off_every_card_waits_as_before(tmp_path):
     await settle(runtime)
     [card] = cards(harness, worker)
     assert card["status"] == "pending"
+
+
+# A worker kept going in a finished task's chat (0.1.80 RC2, Copilot's live lane on RC1: the
+# owner's "来吧 继续做" once its task was done, the work under Running, its task staying done):
+# Autopilot answers its cards as for a task it keeps going; what only the owner allows waits.
+GO_ON = "来吧 继续做"
+
+
+async def ticked(runtime):
+    """Autopilot's line ticked, no run yet: a card made now is read for it (owners_part)."""
+    old = runtime.store.settings()
+    new = old.model_copy(update={"autopilot": True})
+    runtime.store.save_settings(new)
+    await runtime.settings_changed(old, new)
+
+
+async def finished(runtime, worker: str, accepted: bool = True) -> dict:
+    """Its task reported (its result waiting for the owner), and accepted: done."""
+    task = runtime.tasks.current(worker)
+    await call_tool(runtime, "report", worker, status="done", summary="Watching.")
+    if accepted:
+        runtime.task_actions.accept(task["id"])
+    await settle(runtime)
+    return runtime.tasks.get(task["id"])
+
+
+async def turn(harness, runtime, worker: str):
+    """The worker takes in what it was sent last and works on it."""
+    session = harness.session(worker)
+    session.emit("user.message", content=session.sent[-1])
+    session.emit("assistant.turn_start")
+    await settle(runtime)
+    runtime.update_session(worker, status="working")
+
+
+async def going_on(tmp_path, *, yolo=True, slack=False, **settings):
+    """A worker whose task is done, kept going by the owner's words in its chat; Autopilot on."""
+    harness, runtime, worker = await started(tmp_path, yolo=yolo, slack=slack, autopilot=False)
+    task = await finished(runtime, worker)
+    assert task["status"] == "done"
+    await runtime.owner_send(worker, GO_ON)
+    await turn(harness, runtime, worker)
+    await on(runtime, **settings)
+    return harness, runtime, worker, task
+
+
+async def test_a_worker_kept_going_in_a_finished_tasks_chat_has_its_card_allowed(tmp_path):
+    """The owner's case: a watch that reads Slack, asking first, its task done; their "go on" in
+    its chat, and it works on, its task staying done. Its card is allowed once for them, as any
+    task's is, and *While you were away* lists it."""
+    harness, runtime, worker, task = await going_on(tmp_path, yolo=False, slack=True)
+    command = "sudo ls /var/root"
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused, refused
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert card["target"]["task_id"] == task["id"], "a card of the finished task's"
+    assert (card["status"], card["outcome"]) == ("answered", "Allowed once by Autopilot.")
+    assert told(harness, worker, f"Autopilot allowed for the owner, who is away: `{command}")
+    assert await asked(runtime, worker, command) is None, "it runs"
+    assert runtime.tasks.get(task["id"])["status"] == "done", "its task stays finished"
+    [entry] = entries(runtime, "allowed")
+    assert entry["task_id"] == task["id"]
+    assert entry["title"].endswith("· running a command with sudo (this worker asks first)")
+    assert away(runtime)["Allowed once"] == [entry["title"]]
+
+
+async def test_in_that_chat_what_protects_the_owner_still_waits_for_them(tmp_path):
+    harness, runtime, worker, task = await going_on(tmp_path)
+    command = "git push origin HEAD:main"
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused, refused
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert (card["status"], card["target"]["task_id"]) == ("pending", task["id"])
+    assert entries(runtime, "allowed") == []
+    assert await asked(runtime, worker, command), "still refused"
+    [entry] = entries(runtime, "parked")
+    kind = "pushes to a default branch and force pushes"
+    assert entry["title"].endswith(f"for “Watch for you”: only you can allow {kind}")
+    assert runtime.snapshot()["autopilot"]["set_aside"][card["id"]] == f"only you can allow {kind}"
+    [left] = away(runtime)["Waiting for you"]
+    assert left == entry["title"].removeprefix("Set aside ")
+
+
+async def test_stop_takes_back_an_ok_it_gave_in_that_chat(tmp_path):
+    """Stop takes it back as any other: the worker's run is refused, the card the owner's again.
+    Their own follow-up isn't Autopilot's to stop: its task stays done."""
+    harness, runtime, worker, task = await going_on(tmp_path, yolo=False)
+    command = "sudo ls /var/root"
+    assert await asked(runtime, worker, command)
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert card["outcome"] == "Allowed once by Autopilot."
+    said = await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    await settle(runtime)
+    assert "1 command it allowed, not run yet, waits for you again" in said["said"], said
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused and f"(card {card['id']})" in refused, refused
+    [back] = cards(harness, worker)
+    assert (back["id"], back["status"], back["outcome"]) == (card["id"], "pending", TAKEN_BACK)
+    assert runtime.tasks.get(task["id"])["status"] == "done"
+
+
+async def test_in_that_chat_a_worker_outside_its_projects_keeps_its_card_for_the_owner(tmp_path):
+    harness, runtime, worker, _ = await going_on(tmp_path, yolo=False, autopilot_repos=["acme/web"])
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["status"] == "pending"
+    assert entries(runtime, "allowed", "parked") == [], "not Autopilot's"
+
+
+async def test_a_card_from_before_the_run_in_that_chat_is_allowed_as_it_starts(tmp_path):
+    """Asked in that chat before Autopilot was on, its turn over waiting on the card: allowed as
+    the run starts, and the worker told to run it now (the follow-up it was given goes on)."""
+    harness, runtime, worker = await started(tmp_path, yolo=False, autopilot=False)
+    await ticked(runtime)
+    task = await finished(runtime, worker)
+    await runtime.owner_send(worker, GO_ON)
+    await turn(harness, runtime, worker)
+    command = "sudo ls /var/root"
+    assert await asked(runtime, worker, command)
+    harness.session(worker).emit("session.idle")
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["target"]["task_id"] == task["id"]
+    await runtime.autopilot.start(None, by="home")
+    await settle(runtime)
+    assert harness.store.draft(card["id"])["outcome"] == "Allowed once by Autopilot."
+    assert told(harness, worker, f"Autopilot allowed for the owner, who is away: `{command}")
+    assert await asked(runtime, worker, command) is None
+
+
+async def test_a_worker_at_its_finished_task_in_its_turn_has_its_card_allowed(tmp_path):
+    """No words of the owner's since, but at it now, in the turn it reported in (a last command
+    after its report): its card is allowed too, nothing started again for it."""
+    harness, runtime, worker = await started(tmp_path, yolo=False, autopilot=False)
+    await turn(harness, runtime, worker)
+    task = await finished(runtime, worker, accepted=False)
+    assert task["status"] == "review"
+    await on(runtime)
+    command = "sudo ls /var/root"
+    assert await asked(runtime, worker, command)
+    await settle(runtime)
+    [card] = command_cards(harness, worker)
+    assert card["target"]["task_id"] == task["id"]
+    assert card["outcome"] == "Allowed once by Autopilot."
+
+
+@pytest.mark.parametrize("how", ["its turn over", "stopped by the owner"])
+async def test_a_card_of_finished_work_no_one_keeps_going_waits_for_the_owner(tmp_path, how):
+    """A card of a finished task that nothing keeps going: its worker's turn over with no words
+    of the owner's since (a last command after its report), or that follow-up stopped by them.
+    Autopilot leaves it alone, starting nothing again for it: it waits for them, as before."""
+    harness, runtime, worker = await started(tmp_path, yolo=False, autopilot=False)
+    await ticked(runtime)
+    if how == "its turn over":
+        await turn(harness, runtime, worker)
+        task = await finished(runtime, worker)
+    else:
+        task = await finished(runtime, worker)
+        await runtime.owner_send(worker, GO_ON)
+        await turn(harness, runtime, worker)
+    assert await asked(runtime, worker, "sudo ls /var/root")
+    await settle(runtime)
+    if how == "stopped by the owner":
+        await runtime.workers.interrupt(worker)
+    harness.session(worker).emit("session.idle")
+    await settle(runtime)
+    if how == "stopped by the owner":
+        assert runtime.task_actions.view(runtime.tasks.get(task["id"]))["stopped"] == "you"
+    await runtime.autopilot.start(None, by="home")
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert (card["status"], card["target"]["task_id"]) == ("pending", task["id"])
+    assert entries(runtime, "allowed", "parked") == [], "not Autopilot's"
 
 
 # The classification (policy.CARD_KINDS): every reason the floor and Ask first can hold a card's

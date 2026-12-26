@@ -1247,8 +1247,10 @@ and the sidebar *Autopilot until 6:00 PM*.
   anything irreversible or outside this computer (a migration, a release).
 - **It allows a worker's command for you.** A command that waits on an *Allow once?* card is
   allowed once, as your own *Allow once* would (it runs once, within half an hour), and the
-  worker's chat says *Autopilot allowed once: …*. Its OK lets through only what Autopilot may
-  allow, however the command reads when it runs. The permissions that protect you wait for you,
+  worker's chat says *Autopilot allowed once: …*. It does the same for a worker you told to go
+  on after its task finished, and for one still working in the turn it reported in; a card of
+  a stopped task waits for you. Its OK lets through only what Autopilot may allow, however the
+  command reads when it runs. The permissions that protect you wait for you,
   saying why (*Set aside: only you can allow pushes to a default branch and force pushes*): a
   push to a default branch or a force push; anything posted as you (a comment, reply, review or
   approval, on GitHub or Slack), or taken off an issue but its labels and milestones (a
