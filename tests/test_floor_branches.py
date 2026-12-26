@@ -1344,3 +1344,33 @@ def test_a_pr_from_a_teammates_branch_runs_but_rewriting_it_waits(tmp_path):
         assert floor_in(workspace, line) is None, line
     forced = f"cd repo && git checkout -b {head} origin/{head} && git push --force origin {head}"
     assert isinstance(floor_in(workspace, forced), policy.Gated), forced
+
+
+# 0.1.80 RC4 (QA's B-7): a Slack reader's check put flock, script and arch among the floor's own
+# wrappers, and the floor then read the command in `flock -c '…'`, util-linux's `script -c '…'` and
+# `arch -arm64e …` as the wrapper's file or an option's value: a repository deleted, a secret set,
+# a comment in the owner's voice, with no card for any worker. The floor reads them whole, as it
+# did on RC3: the Slack reader's lists are its own.
+B7_FORMS = [
+    "flock -c '{X}' /tmp/l", "flock --command '{X}' /tmp/l", "flock --command='{X}' /tmp/l",
+    "flock -n -c '{X}' /tmp/l", "script -q -c '{X}' /dev/null", "script -c '{X}'",
+    "script --command '{X}' /dev/null", "arch -arm64e {X}",
+]  # fmt: skip
+PUBLIC = "--visibility public --accept-visibility-change-consequences"
+B7_KINDS = {
+    "gh repo delete acme/web --yes": policy.Gated,
+    "gh secret set X -b y -R acme/api": policy.Gated,
+    f"gh repo edit acme/web {PUBLIC}": policy.Gated,
+    "gh auth token": str,
+    "gh pr comment 7 -R acme/api -b hi": str,
+}
+
+
+@pytest.mark.parametrize("kind", B7_KINDS)
+@pytest.mark.parametrize("form", B7_FORMS)
+def test_a_wrapper_the_floor_doesnt_know_is_read_whole(tmp_path, form, kind):
+    line = form.format(X=kind)
+    request = SimpleNamespace(kind="shell", full_command_text=line, shell="", possible_urls=[])
+    worker = {"role": "worker", "slack": 0, "cwd": str(tmp_path)}
+    said = policy.floor_denial(worker, request, frozenset({"wb/x"}), prs=(), repos=(), facts={})
+    assert type(said) is B7_KINDS[kind], (line, said)

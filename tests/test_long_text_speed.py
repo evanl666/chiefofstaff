@@ -1035,11 +1035,29 @@ LINE_SHAPES = {
     "variables' words, each before gh's api": lambda n: "rm -rf " + repeated("$a api ", n - 7),
     "a find's runs of a variable's command": lambda n: "find . " + repeated("-exec $a \\; ", n - 7),
     "a find's runs, none ended": lambda n: "find . " + repeated("-exec sed ", n - 7),
+    # (0.1.80, QA's B-8 on RC4: what a runner runs, a launcher's command, what starts later, read
+    # for a Slack reader through each runner word to the line's end, and again in what each ran.)
+    "a run of runner words": lambda n: repeated("uv run ", n - 4) + "true",
+    "a run of managers' runs": lambda n: repeated("mise exec -- ", n - 4) + "true",
+    "a find's runs of finds, none ended": lambda n: "find . " + repeated("-exec find ", n - 7),
+    "a run of launchers": lambda n: repeated("caffeinate -i ", n - 4) + "true",
+    "tmux's commands, one after another": lambda n: "tmux " + repeated("new 'ls' \\; ", n - 5),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
 OWN_FOLDER = str(Path(__file__).resolve().parent.parent / "src")
 POLICY_CACHES = [found for found in vars(policy).values() if hasattr(found, "cache_clear")]
+# A Slack reader's shell request, with no address reported (its line read for one).
+SLACK_REQUEST = SimpleNamespace(kind="shell", possible_urls=[], reports_addresses=True)
+
+
+def slack_read(line: str) -> str | None:
+    """A Slack reader's line read as permission_denial reads it: one too complex to read is
+    refused (past MOST_TOKENS words, on RC3 as since)."""
+    try:
+        return policy.shell_denial(line, KEPT, True, SLACK_REQUEST)
+    except policy.TooComplexError:
+        return policy.TOO_COMPLEX
 
 
 def anew(read):
@@ -1074,6 +1092,11 @@ LINE_SCANS = {
     "a read-only checkout's writes, from a folder of its own": anew(
         lambda line: policy.checkout_write(line, OWN_FOLDER, (KEPT,))
     ),
+    # (0.1.80: a Slack reader's line read for the network past what the floor reads, through its
+    # runners, launchers and what starts later. RC4 read each runner word's command to the line's
+    # end, and again in each: QA's B-8, 30 `uv run`s 11.8 s, and `find . -exec sed -exec sed …`
+    # 49 s at 160,000 characters.)
+    "a Slack reader's network check": anew(slack_read),
 }
 # Plain words as a read reads them: credential_files reads only a line that may name such a file
 # (policy.CREDENTIAL_HINTS), so its plain words name one that keeps none (a last word of them);

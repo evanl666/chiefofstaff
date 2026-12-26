@@ -7443,12 +7443,616 @@ def net_git(arguments: list[str]) -> bool:
     return any(GIT_ADDRESS.search(word) for word in named)
 
 
-def networked(command: str, depth: int = 0) -> bool:
+# What a Slack reader's line launches, read past what the floor reads (QA's B-6 on 0.1.80 RC3,
+# rebuilt after RC4's B-7 and B-8): with lists of its own, the floor's left as they were, so every
+# other worker's line reads as before and a Slack reader's only ever asks more (networked: RC3's
+# reading, or this). A launcher's options (SLACK_LAUNCHERS: one it doesn't know asks); what a
+# runner runs (its first runner word only: it runs one command, and what that runs is read in
+# turn), what find's `-exec`, parallel and coproc run; what starts later (started_later); the
+# variables whose value a program runs (SLACK_RUN_VARIABLES); code kept in quotes for arithmetic or
+# eval (deferred_code). A line is read for at most MOST_LAUNCHED commands run so; past them, it
+# asks (RC4 read each runner word's command, and again in each: 30 `uv run`s took 11.8 s).
+MOST_LAUNCHED = 64
+
+
+@dataclass(frozen=True)
+class Launcher:
+    """What a launcher takes before the command it runs: its letters that take a value, that
+    don't, and that take one only joined to them (`xargs -i{}`); its long options that take a
+    value and that don't; its operands (timeout's duration, flock's file, script's file); and its
+    options whose value is a shell's command (`flock -c '…'`, util-linux's `script -c '…'`, `env
+    -S '…'`)."""
+
+    valued: str = ""
+    flags: str = ""
+    joined: str = ""
+    long_valued: frozenset[str] = frozenset()
+    long_flags: frozenset[str] = frozenset()
+    operands: int = 0
+    commands: frozenset[str] = frozenset()
+
+
+def launcher(
+    valued: str = "", flags: str = "", joined: str = "", long_valued: str = "",
+    long_flags: str = "", operands: int = 0, commands: str = "",
+) -> Launcher:  # fmt: skip
+    """A Launcher, its long options and commands given as words."""
+    long = frozenset(long_valued.split()), frozenset(long_flags.split())
+    return Launcher(valued, flags, joined, *long, operands, frozenset(commands.split()))
+
+
+SLACK_LAUNCHERS = {
+    "env": launcher("uCPa", "i0v", long_valued="--unset --chdir --argv0",
+                    long_flags="--ignore-environment --null --debug", commands="-S --split-string"),
+    "command": launcher("", "p"), "builtin": launcher(), "exec": launcher("a", "cl"),
+    "nice": launcher("n", long_valued="--adjustment"), "nohup": launcher(), "busybox": launcher(),
+    "time": launcher("fo", "aplvqh", long_valued="--format --output",
+                     long_flags="--append --portability --verbose --quiet"),
+    "timeout": launcher("sk", "fpv", long_valued="--signal --kill-after",
+                        long_flags="--foreground --preserve-status --verbose", operands=1),
+    "stdbuf": launcher("ioe", long_valued="--input --output --error"),
+    "sudo": launcher("CDghpRrTtUu", "AbBEeHiKklNnPSsVv",
+                     long_valued="--user --group --host --prompt --role --type --other-user "
+                                 "--chdir --chroot --close-from --command-timeout",
+                     long_flags="--askpass --background --bell --preserve-env --edit --set-home "
+                                "--login --remove-timestamp --reset-timestamp --list "
+                                "--non-interactive --preserve-groups --stdin --shell --validate"),
+    "doas": launcher("uC", "nsL"),
+    "xargs": launcher("aEdIJLnPRsS", "0oprtx", "eil",
+                      long_valued="--arg-file --delimiter --eof --replace --max-lines --max-args "
+                                  "--max-procs --max-chars --process-slot-var",
+                      long_flags="--null --interactive --no-run-if-empty --verbose --exit "
+                                 "--open-tty --show-limits"),
+    # (QA's B-6 on 0.1.80 RC3: macOS's own, and ssh-agent, chronic, unbuffer, flock, setsid. arch
+    # is read word by word: launcher_option.)
+    "caffeinate": launcher("tw", "dimsu"),
+    "script": launcher("BEImOoTt", "adeFfhkpqr", operands=1, commands="-c --command",
+                       long_valued="--echo --log-in --log-out --log-io --log-timing "
+                                   "--logging-format --output-limit",
+                       long_flags="--append --return --flush --force --quiet --timing"),
+    "arch": launcher(), "taskpolicy": launcher("cdgjlmpSt", "abBsx"),
+    "sandbox-exec": launcher("Dfnp"), "ssh-agent": launcher("aEOPt", "cDdks"),
+    "chronic": launcher("", "ev"), "unbuffer": launcher("", "p"),
+    "flock": launcher("Ew", "eFhnosuVx", operands=1, commands="-c --command",
+                      long_valued="--wait --timeout --conflict-exit-code",
+                      long_flags="--shared --exclusive --unlock --nonblock --nb --close --no-fork "
+                                 "--verbose"),
+    "setsid": launcher("", "cfw", long_flags="--ctty --fork --wait"),
+}  # fmt: skip
+# arch's options, each a word of its own (`-arm64e` is no `-e`: QA's B-7 on RC4).
+ARCH_VALUED = frozenset({"-arch", "-d", "-e"})
+ARCH_FLAGS = re.compile(r"-(?:32|64|c|h|arm64e?|arm64_32|x86_64h?|i386|ppc(?:64)?)")
+
+
+def launcher_option(name: str, word: str, following: str) -> tuple[int, str | None] | None:
+    """How many words a launcher's option takes (with its value), and the shell command it gives
+    the launcher (`-c '…'`), if one; None for an option the launcher doesn't know."""
+    spec = SLACK_LAUNCHERS[name]
+    if name == "arch":
+        known = word in ARCH_VALUED or ARCH_FLAGS.fullmatch(word)
+        return (1 + (word in ARCH_VALUED), None) if known else None
+    if name == "nice" and word[1:].isdigit():
+        return 1, None  # (`nice -10`.)
+    if word.startswith("--"):
+        option, joined, value = word.partition("=")
+        if option in spec.commands:
+            return (1, value) if joined else (2, following)
+        if option in spec.long_valued:
+            return 1 + (not joined), None
+        return (1, None) if option in spec.long_flags | {"--help", "--version"} else None
+    for at, letter in enumerate(word[1:], 2):
+        value = word[at:]
+        if f"-{letter}" in spec.commands:
+            return (1, value) if value else (2, following)
+        if letter in spec.valued:
+            return 1 + (not value), None
+        if letter in spec.joined:
+            return 1, None
+        if letter not in spec.flags:
+            return None
+    return 1, None
+
+
+def slack_command(words: Sequence[str]) -> tuple[list[str], dict[str, str]] | None:
+    """A Slack reader's simple command (its words, redirections aside) read from the command it
+    runs: past reserved words, assignments (each kept: what it sets), coproc, and launchers
+    (SLACK_LAUNCHERS) with their options and operands; a launcher's shell command (`flock -c
+    '…'`) as `sh -c` runs it; `command -v`'s, none. None for an option a launcher doesn't know:
+    what it runs isn't known."""
+    given: dict[str, str] = {}
+    at = 0
+    while at < len(words):
+        word = words[at]
+        program = program_of(word)
+        if word in KEYWORDS:
+            at += 1
+        elif isinstance(word, Assignment) or ASSIGNMENT.match(word):
+            key, _, value = word.partition("=")
+            given[key.rstrip("+")] = value
+            at += 1
+        elif program == "coproc":  # (`coproc nc …`, `coproc NAME { nc …; }`.)
+            at += 1
+            if "{" in words[at : at + 2]:
+                at = words.index("{", at) + 1
+        elif program == "command" and any(
+            word[:1] == "-" and {"v", "V"} & set(word[1:]) for word in words[at + 1 : at + 3]
+        ):
+            return [], given  # (A lookup: nothing it names runs.)
+        elif program in SLACK_LAUNCHERS:
+            operands, ended, at = SLACK_LAUNCHERS[program].operands, False, at + 1
+            while at < len(words):
+                word = words[at]
+                if not ended and word == "--":
+                    ended, at = True, at + 1
+                elif word == "-" and program == "env":
+                    at += 1  # (`env -`: as `env -i`.)
+                elif ended or word[:1] != "-" or word == "-":
+                    if not operands:
+                        break
+                    operands, at = operands - 1, at + 1  # (Its options may follow: GNU's.)
+                else:
+                    following = str(words[at + 1]) if at + 1 < len(words) else ""
+                    read = launcher_option(program, word, following)
+                    if read is None:
+                        return None
+                    if read[1] is not None:
+                        return ["sh", "-c", read[1]], given
+                    at += read[0]
+        else:
+            break
+    return list(words[at:]), given
+
+
+# Runners whose command follows a word of theirs (`mise exec X`) the floor doesn't read past (it
+# reads COMMAND_RUNNERS' and RUN_FIRST's), and their options that take a value past the floor's
+# (RUN_VALUED, RUNNER_VALUED): another option is taken for a flag. parallel's options: one it
+# doesn't know asks.
+SLACK_RUNNERS = {"mise": {"exec", "x"}, "asdf": {"exec"}, "direnv": {"exec"}, "devbox": {"run"},
+                 "conda": {"run"}, "nix": {"-c", "--command"}}  # fmt: skip
+SLACK_RUNNER_VALUED = frozenset({"-n", "--name", "-E", "--env", "-j", "--jobs", "--cd"})
+PARALLEL_VALUED = frozenset({"-a", "--arg-file", "-C", "--colsep", "-d", "--delimiter", "-E", "-I",
+                             "-j", "--jobs", "-P", "--max-procs", "-L", "--max-lines", "-l", "-N",
+                             "-n", "--max-args", "--max-replace-args", "-S", "--sshlogin",
+                             "--joblog", "--halt", "--halt-on-error", "--timeout", "--delay",
+                             "--retries", "--load", "--memfree", "--nice", "--tmpdir", "--results",
+                             "--res", "--workdir", "--wd", "--block", "--recend", "--recstart",
+                             "--env", "--basefile", "--bf", "--return", "--transferfile", "--tf",
+                             "--tagstring", "--tag-string", "--sshdelay", "-s", "--max-chars",
+                             "--arg-sep", "--arg-file-sep", "--termseq"})  # fmt: skip
+PARALLEL_FLAGS = frozenset({"-k", "--keep-order", "-v", "--verbose", "-q", "--quote", "--dry-run",
+                            "--pipe", "--pipepart", "--tag", "-u", "--ungroup", "--line-buffer",
+                            "--lb", "--group", "--bar", "--progress", "--eta", "--shuf", "-0",
+                            "--null", "--xargs", "-X", "-m", "--no-notice", "--will-cite", "-r",
+                            "--no-run-if-empty", "--files", "--resume", "--resume-failed",
+                            "--retry-failed", "--plus", "--silent"})  # fmt: skip
+PARALLEL_SOURCES = frozenset({":::", ":::+", "::::", "::::+"})
+
+
+def first_of(words: list[str], wanted: Iterable[str], start: int) -> int:
+    """Where the first of these words is in a command's words from `start`; their end if none."""
+    found = len(words)
+    for word in wanted:
+        with contextlib.suppress(ValueError):
+            found = words.index(word, start, found)
+    return found
+
+
+def runner_runs(program: str, words: list[str]) -> list[list[str] | str] | None:
+    """What a runner (its name first in these words) runs: each command's words, or text to read
+    as a line. find's each `-exec…` up to its `;` or `+` (an `-exec` before that is a word of it,
+    as find reads it; with neither, the line's end); parallel's command, or each command given
+    after its `:::`; a runner's (SLACK_RUNNERS, RUN_FIRST) after its first runner word, past its
+    options. None where it can't be read (parallel's commands from a file, an option of its that
+    isn't known)."""
+    if program == "find":
+        runs: list[list[str] | str] = []
+        at = first_of(words, FIND_EXECS, 1)
+        while at < len(words) and len(runs) <= MOST_LAUNCHED:  # (Past those, the line asks.)
+            end = first_of(words, (";", "+"), at + 1)
+            runs.append(words[at + 1 : end])
+            at = first_of(words, FIND_EXECS, end + 1)
+        return runs
+    if program == "parallel":
+        at = 1
+        while at < len(words) and words[at][:1] == "-":
+            option, joined, _ = words[at].partition("=")
+            if option == "--":
+                at += 1
+                break
+            if option in PARALLEL_VALUED:
+                at += 1 + (not joined)
+            elif option in PARALLEL_FLAGS or option[:2] in PARALLEL_VALUED - {"--"}:
+                at += 1  # (A flag, or a letter's value joined to it: `-j4`.)
+            else:
+                return None
+        end = first_of(words, PARALLEL_SOURCES, at)
+        if end > at:
+            return [words[at:end]]
+        if any(words[i].startswith("::::") for i in range(end, len(words))):
+            return None  # (Commands from a file.)
+        return [str(word) for word in words[end:] if word not in PARALLEL_SOURCES]
+    keywords = SLACK_RUNNERS.get(program) or COMMAND_RUNNERS.get(program)
+    if program in RUN_FIRST:
+        at = 1
+    elif keywords:
+        at = next((i + 1 for i in range(1, len(words) - 1) if words[i] in keywords), 0)
+    else:
+        return []
+    while 0 < at < len(words):
+        word = words[at]
+        if word == "--":
+            at += 1
+            break
+        if not (word.startswith("-") or ("@" in word and program in {"mise", "asdf"})):
+            break
+        valued = word in SLACK_RUNNER_VALUED or word in RUN_VALUED or word in RUNNER_VALUED
+        at += 1 + ("=" not in word and valued)
+    if program == "direnv" and 0 < at < len(words):
+        at += 1  # (Its folder: `direnv exec . X`.)
+    return [words[at:]] if 0 < at < len(words) else []
+
+
+# What starts a command later, past the line and its turn, read for the command it starts
+# (started_later). tmux's commands that run a shell command or type one, those that run none
+# (another one asks: `set-hook`, `source-file`, `command-prompt`, `set-option`…), and its options
+# that take a value; screen's, and its `-X` commands that run or type one, or none; watch's;
+# launchctl's that run a command, and those that start none.
+TMUX_STARTS = frozenset({
+    "new", "new-session", "new-window", "neww", "split-window", "splitw", "respawn-pane",
+    "respawnp", "respawn-window", "respawnw", "run-shell", "run", "display-popup", "popup",
+    "send-keys", "send", "if-shell", "if", "pipe-pane", "pipep",
+})  # fmt: skip
+TMUX_NOTHING = frozenset({
+    "ls", "list-sessions", "lsw", "list-windows", "lsp", "list-panes", "lsc", "list-clients",
+    "lsb", "list-buffers", "lsk", "list-keys", "lscm", "list-commands", "attach",
+    "attach-session", "a", "at", "detach", "detach-client", "kill-session", "kill-server",
+    "killw", "kill-window", "killp", "kill-pane", "has", "has-session", "switchc",
+    "switch-client", "selectw", "select-window", "selectp", "select-pane", "rename",
+    "rename-session", "renamew", "rename-window", "resizep", "resize-pane", "display",
+    "display-message", "capturep", "capture-pane", "show", "show-options", "showw",
+    "show-window-options", "showb", "show-buffer", "showenv", "show-environment", "info",
+    "start", "start-server", "next", "next-window", "prev", "previous-window", "last",
+    "last-window", "lastp", "last-pane", "selectl", "select-layout", "wait", "wait-for",
+    "clearhist", "clear-history", "copy-mode", "swapp", "swap-pane", "swapw", "swap-window",
+    "breakp", "break-pane", "joinp", "join-pane", "movew", "move-window", "movep", "move-pane",
+    "linkw", "link-window", "unlinkw", "unlink-window", "rotatew", "rotate-window", "resizew",
+    "resize-window", "nextl", "next-layout", "prevl", "previous-layout", "displayp",
+    "display-panes",
+})  # fmt: skip
+TMUX_VALUED = frozenset("tsncxyeFfTNpwlL")
+TMUX_GLOBAL_VALUED = frozenset({"-L", "-S", "-f", "-T"})
+TMUX_GLOBAL_FLAGS = frozenset({"-2", "-C", "-CC", "-D", "-l", "-N", "-u", "-v", "-V"})
+TMUX_KEYS = re.compile(
+    r"(?:Enter|KPEnter|Escape|Space|Tab|BTab|BSpace|Up|Down|Left|Right|Home|End|PPage|NPage|"
+    r"PageUp|PageDown|DC|IC|F\d+|[CMS]-.+)"
+)
+SCREEN_VALUED = frozenset("SpTtehs")
+SCREEN_FLAGS = frozenset("aAdDrRxmLUOilnqQvfw")
+SCREEN_NOTHING = frozenset({"quit", "detach", "kill", "windows", "hardcopy", "select", "title",
+                            "sessionname", "width", "height", "log", "logfile",
+                            "clear"})  # fmt: skip
+WATCH_VALUED = frozenset({"-n", "--interval", "-q", "--equexit"})
+WATCH_FLAGS = frozenset({"-d", "--differences", "-g", "--chgexit", "-t", "--no-title", "-b",
+                         "--beep", "-e", "--errexit", "-p", "--precise", "-c", "--color", "-x",
+                         "--exec", "-w", "--no-wrap", "-C", "--no-color"})  # fmt: skip
+LAUNCHCTL_STARTS = frozenset({"submit", "asuser", "bsexec"})
+LAUNCHCTL_NOTHING = frozenset({
+    "list", "print", "print-cache", "print-disabled", "blame", "version", "help", "error", "export",
+    "procinfo", "hostinfo", "resolveport", "limit", "getenv", "managerpid", "manageruid",
+    "managername", "dumpstate", "dumpjpcategory", "unload", "bootout", "stop", "remove",
+    "disable", "kill", "setenv", "unsetenv",
+})  # fmt: skip
+LATER_STARTERS = frozenset({"tmux", "screen", "watch", "launchctl", "crontab", "at", "batch",
+                            "nix-shell"})  # fmt: skip
+
+
+def tmux_later(words: list[str]) -> list[str] | None:
+    """The shell commands tmux's commands (each up to its `;`) run or type, as text; an `if`'s
+    tmux commands, read as tmux's; None for a command, or an option, it doesn't read."""
+    texts: list[str] = []
+    at = 0
+    while at < len(words) and words[at][:1] == "-":
+        if words[at] == "-c" and at + 1 < len(words):
+            texts.append(words[at + 1])  # (`tmux -c 'cmd'`: run as a shell's.)
+        elif words[at] not in TMUX_GLOBAL_VALUED | TMUX_GLOBAL_FLAGS:
+            return None
+        at += 1 + (words[at] in TMUX_GLOBAL_VALUED | {"-c"})
+    segment: list[str] = []
+    for word in [*words[at:], ";"]:
+        if word not in {";", "\\;"}:
+            segment.append(word)
+            continue
+        if not segment or segment[0] in TMUX_NOTHING:
+            segment = []
+            continue
+        if segment[0] not in TMUX_STARTS:
+            return None
+        given: list[str] = []
+        index = 1
+        while index < len(segment):
+            item = segment[index]
+            index += 1
+            if item[:1] == "-" and len(item) > 1:
+                if segment[0] in {"send-keys", "send"} and set(item[1:]) & {"H", "X", "K"}:
+                    return None  # (Keys given as hex, a copy mode's or a key table's.)
+                letters = item[1:]
+                valued = next((i for i, letter in enumerate(letters) if letter in TMUX_VALUED), -1)
+                index += valued == len(letters) - 1  # (`-ds NAME`: its last letter's value next.)
+                continue
+            if segment[0] in {"send-keys", "send"} and TMUX_KEYS.fullmatch(item):
+                given.append("\n")
+                continue
+            given.append(item)
+        if segment[0] in {"if-shell", "if"}:
+            texts += given[:1] + [f"tmux {command}" for command in given[1:3]]
+        elif text := " ".join(given).strip():
+            texts.append(text)
+        segment = []
+    return texts
+
+
+def screen_later(words: list[str]) -> list[str] | None:
+    """The shell command screen starts or types (`-X stuff`), as text; None for a file of its
+    commands (`-c`), an option, or a `-X` command, it doesn't read."""
+    at = 0
+    while at < len(words) and words[at][:1] == "-":
+        option = words[at]
+        at += 1
+        if option in {"-ls", "-list", "-wipe", "-version", "-help"}:
+            return []
+        if option == "-X":
+            command = words[at:]
+            if command[:1] == ["stuff"]:
+                return [" ".join(command[1:]).replace("\\n", "\n").replace("\\r", "\n")]
+            if command[:1] in (["exec"], ["screen"]):
+                return [shlex.join(command[1:])]
+            return [] if command[:1] and command[0] in SCREEN_NOTHING else None
+        for index, letter in enumerate(option[1:], 2):  # (`-c FILE`, its commands: none read.)
+            if letter in SCREEN_VALUED:
+                at += not option[index:]
+                break
+            if letter not in SCREEN_FLAGS:
+                return None
+    return [shlex.join(words[at:])] if at < len(words) else []
+
+
+def started_later(program: str, arguments: Sequence[str]) -> list[str] | None:
+    """The code a program starts that runs after this line (its turn over too), as text to read
+    as a line of its own: tmux's and screen's shell commands and the keys they type, watch's
+    command, launchctl's `submit`, `asuser` and `bsexec`, nix-shell's `--run`; None for one that
+    can't be read: a tmux or screen command or option not read, a job launchctl loads from a file
+    or starts by name, `crontab` given jobs, `at -f`. (at's and batch's from their input:
+    fed_code.) [] for none."""
+    words = list(arguments) if program in LATER_STARTERS else []
+    if program == "tmux":
+        return tmux_later(words)
+    if program == "screen":
+        return screen_later(words)
+    if program == "watch":
+        at, direct = 0, False
+        while at < len(words) and words[at][:1] == "-":
+            option, joined, _ = words[at].partition("=")
+            if option not in WATCH_VALUED | WATCH_FLAGS:
+                return None
+            direct = direct or option in {"-x", "--exec"}
+            at += 1 + (option in WATCH_VALUED and not joined)
+        if at >= len(words):
+            return []
+        return [shlex.join(words[at:]) if direct else " ".join(words[at:])]
+    if program == "launchctl":
+        command = words[:1]
+        if not command or command[0] in LAUNCHCTL_NOTHING:
+            return []
+        if command[0] not in LAUNCHCTL_STARTS:
+            return None
+        rest = words[2:] if command[0] in {"asuser", "bsexec"} else words[1:]  # (Its user, pid.)
+        given: dict[str, str] = {}
+        while command[0] == "submit" and rest[:1] and rest[0][:1] == "-" and rest[0] != "--":
+            given[rest[0]] = rest[1] if len(rest) > 1 else ""
+            rest = rest[2:]
+        rest = rest[1:] if rest[:1] == ["--"] else rest
+        if "-p" in given:
+            rest = [given["-p"], *rest[1:]]  # (`-p PROGRAM -- argv0 …`.)
+        return [shlex.join(rest)] if rest else []
+    if program == "crontab":
+        return [] if any(word in {"-l", "-r", "-T", "-V"} for word in words) else None
+    if program in {"at", "batch"}:
+        return None if any(word.startswith("-f") for word in words) else []
+    if program == "nix-shell":
+        return [
+            words[at + 1] for at, word in enumerate(words[:-1]) if word in {"--run", "--command"}
+        ]
+    return []
+
+
+def config_sets_address(arguments: Sequence[str]) -> bool:
+    """Whether git, given these arguments, runs `git config` to set where a remote is
+    (GIT_ADDRESS_SETTING: `git config remote.origin.url …`, `git config set url.….insteadOf …`,
+    `--global` or `--file` too), as its own `-c` does; one that reads (`--get`, `-l`, `git config
+    get`) or sets another key (`user.name`) sets none."""
+    at = 0
+    while at < len(arguments) and arguments[at].startswith("-"):
+        at += 2 if arguments[at] in GIT_GLOBAL_VALUED else 1  # (Its options before its command.)
+    words = list(arguments[at + 1 :]) if arguments[at : at + 1] == ["config"] else []
+    if words[:1] == ["set"]:
+        words = words[1:]
+    elif words[:1] and words[0] in GIT_CONFIG_COMMANDS:
+        return False
+    operands: list[str] = []
+    index = 0
+    while index < len(words):
+        word = words[index]
+        index += 1
+        if word in GIT_CONFIG_READS:
+            return False
+        if word.startswith("-"):
+            index += "=" not in word and word in GIT_CONFIG_VALUED
+        else:
+            operands.append(word)
+    return len(operands) > 1 and bool(GIT_ADDRESS_SETTING.fullmatch(operands[0]))
+
+
+# Variables whose value a program runs, read as a line of the line's own: the floor's
+# (GIT_RUN_VARIABLES: git's editors, pager, ssh command…), and gh's, a browser's, man's and less's;
+# and BASH_ENV, a file bash runs first.
+SLACK_RUN_VARIABLES = frozenset({"GH_EDITOR", "GH_PAGER", "GH_BROWSER", "BROWSER", "MANPAGER",
+                                 "LESSOPEN", "LESSCLOSE"})  # fmt: skip
+RUN_FILE_VARIABLES = frozenset({"BASH_ENV"})
+SETTERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
+
+
+def settings_network(
+    program: str, arguments: Sequence[str], given: dict[str, str], depth: int, budget: list[int]
+) -> bool:
+    """Whether a command sets a variable whose value a program runs (SLACK_RUN_VARIABLES) to
+    code that may reach the network: before it (`GIT_EDITOR='…' git commit`), alone, by env, or
+    by export, declare…; or sets BASH_ENV; or one of them by printf -v or read, a value that
+    isn't read here."""
+    if program in SETTERS:
+        given = given | assigned(arguments)
+    if RUN_FILE_VARIABLES & given.keys():
+        return True
+    run = GIT_RUN_VARIABLES | SLACK_RUN_VARIABLES
+    if program in {"printf", "read"} and run & {word.removeprefix("-v") for word in arguments}:
+        return True
+    runs = [value for key, value in given.items() if key in run and value]
+    return any(networked(value, depth + 1, budget) for value in runs)
+
+
+def spent(budget: list[int], count: int = 1) -> bool:
+    """Whether reading `count` more commands a line runs passes its MOST_LAUNCHED."""
+    budget[0] -= count
+    return budget[0] < 0
+
+
+def launched_network(words: list[str], depth: int, budget: list[int]) -> bool:
+    """Whether a Slack reader's simple command may reach the network through what it launches,
+    as networked's own reading (RC3's) doesn't: past SLACK_LAUNCHERS (an option one doesn't know
+    asks), a run variable it sets (settings_network), each command a runner, find, parallel or
+    coproc runs (runner_runs), read so in turn, and code it starts later (started_later); a
+    command it runs whose name an expansion makes (`uv run $N`). Past the line's MOST_LAUNCHED
+    commands run so (`budget`), it asks."""
+    first = unwrapped(words)[0]
+    floors = program_of(command_name(first)[0]) if first else ""
+    pending: list[tuple[list[str], int]] = [(redirection_free(words), 0)]
+    while pending:
+        run, level = pending.pop()
+        read = slack_command(run)
+        if read is None:
+            return True
+        rest, given = read
+        name, start = command_name(rest)
+        program = program_of(name) if name else ""
+        arguments = rest[start:]
+        if settings_network(program, arguments, given, depth, budget):
+            return True
+        if not name:
+            continue
+        if made_up(name) and not looked_up(run):
+            return True  # (One a runner runs, `uv run $N`: any, as B-5 reads a line's own.)
+        if launched_reaches(program, arguments, depth, budget):
+            return True
+        if level or program != floors:  # (What networked's own reading of the line missed.)
+            scripts = inner_scripts(rest) if program in FED_SHELLS | {"emulate"} else []
+            if program in EVALUATORS - {"alias"}:
+                scripts.append(" ".join(arguments))
+            if any(networked(script, depth + 1, budget) for script in scripts if script):
+                return True
+        runs = runner_runs(program, rest)
+        if runs is None or (runs and spent(budget, len(runs))):
+            return True
+        for each in runs:
+            if isinstance(each, str):
+                if networked(each, depth + 1, budget):
+                    return True
+            else:
+                pending.append((each, level + 1))
+    return False
+
+
+def launched_reaches(program: str, arguments: Sequence[str], depth: int, budget: list[int]) -> bool:
+    """Whether a command a Slack reader's line launches reaches the network itself (NET_PROGRAMS;
+    scp and rsync to a host; git, net_git, and `git config` re-pointing a remote; openssl's
+    connections), or starts code later that may (started_later), or that can't be read."""
+    if arguments and all(word in ABOUT_ITSELF for word in arguments):
+        return False
+    if (
+        program in NET_PROGRAMS
+        or (program in HOSTED_COPIES and any(":" in word for word in arguments))
+        or (program == "git" and (net_git(list(arguments)) or config_sets_address(arguments)))
+        or (program == "openssl" and arguments[:1] and arguments[0] in OPENSSL_CONNECTS)
+    ):
+        return True
+    texts = started_later(program, arguments)
+    if texts is None or (texts and spent(budget, len(texts))):
+        return True
+    return any(networked(text, depth + 1, budget) for text in texts)
+
+
+def launched_feeds(words: list[str]) -> bool:
+    """Whether a command a launcher runs (slack_command) is a shell or at or batch: a heredoc it
+    is given is code (networked reads it)."""
+    read = slack_command(redirection_free(words))
+    name = command_name(read[0])[0] if read else ""
+    return program_of(name) in FED_SHELLS | FED_LATER if name else False
+
+
+# What evaluates a variable's value as arithmetic or code later in a line: `((…))`, `$((…))`,
+# `$[…]`, a subscript (`${a[n]}`, `b[n]=1`), a substring's offset (`${n:n}`), let, eval, declare
+# -i, `[[ … -gt … ]]` (bash runs a substitution it finds in a value it evaluates so: QA's B-6 on
+# 0.1.80 RC3, B-9 on RC4).
+LATER_EVALUATED = re.compile(
+    r"\(\(|\$\[|\$\{#?\w+(?:\[|:(?![-=?+]))|\]\+?=|\b(?:let|eval)\b|"
+    r"\b(?:declare|typeset|local)\s+-\w*i"
+)
+COMPARED = re.compile(r"\s-(?:eq|ne|lt|le|gt|ge)\b")
+
+
+def deferred_code(command: str) -> list[str] | None:
+    """What a line keeps as text that bash may run later as code, where it has arithmetic or
+    eval that may read it (LATER_EVALUATED: `n='a[$(nc …)]'; (( n > 1 ))`): the substitutions
+    (`$(…)`, backquotes) in its single-quoted text, wherever it stands (an assignment's value,
+    printf -v's, a here-string's); None where one is unbalanced (`p='$('`, joined later) or
+    escaped (`"a[\\$(…)]"`): what it runs isn't known. A value read from input or a file isn't
+    read."""
+    if "$(" not in command and "`" not in command:
+        return []
+    if not LATER_EVALUATED.search(command) and not ("[[" in command and COMPARED.search(command)):
+        return []
+    found: list[str] = []
+    at, double = 0, False
+    while at < len(command):
+        char = command[at]
+        if char == "\\":
+            if command[at + 1 : at + 3] == "$(" or command[at + 1 : at + 2] == "`":
+                return None
+            at += 2
+        elif char == "'" and not double:
+            end = command.find("'", at + 1)
+            end = len(command) if end < 0 else end
+            text = command[at + 1 : end]
+            if "$(" in text or "`" in text:
+                if text.count("(") != text.count(")") or text.count("`") % 2:
+                    return None
+                found += without_substitutions(text, quoted=True)[1]
+            at = end + 1
+        else:
+            double ^= char == '"'
+            at += 1
+    return found
+
+
+def networked(command: str, depth: int = 0, budget: list[int] | None = None) -> bool:
     """Whether a line may reach the network (a Slack reader's is then read for what it sends:
     sends_nothing): a bash socket, or a command of it that runs a network program (NET_PROGRAMS;
     scp and rsync to a host; git, net_git), past what runs the command after it (env, timeout,
     xargs, sudo…), in a shell's `-c`, eval, find's `-exec`, a substitution, or a heredoc a shell
-    reads. A line that doesn't parse, where a network program's name stands as a word."""
+    reads. A line that doesn't parse, where a network program's name stands as a word. And what
+    a command launches (launched_network: past launchers, what runners run, what starts later,
+    the variables whose value a program runs), and code kept for arithmetic or eval
+    (deferred_code): only ever more (QA's B-6 on 0.1.80 RC3); at most MOST_LAUNCHED commands so
+    in a line (`budget`), past them it asks."""
+    budget = [MOST_LAUNCHED] if budget is None else budget
     if NET_SOCKETS.search(command):
         return True
     if depth > MOST_NESTED:
@@ -7457,15 +8061,17 @@ def networked(command: str, depth: int = 0) -> bool:
     if parsed is None:
         return any(word in NET_PROGRAMS for word in re.findall(r"[\w.+-]+", command))
     commands, inside = parsed
-    fed = False
+    fed, heredoc = False, "<<" in command  # (One may be given to what a launcher runs.)
     for joiner, words in commands:
         if not words:
             continue
+        if not joiner.endswith("((") and launched_network(words, depth, budget):
+            return True
         rest, _ = unwrapped(words)
         name, start = command_name(rest)
         program = program_of(name) if name else ""
         arguments = rest[start:]
-        fed = fed or program in FED_SHELLS
+        fed = fed or program in FED_SHELLS or (heredoc and launched_feeds(words))
         if name and made_up(name) and not joiner.endswith("((") and not looked_up(words):
             return True  # (A command whose name an expansion makes, `$N`, `$(…)`: any, B-5.)
         if arguments and set(arguments) <= ABOUT_ITSELF:
@@ -7483,13 +8089,17 @@ def networked(command: str, depth: int = 0) -> bool:
         for option in FIND_EXECS & set(arguments) if program == "find" else ():
             ran = arguments[arguments.index(option) + 1 :]
             scripts.append(" ".join(itertools.takewhile(lambda w: w not in {";", "+"}, ran)))
-        if any(networked(script, depth + 1) for script in scripts if script):
+        if any(networked(script, depth + 1, budget) for script in scripts if script):
             return True
-    if any(networked(text, depth + 1) for text in inside):
+    if any(networked(text, depth + 1, budget) for text in inside):
         return True
-    if (texts := fed_code(command)) is None or any(networked(t, depth + 1) for t in texts):
+    if (texts := fed_code(command)) is None or any(networked(t, depth + 1, budget) for t in texts):
         return True  # (A shell fed code by `<<<`, a pipe or `<(…)`: read, or asks, B-5.)
-    return fed and any(networked(body, depth + 1) for body, _ in heredocs(command)[1])
+    if (kept := deferred_code(command)) is None or any(
+        networked(text, depth + 1, budget) for text in kept
+    ):
+        return True
+    return fed and any(networked(body, depth + 1, budget) for body, _ in heredocs(command)[1])
 
 
 def looked_up(words: Sequence[str]) -> bool:
@@ -7521,6 +8131,10 @@ def printed(words: Sequence[str]) -> str | None:
     return text
 
 
+# What runs its input later as a shell reads it (B-6): read as code a shell is fed.
+FED_LATER = frozenset({"at", "batch"})
+
+
 def fed_code(command: str) -> list[str] | None:
     """The code a line feeds a shell on its input or as a file it reads, as read (heredocs
     aside: networked reads those): a here-string's text (`bash <<< '…'`), what echo or printf
@@ -7539,6 +8153,9 @@ def fed_code(command: str) -> list[str] | None:
         plain = redirection_free(words)
         rest, xargs = unwrapped(plain)
         name = program_of(rest[0]) if rest else ""
+        launched = None if name in FED_SHELLS | FED_LATER else slack_command(plain)
+        if launched and launched[0]:
+            rest, name = launched[0], program_of(launched[0][0])  # (What a launcher runs: B-6.)
         following = commands[index + 1] if index + 1 < len(commands) else None
         last = words[-1]
         process = (
@@ -7560,6 +8177,10 @@ def fed_code(command: str) -> list[str] | None:
             continue
         piped = "|" in joiner.replace("||", "")
         kind, _ = code_of(rest, piped, xargs)
+        if name in FED_LATER:  # (They run their input later, as a shell reads it: B-6.)
+            kind = "stdin"
+            if any(isinstance(word, Redirecting) and word[word.at :] == "<" for word in words):
+                return None  # (A file's: not read here.)
         if kind not in {"stdin", "fed"}:
             continue
         for at, word in enumerate(words):
