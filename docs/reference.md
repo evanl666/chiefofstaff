@@ -2441,18 +2441,26 @@ the same card too (since 0.1.77; refused before, and your yes in chat couldn't a
 tool's move from there too, which deletes what it moves: the card shows what it writes where, and
 *Allow once* lets that very write run, once (the worker can add a repository of yours with
 `add_repo` instead). Workers that read Slack can't fetch URLs with their agent's own tool, and on
-Copilot and Claude (whose requests name the addresses a command reaches) a command of theirs that
-names an address waits for your OK on the same card, unless all it does is read and send nothing
-(since 0.1.80, with Autopilot on or off): `curl` or `wget` getting an `http(s)` address written
-plainly (`-I`/`--head`, `-s`, `-m`, `-L`, `-w`, headers and cookies written out, the download to
-`/dev/null`, to the screen or to a plain file in its folder, not a hidden one), `git ls-remote` or
-`git fetch`, `ping` or `dig` of a host, with checks that only read (`ls`, `head`, `jq`). A body or
-an upload, a method but GET or HEAD, an address, header or cookie built from a variable, a file or a
-command's output, a download piped into a shell, `ssh`, `scp`, `rsync` or `nc` still ask. An address
-written plainly can still carry words the worker read, in its path or query; their network reaches
-only GitHub when sandboxed. These checks read commands as text, which can't be fully parsed:
-they are a best effort (a line too long or complex to check is refused, saying so; see [Known
-limits](../SECURITY.md#known-limits)). Protect your default branch on GitHub as well.
+Copilot and Claude a command of theirs that may reach the network waits for your OK on the same
+card, unless all it does is read and send nothing (since 0.1.80, with Autopilot on or off). A
+command may reach the network when it names an address, or runs `curl`, `wget`, `nc`, `ssh`,
+`dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, git with a remote given by a
+variable, an address or `ext::`, or a bash socket (`/dev/tcp`), in a shell's `-c`, `eval`, `find
+-exec` or a substitution too, whether or not its agent reports an address. What runs: `curl` or
+`wget` getting an `http(s)` address written plainly (`-I`/`--head`, `-s`, `-m`, `-L`, `-w`, headers
+and cookies written out, the download to `/dev/null`, to the screen or to a plain file in its
+folder, by `-o` or by `>`, not a hidden one), `git ls-remote` or `git fetch`, `ping`, `dig`, `host`
+or `nslookup` of a host, with checks that only read (`ls`, `head`, `jq`). A body or an upload, a
+method but GET or HEAD, an address with no `http(s)://`, an address, header or cookie built from a
+variable, a file or a command's output, a download piped into a shell or written (by `-o` or a
+redirection) to a hidden file or outside its folder, `ssh`, `scp`, `rsync`, `nc` or a socket still
+ask. By design, what the worker types into an address written plainly runs: its path, query or
+host, a header, a cookie, a user agent or a git address can carry words it read in Slack, typed
+out, and the check can't tell them from any other text; their network reaches only GitHub when
+sandboxed. On Codex, Slack readers' commands aren't read for the network yet. These checks read
+commands as text, which can't be fully parsed: they are a best effort (a line too long or complex
+to check is refused, saying so; see [Known limits](../SECURITY.md#known-limits)). Protect your
+default branch on GitHub as well.
 
 **Yolo** is on by default: workers act on their own, as in your own sessions. Choose *Ask before
 changing things* under *Workers* in Settings → General (under the choice, a line says what holds

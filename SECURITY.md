@@ -65,7 +65,7 @@ git](docs/reference.md#your-checkouts-and-git).
 | Your Slack token never reaches an agent; Slack is written only by Chief of Staff: a draft you approved, or in a thread you delegated by reaction (below) | **Chief of Staff** (agents' Slack write tools are refused; Slack reads are its own tools) | Always |
 | A GitHub or Slack token in the environment you start Chief of Staff from (gh's `GH_TOKEN` and the like, `COPILOT_GITHUB_TOKEN`, a Slack token, or another variable holding a GitHub token of today's forms or a Slack token or webhook) is kept out of the environment of a worker's commands; the agents and your MCP servers still sign in with them | **Chief of Staff** (Codex's environment for commands; the script Copilot and Claude source before each command) | Always, on every agent. A command can still read them from its agent's own process (`ps eww` in a script) where no OS sandbox stops it (Copilot's and Claude's do). Not git's `GIT_CONFIG_…` variables, an old 40-character token under another name, or a token your shell's own startup files export (zsh's `~/.zshenv`, which Codex's commands read) |
 | *Ask first*: a force push or a push to a default branch beyond the worker's own (its branches, its tasks' repositories), a recursive delete of home or root, `sudo`, a download run in a shell (`curl \| sh`, `bash <(curl …)`), PR reviews and closes (but of a PR its tasks opened), issue changes (but closing one in a repository its tasks created) and `gh api` writes (its card showing the method and endpoint) wait for your OK on a card; no merge (it waits on the PR's Ready to merge card); a file edit outside its folders waits on a card too, *Allow once* running that very write once | **Chief of Staff** (permission check) | *Ask first* is on for the worker (off by default; on for workers that read Slack) |
-| A worker that reads Slack waits for your OK before a command that names an address and could carry what it read out: a body or an upload, a method but GET or HEAD, an address, header or cookie built from a variable, a file or a command's output, a download run in a shell or written where it could run later, `ssh`, `scp`, `rsync` or `nc`. A network check that only reads and sends nothing (`curl -sI`, `git fetch`, `dig`) runs | **Chief of Staff** (permission check, on the addresses the worker's agent reports for a command) | *Ask first* is on for the worker, on Copilot and Claude Code. Not on Codex, which doesn't report a command's addresses (see below) |
+| A worker that reads Slack waits for your OK before a command that may reach the network (it names an address, or runs `curl`, `wget`, `nc`, `ssh`, `dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, git with a remote given by a variable, an address or `ext::`, or uses `/dev/tcp`) and could carry what it read out: a body or an upload, a method but GET or HEAD, an address with no `http(s)://`, an address, header or cookie built from a variable, a file or a command's output, a download run in a shell or written where it could run later (by `-o` or a redirection), `ssh`, `scp`, `rsync` or `nc`. A network check that only reads and sends nothing (`curl -sI`, `git fetch`, `dig`) runs, as does what the worker types into an address written plainly | **Chief of Staff** (permission check, reading the command line and the addresses the worker's agent reports for it) | *Ask first* is on for the worker, on Copilot and Claude Code. Not yet on Codex (see below) |
 | A message can't pretend to come from you or the Router | **Chief of Staff** (envelopes: only the app writes the sender; text inside is escaped) | Always |
 | Content from Slack, GitHub and the web is data, not instructions | **The model**, guided by marked envelopes (`trust="untrusted"`) | As far as the model follows its instructions |
 | Workers stay on their task and don't speak as you where the floor doesn't reach (an MCP server's write tools, a script) | **The model**; the Watchdog flags drift | As far as the model follows its instructions |
@@ -122,9 +122,8 @@ Codex and Claude Code are off until you allow one. For their workers:
   worker sandbox is on, and without it they can do anything your account can, as Copilot
   workers then can. Workers that read Slack, and *Watch for you*, run on Codex without a sandbox:
   they ask first and are refused what a Copilot Slack reader is (fetching URLs, writes outside
-  their folders, the floor), but not the check of a Slack reader's network commands: that check
-  reads the addresses an agent reports for a command, and Codex doesn't report them, so on Codex
-  a command that sends what it read to an address runs as any other does. Codex also runs its own
+  their folders, the floor), but not yet the check of a Slack reader's network commands: on
+  Codex a command that sends what it read to an address runs as any other does. Codex also runs its own
   read-only commands without asking, so a steered session could read a local file and pass it on
   through a call Chief of Staff allows. Keep them on Copilot or Claude if that matters to you.
 - **Chief of Staff's own sessions** (Router, Watchdog, Slack session, learner, checker) run on
@@ -367,6 +366,9 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   in Copilot is trusted there too.
 - On Codex, sessions that read Slack have no sandbox, and the check of a Slack reader's network
   commands doesn't cover them (see above).
+- A Slack reader's network check can't tell words it read from any other text: what it types
+  into an address written plainly (its path, query or host, a header, a cookie) runs, by design.
+  On Copilot and Claude their sandbox lets the network reach only GitHub.
 - Workers that don't read Slack can search your past Copilot sessions, as your own sessions can;
   the Router, the Slack session and Slack readers are not recorded there.
 - A process a worker starts that detaches itself can occasionally outlive the worker.

@@ -4,10 +4,14 @@
 
 - **A worker that reads Slack no longer asks before a network check that sends nothing.** A
   status check such as `curl -s -o /dev/null -w "%{http_code}" https://slack.com/api/api.test`,
-  a `curl -I` or `wget --spider`, `git fetch`, `git ls-remote`, `ping` or `dig` of an address
-  written plainly now runs without a card, with Autopilot on or off. What could carry what it
-  read out still asks: a body or an upload, an address, header or cookie built from a variable,
-  a file or a command's output, a download run in a shell, `ssh`, `scp`, `rsync` or `nc`.
+  a `curl -I` or `wget --spider`, `git fetch`, `git ls-remote`, `ping`, `dig`, `host` or
+  `nslookup` of an address written plainly now runs without a card, with Autopilot on or off, on
+  Copilot and Claude. What could carry what it read out still asks, whether or not the line
+  names an `http(s)` address: a body or an upload, an address, header or cookie built from a
+  variable, a file or a command's output, a download run in a shell or written where it could
+  run later (a hidden file or outside its folder, by `-o` or `>`), `ssh`, `scp`, `rsync` or
+  `nc`. What it types into an address itself runs: the check can't tell it from other text. Not
+  yet on Codex.
 - **A GitHub write that can't change a repository's visibility no longer counts your worker's
   repositories as public.** Once you allowed a GraphQL comment or issue whose words mention
   "visibility", or a `gh api` write Chief of Staff doesn't know (a deployment, an autolink, a

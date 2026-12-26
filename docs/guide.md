@@ -558,10 +558,12 @@ floor holds either way, and so does
 your choice for the turns Autopilot keeps going. Set it per worker in its header's **⋯** (*Ask
 first*). Workers that read Slack ask first unless you set otherwise for one. Asking first on
 Copilot or Claude, they also ask before a command that could send what they read out over the
-network: a body or an upload, an address built from a variable, a file or a command's output, a
-download run in a shell, `ssh`, `scp`, `rsync` or `nc`. A network check that sends nothing, such
-as `curl -sI <address>`, `git fetch` or `dig`, runs without asking. Autopilot leaves those cards for
-you.
+network, whether or not it names an address: a body or an upload, an address built from a
+variable, a file or a command's output, a download run in a shell or written where it could run
+later, `ssh`, `scp`, `rsync` or `nc`. A network check that sends nothing, such as
+`curl -sI <address>`, `git fetch` or `dig`, runs without asking; so does what they type into an
+address themselves, which the check can't tell from any other text. Autopilot leaves those cards
+for you.
 
 **Sandbox** (Settings → General → Workers → *Advanced*; off by default; macOS and Linux) keeps
 workers inside their own folders: their commands run in an OS sandbox, write only there, never see
