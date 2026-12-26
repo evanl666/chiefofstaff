@@ -42,7 +42,8 @@
   days, while workers on Claude's default model would have run. Now only that worker waits, in
   Claude's own words ("Fable 5.2 requires usage credits, which your organization has turned
   off"), and one click on its card switches it back to its default model. Model menus mark that
-  model "needs usage credits", and the Router doesn't pick it for new workers.
+  model "needs usage credits", Settings' too, where choosing it for new workers says they would
+  wait for usage credits; the Router doesn't pick it for new workers.
 - **A refusal that names none of your plan's limits holds nothing.** When Claude refuses a
   request without naming one of your plan's windows (5-hour, weekly, Opus, Sonnet), or while each
   of them has room, nothing else waits: the task it paused tries again by itself after 5 minutes

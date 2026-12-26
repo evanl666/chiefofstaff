@@ -2773,8 +2773,9 @@ opens the worker it went to.
   words ("Fable 5.2 requires usage credits, which your organization has turned off. Switch this
   worker back to Opus, or turn on usage credits."). *Switch to Opus* (its default model) is one
   click, and it goes on there; with usage credits on, *Go on* is in its **⋯**. Model menus mark
-  that model *needs usage credits* and the Router doesn't choose it for a worker, until a worker
-  runs on it again or you choose it yourself.
+  that model *needs usage credits* (Settings' too: chosen there for new workers, a line says
+  they would wait for usage credits) and the Router doesn't choose it for a worker, until a
+  worker runs on it again or you choose it in a worker's own menu.
 
 ### Chief of Staff's own sessions on another agent
 

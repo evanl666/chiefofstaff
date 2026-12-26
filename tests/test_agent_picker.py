@@ -1788,7 +1788,8 @@ async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worke
     refused the owner's own messages (Not sent) and paused that task until then. It is that
     model refused for that worker: nothing else waits; the worker waits for the owner, told
     plainly in Claude's words, with one click back to its default model; that model is marked
-    in its menu, and the Router can't pick it. 0.1.80 RC1's live lane (F1, F2): 2.1.335's stream
+    in its menus (Settings' too: page QA's HC27-L1), and the Router can't pick it. 0.1.80 RC1's
+    live lane (F1, F2): 2.1.335's stream
     carries no server body (no model name nor notice), only its result's words ("Fable 5.2
     requires usage credits. Switch to another model to continue."), and refused again by the
     same process, no frame: the card said "fable needs usage credits", never the raw alias now,
@@ -1838,6 +1839,11 @@ async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worke
         # Marked in its model menu; the Router can't pick it for a worker, nor finds it listed.
         listed = {model["id"]: model for model in await runtime.agent_models("claude")}
         assert listed["fable"].get("needs_credits") and not listed["sonnet"].get("needs_credits")
+        # And in Settings' menus (New workers on Claude, each role's), as its look lists them:
+        # page QA's HC27-L1, plain "Fable" there.
+        look = await runtime.look_for_agent("claude")
+        shown = {model["id"]: model for model in look["models"]}
+        assert shown["fable"].get("needs_credits") and not shown["sonnet"].get("needs_credits")
         said = await call_tool(runtime, "list_sessions", harness.router_id)
         models = json.loads(said.text_result_for_llm)["agents"]["models"]
         assert models == {"claude": ["default", "sonnet", "haiku"]}, "no Fable"

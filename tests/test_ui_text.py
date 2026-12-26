@@ -1751,6 +1751,20 @@ def test_a_model_claude_refused_for_usage_credits_is_marked_in_its_menus():
                      "GPT X · needs usage credits"]  # fmt: skip
 
 
+def test_choosing_a_model_that_needs_usage_credits_for_new_workers_warns():
+    """Page QA's HC27-L1 (0.1.80 RC1): Settings' New workers on Claude listed plain "Fable",
+    which Claude had refused for usage credits; chosen there, each new Claude worker waited on
+    its credits card. Marked as in a worker's menu, and chosen, one line says so (the choice
+    stands)."""
+    found = run_js(
+        f"const a = await import({json.dumps((STATIC / 'agentspage.js').as_uri())});\n"
+        "return [a.creditsNote('claude', { id: 'fable', name: 'Fable', needs_credits: true }),"
+        " a.creditsNote('claude', { id: 'opus', name: 'Opus' }), a.creditsNote('claude', null)];"
+    )
+    warns = "Fable needs usage credits, so new workers on Claude would wait for them."
+    assert found == [warns, "", ""]
+
+
 def test_a_check_back_says_its_day_when_not_today():
     """0.1.62: "Checks back at 7:12 AM" of a check-back tomorrow morning (the sidebar said its
     day): its day too, as a limit's reset says it. (Moments of today and tomorrow in local time,

@@ -7813,7 +7813,9 @@ class Runtime:
         except ValueError:
             checked = {}
         signed = agents.SIGNED_IN.get(facts["account"], "signed in")
-        entry |= {"version": facts["version"], "models": models}
+        # Each model Claude refused for usage credits marked, as a worker's menu marks it (page
+        # QA's HC27-L1: Settings' menus listed plain "Fable").
+        entry |= {"version": facts["version"], "models": self.credits_marked(name, models)}
         if note := agents.version_note(
             name, facts["version"], checked if isinstance(checked, dict) else None
         ):

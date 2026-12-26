@@ -157,6 +157,11 @@ const copilotName = (id) => copilotModels().find((model) => model.id === id)?.na
 const lookOf = (name) => looked?.agents?.find((agent) => agent.name === name) || null;
 const agentModels = (name) => lookOf(name)?.models || [];
 const defaultModel = (name) => agentModels(name).find((model) => model.default) || agentModels(name).find((model) => model.id === "default");
+// One line under New workers when the model they'd start with on an agent is one its agent
+// refused for usage credits (needs_credits: page QA's HC27-L1); "" else. The choice stands.
+export function creditsNote(agent, model) {
+  return model?.needs_credits ? `${model.name || model.id} needs usage credits, so new workers on ${short(agent)} would wait for them.` : "";
+}
 function agentModelName(name, id) {
   const model = id ? agentModels(name).find((item) => item.id === id) : defaultModel(name);
   if (!model) return id || "";
@@ -349,6 +354,7 @@ function workRow(kind, name, tip) {
     runs,
     ...ALL.filter((agent) => agent === "copilot" || others.includes(agent)).map((agent) => modelPair(kind, name, agent)),
     el("small", { class: "line warn", id: `work-${kind}-line`, hidden: true }),
+    kind === "workers" ? el("small", { class: "line warn", id: "work-workers-credits", hidden: true }) : null,
     kind === "workers" ? el("small", { class: "line", id: "work-workers-hint" }) : null,
   );
 }
@@ -356,7 +362,7 @@ function workRow(kind, name, tip) {
 function modelPair(kind, name, agent) {
   const [modelField, effortField] = fieldsOf(kind, agent);
   const saved = work().models?.[kind]?.[agent] || {};
-  const model = el("select", { name: modelField, "data-models": agent, "data-first": "plain", "aria-label": `${name}: model on ${label(agent)}` });
+  const model = el("select", { name: modelField, "data-models": agent, "data-first": "plain", "aria-label": `${name}: model on ${label(agent)}`, ...(kind === "workers" && agent !== "copilot" ? { "aria-describedby": "work-workers-credits" } : {}) });
   const effort = el("select", { name: effortField, "data-efforts-for": modelField, "aria-label": `${name}: effort on ${label(agent)}` });
   const shown = agent === "claude" && saved.model === "default" ? "" : saved.model || "";
   model.dataset.savedValue = saved.model || "";
@@ -430,6 +436,13 @@ function syncWork() {
     const line = $(`#work-${kind}-line`);
     line.textContent = select.value === select.dataset.saved ? lineOf(kind) : "";
     line.hidden = !line.textContent;
+    if (kind === "workers") {
+      // The model they'd start with there, as its menu says it: one that needs usage credits.
+      const model = row.querySelector(`.cells[data-agent="${agent}"] select[data-models]`);
+      const note = $("#work-workers-credits");
+      note.textContent = model && agent !== "copilot" ? creditsNote(agent, agentModels(agent).find((item) => item.id === model.value)) : "";
+      note.hidden = !note.textContent;
+    }
   }
   const workers = field("agent_new_workers");
   const now = workers.value === workers.dataset.saved && looked?.workers?.now ? looked.workers.now : meant(workers);
