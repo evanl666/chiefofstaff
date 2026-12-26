@@ -3983,7 +3983,7 @@ class Runtime:
                 self.halted.add(row["id"])
                 with suppress(Exception):
                     if paused := self.plan_paused(named[row["id"]], why, row["id"]):
-                        await self.workers.interrupt(row["id"], by=agents.PLAN_STOP, notice=paused)
+                        await self.limit_stop(row["id"], paused)
                     else:
                         await self.workers.interrupt(row["id"], by="Settings")
                 stopped[row["id"]] = why
@@ -3996,9 +3996,19 @@ class Runtime:
         self.halted.add(session_id)
         with suppress(Exception):
             if paused := self.plan_paused(self.agent(session_id), why, session_id):
-                await self.workers.interrupt(session_id, by=agents.PLAN_STOP, notice=paused)
+                await self.limit_stop(session_id, paused)
             else:
                 await self.workers.interrupt(session_id, by="Settings", notice=f"Stopped: {why}")
+
+    async def limit_stop(self, session_id: str, paused: str):
+        """A worker stopped as its agent's plan's limit holds it (plan_paused: Claude Code
+        2.1.335 says its frame before its turn shows, so a 5-hour or a weekly window's stops it
+        here, not as its request's refusal: 0.1.80 RC1's live lane, F3): paused for that limit as
+        one refused is (Events.plan_limited), its task going on by itself once it resets, or
+        when a frame covering it says it is over (TaskActions.go_on_once_reset, go_on_now). The
+        owner's own stop stays theirs."""
+        await self.workers.interrupt(session_id, by=agents.PLAN_STOP, notice=paused)
+        self.task_actions.go_on_once_reset(session_id)
 
     def plan_paused(self, agent: str, why: str, session_id: str) -> str:
         """What a worker's timeline says when `why` it may not run is its agent's plan's limit

@@ -2770,7 +2770,7 @@ opens the worker it went to.
   to it goes at once.
 - **A model that needs usage credits** (Claude refusing a worker's model, Fable say, while your
   organization has usage credits off): only that worker waits, under *Needs you*, in Claude's
-  words ("Fable requires usage credits, which your organization has turned off. Switch this
+  words ("Fable 5.2 requires usage credits, which your organization has turned off. Switch this
   worker back to Opus, or turn on usage credits."). *Switch to Opus* (its default model) is one
   click, and it goes on there; with usage credits on, *Go on* is in its **⋯**. Model menus mark
   that model *needs usage credits* and the Router doesn't choose it for a worker, until a worker

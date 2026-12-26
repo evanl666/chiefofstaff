@@ -469,18 +469,30 @@ def error_body(said: Any) -> dict:
     return found if isinstance(found, dict) else {}
 
 
+def error_field(message: dict, name: str) -> Any:
+    """A refused request's typed field (api_error, api_error_code, api_error_params, error_details)
+    on its error's message or its turn's result, as 2.1.335's stream spells it, else as its
+    transcript does (apiError, apiErrorCode, …)."""
+    if name in message:
+        return message[name]
+    head, *rest = name.split("_")
+    return message.get(head + "".join(part.title() for part in rest))
+
+
 def credits_refusal(message: dict) -> dict | None:
     """A request refused because its model needs usage credits, which the account can't use
-    (2.1.335: a 429 typed model_requires_usage_credits, its code credits_required; the server's
-    body: the model, its name, Claude's notice, why credits are off): that model, for that
-    worker, not Claude's limit (the owner's report on 0.1.79, 12-25: Fable). Read tolerantly;
-    None for any other refusal (a long context that needs credits among them)."""
-    info = mapping(mapping(message.get("api_error_params")).get("rate_limit_info"))
-    kind = message.get("api_error")
-    coded = "credits_required" in (message.get("api_error_code"), info.get("errorCode"))
+    (2.1.335: a 429 typed model_requires_usage_credits, its code credits_required, on its error's
+    message and its turn's result; the server's body, where it is kept: the model, its name,
+    Claude's notice, why credits are off): that model, for that worker, not Claude's limit (the
+    owner's report on 0.1.79, 12-25: Fable). Read tolerantly; None for any other refusal (a long
+    context that needs credits among them)."""
+    info = mapping(mapping(error_field(message, "api_error_params")).get("rate_limit_info"))
+    kind = error_field(message, "api_error")
+    coded = "credits_required" in (error_field(message, "api_error_code"), info.get("errorCode"))
     if not (kind == "model_requires_usage_credits" or (kind is None and coded)):
         return None
-    details = mapping(mapping(error_body(message.get("error_details")).get("error")).get("details"))
+    body = error_body(error_field(message, "error_details"))
+    details = mapping(mapping(body.get("error")).get("details"))
     found = {
         "served": details.get("model"),
         "model_name": details.get("model_display_name"),
@@ -488,6 +500,21 @@ def credits_refusal(message: dict) -> dict | None:
         "reason": details.get("disabled_reason") or info.get("overageDisabledReason"),
     }
     return {key: value[:200] for key, value in found.items() if isinstance(value, str) and value}
+
+
+# Claude's own words for a model refused for usage credits ("Fable 5.2 requires usage credits.
+# Switch to another model to continue.": 2.1.335's result, its stream keeping no server body).
+CREDITS_SAID = re.compile(r"^\s*(?:API Error: )?([A-Z][^\n·]{0,59}?) requires usage credits\b")
+
+
+def credits_words(said: Any) -> dict:
+    """The model's name and Claude's notice for a refusal for usage credits, as its words say
+    them (CREDITS_SAID), {} where they don't."""
+    found = CREDITS_SAID.match(said if isinstance(said, str) else "")
+    if not found:
+        return {}
+    name = found.group(1).strip()
+    return {"model_name": name, "title": f"{name} requires usage credits"}
 
 
 def release(version: str) -> tuple[int, ...] | None:
@@ -1542,6 +1569,12 @@ class ClaudeWorker:
         # its turn ends (end_turn), once it is known which it was.
         self.frame_refusal: dict | None = None
         self.credits: dict | None = None
+        # Its turn's refused request's own record (its error's api_error_params.rate_limit_info:
+        # 2.1.335 sends a frame only when its process's status changes, so one refused again has
+        # none); and what its last refusal meant (refused_limit: its model's usage credits, or
+        # no plan window's on its retry schedule), until a turn of it runs or its stream allows.
+        self.error_limit: dict | None = None
+        self.last_refusal: dict | None = None
         # When its turn began (Chief of Staff's clock), and the kind of error its provider said
         # for it (a failed request's: billing_error, authentication_failed): ClaudeAgent's
         # trouble, kept or past.
@@ -2745,7 +2778,9 @@ class ClaudeWorker:
         its turn's request for no plan window's limit is said as that turn ends (end_turn), once
         it is known whether the refusal was of its model, for usage credits (this worker's: never
         Claude's limit, nor anything held: the owner's report on 0.1.79, 12-25); its windows'
-        figures at once."""
+        figures at once. One letting its request go ends what its last refusal meant."""
+        if word_of(info, "status") in ALLOWS and not self.checking:
+            self.last_refusal = None
         if self.turn is not None and not self.checking and refuses(info):
             self.frame_refusal = info
             self.agent.windows_seen(info)
@@ -2821,6 +2856,9 @@ class ClaudeWorker:
                 # Its model needs usage credits the account can't use: that model refused for
                 # this worker (end_turn), not Claude's limit.
                 self.credits = credits_refusal(message) or self.credits
+                params = mapping(error_field(message, "api_error_params"))
+                if word_of(record := mapping(params.get("rate_limit_info")), "status"):
+                    self.error_limit = record  # (That refusal's own record: refused_limit.)
             if not parent:
                 self.turn_error = str(message["error"])
             return  # Claude's words for a failed request: its turn's error says them.
@@ -3070,6 +3108,7 @@ class ClaudeWorker:
         limited, self.rate_limited = self.rate_limited, False
         frame, self.frame_refusal = self.frame_refusal, None
         model_refused, self.credits = self.credits, None
+        record, self.error_limit = self.error_limit, None
         self.settle_calls()
         self.turn = None
         self.aborting = False
@@ -3085,6 +3124,7 @@ class ClaudeWorker:
         if not aborted and (refused or not message.get("is_error")) and not self.checking:
             self.agent.turn_ran(self.turn_began)  # Its provider took it (not the check's).
             self.agent.model_ran([self.model, self.current_model])
+            self.last_refusal = None  # (Its requests go: what refused it last is past.)
         if aborted:
             self.queue.clear()
             self.emit("abort", reason="user initiated")
@@ -3108,23 +3148,12 @@ class ClaudeWorker:
             # its provider said of its sign-in says nothing of Claude's now (Events).
             before = self.agent.turn_failed(message, self.turn_began, self.turn_error)
             said = {"before_sign_in": True} if before else {}
-            if limited or message.get("api_error_status") == 429:
-                if model_refused:
-                    limit = self.credits_limit(model_refused)
-                else:
-                    # Claude's refusal, its frame said now: as it said it for this worker (a
-                    # model's own limit standing meanwhile, Claude's stays that).
-                    own = (
-                        self.agent.limit_seen(frame, self.current_model or self.model)
-                        if frame is not None
-                        else {}
-                    )
-                    limit = own if agents.refusal(own) else self.limit_now()
+            if limited or error_field(message, "api_error_status") == 429:
                 self.emit(
                     "session.error",
                     message=self.failure(message),
                     error_type="plan_limit",
-                    limit=limit,
+                    limit=self.refused_limit(message, frame, model_refused, record),
                     **said,
                 )
             else:
@@ -3154,14 +3183,52 @@ class ClaudeWorker:
             return limit
         return {"status": "limited", "resets_at": 0}
 
-    def credits_limit(self, refused: dict) -> dict:
+    def refused_limit(
+        self, message: dict, frame: dict | None, refused: dict | None, record: dict | None
+    ) -> dict:
+        """The limit that refused its turn (end_turn; `message`, its result): its model's usage
+        credits (that worker's alone: typed so on its error's message or on its result); else as
+        its turn's frame said it; else as that refusal's own record says it (2.1.335 sends a
+        frame only when its process's status changes: one refused again gets none: 0.1.80 RC1's
+        live lane, F2); else as its last refusal meant it (its model's credits, while it runs
+        on that model; no plan window's, on its retry schedule); else as Claude's limit was
+        last said (limit_now). Kept as what its last refusal meant."""
+        model = self.current_model or self.model
+        last = self.last_refusal or {}
+        refused = refused or credits_refusal(message)
+        same = agents.credits_refused(last) and last.get("model") == (self.model or model)
+        if refused is None and frame is None and record is None and same:
+            kept = ("served", "reason", "model_name", "title")
+            refused = {key: last[key] for key in kept if last.get(key)}
+        if refused is not None:
+            limit = self.credits_limit(refused, message)
+        elif said := frame or record:
+            own = self.agent.limit_seen(said, model, last)
+            limit = own if agents.refusal(own) else self.limit_now()
+        elif agents.refusal(last):
+            limit = self.agent.refused_again(last)
+        else:
+            limit = self.limit_now()
+        refusal = agents.refusal(limit) or agents.credits_refused(limit)
+        self.last_refusal = limit if refusal else None
+        return limit
+
+    def credits_limit(self, refused: dict, message: dict | None = None) -> dict:
         """Its model refused for usage credits (credits_refusal), as its turn's limit says it
         (Events.plan_limited): the model it asked for (else the one Claude said it ran), the
-        model Claude served, its name and Claude's notice, why credits are off. No reset: its
-        worker waits for the owner (its default model, or usage credits on)."""
+        model Claude served, its name and Claude's notice (the server's, where its body is kept;
+        else in Claude's own words, its result's: "Fable 5.2 requires usage credits", 0.1.80
+        RC1's live lane, F1; else its name in its agent's list, else model_words: never its
+        raw alias), why credits are off. No reset: its worker waits for the owner (its default
+        model, or usage credits on)."""
         model = self.model or self.current_model
-        return {"status": "rejected", "refused": agents.CREDITS, "resets_at": 0, "model": model,
-                **refused}  # fmt: skip
+        said = credits_words((message or {}).get("result"))
+        name = refused.get("model_name") or said.get("model_name") or self.agent.model_name(model)
+        return {
+            "status": "rejected", "refused": agents.CREDITS, "resets_at": 0, "model": model,
+            **refused, "model_name": name or agents.model_words(model),
+            **({"title": said["title"]} if said and not refused.get("title") else {}),
+        }  # fmt: skip
 
     def rest(self):
         """No turn: what it left running (a command, a subagent), or the turn a command's end
@@ -3425,7 +3492,7 @@ class ClaudeWorker:
         self.turns.add(turn)
         self.aborting = False
         self.rate_limited = False
-        self.frame_refusal = self.credits = None
+        self.frame_refusal = self.credits = self.error_limit = None
         self.turn_began, self.turn_error = time.time(), ""
         self.model_refusal = None
         self.turn_prompt = turn[2:] if turn.startswith("t-") else ""
@@ -4449,7 +4516,7 @@ class ClaudeAgent:
         line = agents.limit_line(self.limit)
         return f"{line}." if line else ""
 
-    def limit_seen(self, info: dict, model: str = "") -> dict:
+    def limit_seen(self, info: dict, model: str = "", before: dict | None = None) -> dict:
         """The plan's limit as a worker's stream said it (nothing about the account): its
         windows' figures (2.1.335 says each in every frame: unifiedWindows), and what holds its
         workers. A frame refusing requests holds them until its plan window resets
@@ -4485,7 +4552,7 @@ class ClaudeAgent:
                 if window:
                     found |= {"window": window, "resets_at": resets_at}
                 else:
-                    found = self.refusal_wait(spend_kind(info), now)
+                    found = self.refusal_wait(spend_kind(info), now, before)
         kept = self.limit if self.hold_stands(found, info, windows, model, now) else found
         if not self.limit_said(kept, now) and moved and self.on_usage:
             with suppress(Exception):
@@ -4539,29 +4606,37 @@ class ClaudeAgent:
         after = {key: (entry["used"], entry["resets_at"]) for key, entry in self.usage.items()}
         return after != before
 
-    def refusal_wait(self, kind: str, now: float) -> dict:
+    def refusal_wait(self, kind: str, now: float, before: dict | None = None) -> dict:
         """Claude refusing a request for a limit that is no plan window's (agents.REFUSED: `kind`
         names it): it holds nothing, and what it paused tries again (`resets_at`) REFUSED_WAIT
         after it, twice as long after each refusal since (`tries`), REFUSED_MOST at most; one
-        refused within that wait keeps it. Allowed since, it starts over."""
-        before, tries = self.limit, 1
-        if agents.refusal(before):
-            tries = max(1, int(before.get("tries") or 1))
-            if (before.get("resets_at") or 0) > now:
-                return {"status": "rejected", "window": "", "resets_at": before["resets_at"],
+        refused within that wait keeps it. Allowed since, it starts over. On the schedule of the
+        refusal `before` (its worker's last: ClaudeWorker.refused_limit), else Claude's last."""
+        last, tries = (before if before and agents.refusal(before) else self.limit), 1
+        if agents.refusal(last):
+            tries = max(1, int(last.get("tries") or 1))
+            if (last.get("resets_at") or 0) > now:
+                return {"status": "rejected", "window": "", "resets_at": last["resets_at"],
                         "refused": kind, "tries": tries}  # fmt: skip
             tries += 1
         wait = min(REFUSED_WAIT * 2 ** min(tries - 1, 16), REFUSED_MOST)
         return {"status": "rejected", "window": "", "resets_at": int(now + wait), "refused": kind,
                 "tries": tries}  # fmt: skip
 
-    def refused_again(self) -> dict:
-        """A worker's request refused again with no frame of its own, Claude's last a refusal
-        whose time to try again came: its next wait (refusal_wait), kept and told."""
+    def refused_again(self, before: dict | None = None) -> dict:
+        """A worker's request refused again with no frame of its own, as its last refusal
+        (`before`) or Claude's last was: its next wait (refusal_wait), kept and told."""
         now = time.time()
-        found = self.refusal_wait(str(self.limit.get("refused") or "unnamed"), now)
+        last = before if before and agents.refusal(before) else self.limit
+        found = self.refusal_wait(str(last.get("refused") or "unnamed"), now, last)
         self.limit_said(found, now)
         return found
+
+    def model_name(self, model: str) -> str:
+        """A model's name as Claude lists it ("Fable"; "" for one it doesn't list)."""
+        listed = LISTED.get(self.cli_version) or alias_models()
+        found = next((entry for entry in listed if model and entry.id == model), None)
+        return str(found.name) if found and found.id != "default" else ""
 
     def limit_said(self, found: dict, now: float) -> bool:
         """Its limit as last said, kept and told (on_limit, with when) where it changed: whether

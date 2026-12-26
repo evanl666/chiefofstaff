@@ -1788,8 +1788,13 @@ async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worke
     refused the owner's own messages (Not sent) and paused that task until then. It is that
     model refused for that worker: nothing else waits; the worker waits for the owner, told
     plainly in Claude's words, with one click back to its default model; that model is marked
-    in its menu, and the Router can't pick it."""
+    in its menu, and the Router can't pick it. 0.1.80 RC1's live lane (F1, F2): 2.1.335's stream
+    carries no server body (no model name nor notice), only its result's words ("Fable 5.2
+    requires usage credits. Switch to another model to continue."), and refused again by the
+    same process, no frame: the card said "fable needs usage credits", never the raw alias now,
+    and the owner's message refused again says so in the same words."""
     monkeypatch.setenv("FAKE_CLAUDE_CREDITS", "fable")
+    monkeypatch.setenv("FAKE_CLAUDE_FRAMES", "2.1.335")
     monkeypatch.setattr(backend_claude, "LISTED", {})  # (Its models as this stand-in lists them.)
     harness, runtime = await started(tmp_path)
     try:
@@ -1810,14 +1815,22 @@ async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worke
         assert "limit_line" not in await runtime.look_for_agent("claude")
         await runtime.owner_send(other, "Report done: Other again.")
         await until(lambda: ("report", "Other again.") in harness.kinds(other), 30)
-        # Its worker waits for the owner (no reset to wait for), told plainly, Claude's title
-        # first; never "used up".
+        # Its worker waits for the owner (no reset to wait for), told plainly, Claude's own name
+        # for its model first; never "used up".
         line = (
-            "Fable requires usage credits, which your organization has turned off. Switch this "
-            "worker back to its default model, or turn on usage credits."
+            "Fable 5.2 requires usage credits, which your organization has turned off. Switch "
+            "this worker back to its default model, or turn on usage credits."
         )
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
         assert notices[-1] == f"Paused: {line}"
+        # The owner's own message goes, and refused again (no frame now), it says so alike.
+        await runtime.owner_send(worker, "Report done: Fixed it now.")
+
+        def paused() -> list[str]:
+            return [text for kind, text in harness.kinds(worker) if text.startswith("Paused: ")]
+
+        await until(lambda: len(paused()) == 2, 30)
+        assert paused() == [f"Paused: {line}"] * 2
         assert harness.store.get(f"goonat:{task}") is None
         view = runtime.task_actions.view(runtime.tasks.get(task))
         assert view["paused"]["line"] == line and view["attention"] == "stopped"
@@ -1838,8 +1851,7 @@ async def test_a_model_claude_refuses_for_usage_credits_holds_only_its_own_worke
         working = {"working", "queued", "starting"}
         await until(lambda: harness.store.session(worker)["status"] not in working, 30)
         assert harness.store.get(f"stopped:{task}") is None, "not refused there"
-        notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
-        assert len([text for text in notices if text.startswith("Paused: ")]) == 1
+        assert len(paused()) == 2
         # The owner choosing it again: tried again, no longer marked.
         await runtime.set_session_model(worker, "fable")
         listed = {model["id"]: model for model in await runtime.agent_models("claude")}
@@ -1940,6 +1952,100 @@ async def test_a_task_a_refusal_paused_tries_again_by_itself_and_goes_on_once_al
         (fake_claude_home() / "limit.json").write_text(json.dumps(allowed))
         runtime.agents["claude"].backend.limit_seen(allowed)
         await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+    finally:
+        await runtime.stop()
+
+
+@pytest.mark.parametrize("untyped", [False, True], ids=["typed", "untyped"])
+async def test_a_refusal_said_again_with_no_frame_keeps_its_meaning(
+    tmp_path, claude_on_path, monkeypatch, untyped
+):
+    """0.1.80 RC1's live lane (F2): Claude Code 2.1.335 sends a frame only when its process's
+    status changes, so a worker refused again by the same process gets none. RC1 then said
+    "Claude is refusing requests for a rate limit; it didn't say for how long" and stopped
+    trying (4 runs of 6: another worker's request had said meanwhile that Claude allows them). A
+    refusal with no new frame keeps that worker's last meaning, no plan window's, on its retry
+    schedule: said by its error's own record (api_error_params.rate_limit_info), or (untyped:
+    none) as its worker's last frame said it."""
+    monkeypatch.setenv("FAKE_CLAUDE_FRAMES", "2.1.335")
+    if untyped:
+        monkeypatch.setenv("FAKE_CLAUDE_UNTYPED", "1")
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    info = unnamed_refusal(int(time.time()))
+    home = fake_claude_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "limit.json").write_text(json.dumps(info))
+    (home / "refused.json").write_text(json.dumps({"status": 429, "error": "rate_limit",
+                                                   "result": "You've hit your limit"}))  # fmt: skip
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        worker, task, last = await limited(harness, runtime, "claude", "Report done: Fixed it.")
+        again = int(harness.store.get(f"goonat:{task}") or 0)
+        when = agents.reset_words(again)
+        line = f"Claude refused a request for a limit it didn't name · tries again {when}"
+        assert last["text"] == f"Paused: {line}"
+
+        def paused() -> list[str]:
+            return [text for _, text in harness.kinds(worker) if text.startswith("Paused: ")]
+
+        # Another worker's request goes (its stream: Claude allows them): this one goes on at
+        # once, and is refused again by its process, with no frame.
+        runtime.agents["claude"].backend.limit_seen(info | {"status": "allowed"})
+        await until(lambda: len(paused()) == 2, 30)
+        await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
+        assert paused()[-1] == (
+            "Paused: Claude refused a request again for a limit it didn't name · tries again "
+            f"{when}"
+        ), "said so, its wait as it was"
+        assert harness.store.get(f"goonat:{task}") == str(again)
+        # The owner's own message, refused again by that process: alike.
+        await runtime.owner_send(worker, "Report done: Carried on.")
+        await until(lambda: len(paused()) == 3, 30)
+        assert paused()[-1] == paused()[-2]
+        assert harness.store.get(f"goonat:{task}") == str(again)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_plan_limit_said_before_its_turn_shows_goes_on_by_itself(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.80 RC1's live lane (F3; v0.1.79 alike): Claude Code 2.1.335 says a turn's first
+    request's frame before it replays the turn's message, so a plan window's limit holds before
+    the turn shows, and the worker is stopped then as one that may not run (stop_blocked):
+    paused for that limit, but never to go on by itself, not at its reset, nor when a frame that
+    allows clears the hold; the owner had to press Go on (they met a real 5-hour limit that
+    day). Paused so, it goes on by itself as one refused then does; one the owner stopped stays
+    stopped."""
+    monkeypatch.setenv("FAKE_CLAUDE_FRAMES", "2.1.335")
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + 3600
+    info = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": resets}
+    home = fake_claude_home()
+    home.mkdir(parents=True, exist_ok=True)
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Mine", agent="claude",
+                              instructions="Report done: Mine done.")  # fmt: skip
+        await until(lambda: harness.store.session(made["session_id"])["status"] == "done", 30)
+        mine = made["task_id"]
+        harness.store.set(f"stopped:{mine}", "you")  # (Stopped by the owner, as Stop leaves it.)
+        runtime.tasks.move(mine, "waiting", progress="Stopped by you.")
+        (home / "limit.json").write_text(json.dumps(info))
+        _worker, task, last = await limited(harness, runtime, "claude", "Hit the usage limit")
+        line = f"Claude's 5-hour limit is used up · resets {agents.reset_words(resets)}"
+        assert last["text"] == f"Paused: {line}"
+        assert harness.store.get(f"stopped:{task}") == agents.PLAN_STOP
+        assert harness.store.get(f"goonat:{task}") == str(resets), "on by itself at its reset"
+        # A frame that allows (another worker's request went): it goes on now.
+        allowed = info | {"status": "allowed"}
+        (home / "limit.json").write_text(json.dumps(allowed))
+        runtime.agents["claude"].backend.limit_seen(allowed)
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+        assert harness.store.get(f"stopped:{mine}") == "you", "the owner's stop stands"
+        assert runtime.tasks.get(mine)["status"] == "waiting"
     finally:
         await runtime.stop()
 

@@ -40,9 +40,9 @@
   Staff took that for Claude's usage limit, used up until the next month: Claude was "At its
   limit", every Claude worker waited, your own messages weren't sent and the task was paused for
   days, while workers on Claude's default model would have run. Now only that worker waits, in
-  Claude's own words ("Fable requires usage credits, which your organization has turned off"),
-  and one click on its card switches it back to its default model. Model menus mark that model
-  "needs usage credits", and the Router doesn't pick it for new workers.
+  Claude's own words ("Fable 5.2 requires usage credits, which your organization has turned
+  off"), and one click on its card switches it back to its default model. Model menus mark that
+  model "needs usage credits", and the Router doesn't pick it for new workers.
 - **A refusal that names none of your plan's limits holds nothing.** When Claude refuses a
   request without naming one of your plan's windows (5-hour, weekly, Opus, Sonnet), or while each
   of them has room, nothing else waits: the task it paused tries again by itself after 5 minutes
@@ -54,6 +54,11 @@
   limit) ends that way only on a request on that model: work it paused isn't sent again each
   time another model's request goes through. The 5-hour and weekly meters stay current from
   every Claude worker's requests.
+- **A Claude worker its 5-hour or weekly limit stopped mid-task goes on by itself.** Claude Code
+  2.1.335 says the limit just as a worker's turn begins, and Chief of Staff stopped the worker
+  there without setting it to go on, so it waited for you to press *Go on*, at the reset and
+  after. It now goes on by itself at the reset, or as soon as Claude takes requests again. A
+  worker you stopped yourself stays stopped.
 - **Stopping Chief of Staff no longer hangs.** A stop (Ctrl+C, SIGTERM, or *Update and restart*)
   that came while the Slack watcher was in the middle of a call to Slack could stop serving the
   page and then never exit: the Slack watcher took the stop for a failed check and went on, and

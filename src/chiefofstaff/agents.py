@@ -809,11 +809,26 @@ def refused_words(facts: dict, name: str = "claude") -> str:
     return f"{display(name)} refused a request{' again' if refused_again(facts) else ''}{words}"
 
 
+def model_words(model: str) -> str:
+    """A model as words name it where nothing names it better (its name from Claude, or its
+    agent's list, unknown): an exact model by its family and version (claude-fable-5-2: "Fable
+    5.2"), an alias title-cased ("fable": "Fable"); never as its raw id or alias."""
+    model = model.strip()
+    exact = re.fullmatch(r"claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[.*\])?", model)
+    if exact:
+        family, major, minor = exact.groups()
+        return f"{family.title()} {major}{f'.{minor}' if minor else ''}"
+    words = re.sub(r"\[.*\]$", "", model).replace("-", " ").replace("_", " ").strip()
+    return " ".join(word[:1].upper() + word[1:] for word in words.split()) or "Its model"
+
+
 def credits_line(facts: dict) -> str:
     """A worker's model refused as it needs usage credits, in Claude's words where it gave its
-    notice ("Fable requires usage credits"), why they are off, and what the owner can do: their
-    worker back on its default model, or usage credits on."""
-    model = str(facts.get("model_name") or facts.get("model") or "Its model")
+    notice ("Fable 5.2 requires usage credits"), why they are off, and what the owner can do:
+    their worker back on its default model, or usage credits on. The model by its name (Claude's,
+    else its agent's list's), never as its raw alias (model_words)."""
+    name = " ".join(str(facts.get("model_name") or "").split())[:60]
+    model = name or model_words(str(facts.get("model") or ""))
     title = " ".join(str(facts.get("title") or "").split()).rstrip(".")[:120]
     reason = str(facts.get("reason") or "")
     back = str(facts.get("default_name") or "its default model")

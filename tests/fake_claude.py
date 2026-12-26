@@ -38,7 +38,10 @@ says it. One saying "Trip the safety classifier" is refused by its model's safet
 in its conversation, as Anthropic says of its models; another model answers. CREDITS (model
 values, comma-separated): models that need usage credits, listed, each turn on one refused as
 2.1.335 refused Fable's while the organization had usage credits off; MODELS: more models listed
-(opus, say). Resumed with
+(opus, say). FRAMES=2.1.335: its plan's limits said as 2.1.335 says them (frame_info, frame,
+typed: a turn's first frame before its message's replay, a frame only when what it says
+changed, each refused request's error typed with that refusal's record, UNTYPED: without it). A
+file refused-<model>.json is read over refused.json for a turn on that model. Resumed with
 --resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
 message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
 changes nothing). A message it is given is its transcript's entry under that message's own uuid.
@@ -111,12 +114,17 @@ MODELS = [
 # their values, comma-separated): listed, and each turn on one refused as 2.1.335 refuses it
 # (Fake.credits_refused). Fable's model is claude-fable-5-2. FAKE_CLAUDE_MODELS: more listed.
 CREDITS = set(filter(None, os.environ.get("FAKE_CLAUDE_CREDITS", "").split(",")))
-CREDIT_MODELS = {"fable": ("claude-fable-5-2", "Fable")}
+# Each one's model, its name, and the name Claude Code 2.1.335 says it by in its own words.
+CREDIT_MODELS = {"fable": ("claude-fable-5-2", "Fable", "Fable 5.2")}
+# As Claude Code 2.1.335 says its plan's limits (FRAMES=2.1.335): a turn's first request's frame
+# before its message's replay, a frame only when what it says changed in that process, and each
+# refused request's error typed (UNTYPED: without that refusal's record).
+FRAMES_FIRST = os.environ.get("FAKE_CLAUDE_FRAMES") == "2.1.335"
 LISTED = CREDITS | set(filter(None, os.environ.get("FAKE_CLAUDE_MODELS", "").split(",")))
 MODELS += [
     {
         "value": value,
-        "displayName": CREDIT_MODELS.get(value, (value, value.title()))[1],
+        "displayName": CREDIT_MODELS.get(value, (value, value.title(), ""))[1],
         "supportsEffort": True,
         "supportedEffortLevels": ["low", "medium", "high"],
     }
@@ -236,6 +244,7 @@ class Fake:
         self.session_id = str(flags.get("resume") or flags.get("session-id") or uuid.uuid4())
         self.cwd = str(Path.cwd())
         self.model = str(flags.get("model") or "claude-fake-1")
+        self.last_frame: dict | None = None  # (The last rate_limit_event it sent.)
         self.effort = str(flags.get("effort") or "")
         self.name = str(flags.get("name") or "")
         # Claude's own tools (--tools: "" for none, as for Chief of Staff's own sessions).
@@ -702,6 +711,9 @@ class Fake:
             "tools": [*self.builtins, *(f"mcp__chief__{name}" for name in self.chief_tools)],
         }
         self.system("init", **(init | json.loads(os.environ.get("FAKE_CLAUDE_SYSTEM") or "{}")))
+        frame = self.frame_info()
+        if FRAMES_FIRST:
+            self.frame(frame)  # (2.1.335: its first request's frame before the message's replay.)
         if entry.get("uuid") and "replay-user-messages" in self.flags:
             self.send(
                 {
@@ -722,23 +734,15 @@ class Fake:
         )
         conversation.append({"role": "user", "content": entry["content"]})
         await self.chief_ready()
-        said = HOME / "limit.json"
-        if (mine := HOME / f"limit-{self.model}.json").is_file():
-            said = mine  # (What a request on its model is answered: limit-<model>.json.)
-        if limit := (said.read_text() if said.is_file() else os.environ.get("FAKE_CLAUDE_LIMIT")):
-            # What its first request's answer said of the plan's limits (as Claude says it).
-            self.send(
-                {
-                    "type": "rate_limit_event",
-                    "rate_limit_info": json.loads(limit),
-                    "uuid": str(uuid.uuid4()),
-                    "session_id": self.session_id,
-                }
-            )
+        if not FRAMES_FIRST:
+            self.frame(frame)
         if self.model in CREDITS:
-            self.credits_refused()
+            self.credits_refused(frame)
             return
-        if (refused := HOME / "refused.json").is_file():
+        refused = HOME / "refused.json"
+        if (mine := HOME / f"refused-{self.model}.json").is_file():
+            refused = mine  # (A request on its model refused: refused-<model>.json.)
+        if refused.is_file():
             # Its provider refusing each request (an account with no credit, a key it does not
             # take): its HTTP `status`, Claude's `error` kind and words, as 2.1.335 says them.
             said = json.loads(refused.read_text())
@@ -756,6 +760,7 @@ class Fake:
                     "parent_tool_use_id": None,
                     "session_id": self.session_id,
                     "uuid": str(uuid.uuid4()),
+                    **self.typed(frame, said["status"]),
                 }
             )
             self.result(
@@ -763,7 +768,10 @@ class Fake:
                 spent=dict.fromkeys(usage(0), 0),
                 error=said["result"],
                 reason="api_error",
-                api_error_status=said["status"],
+                **(
+                    {"api_error_status": said["status"]}
+                    | self.typed(frame, said["status"], result=True)
+                ),
             )
             return
         if "Fail this turn" in text:
@@ -803,6 +811,7 @@ class Fake:
                     "parent_tool_use_id": None,
                     "session_id": self.session_id,
                     "uuid": str(uuid.uuid4()),
+                    **self.typed(frame, 429),
                 }
             )
             self.result(
@@ -810,7 +819,7 @@ class Fake:
                 spent=dict.fromkeys(usage(0), 0),
                 error=said,
                 reason="api_error",
-                api_error_status=429,
+                **({"api_error_status": 429} | self.typed(frame, 429, result=True)),
             )
             return
         if self.refuses(conversation):
@@ -902,18 +911,31 @@ class Fake:
             prompts.pop(uid, None)
         note("FAKE_CLAUDE_REWOUND", {"at": at, "dropped": len(dropped)})
 
-    def credits_refused(self):
-        """A turn on a model that needs usage credits, which the organization has turned off
-        (CREDITS), as 2.1.335 refused Fable's (0.1.79, 12-25): its request's rate_limit_event,
-        rejected with no rateLimitType, resetting at the billing month's start; then the
-        request's error, a 429 typed model_requires_usage_credits (credits_required) with the
-        server's body (its model, its name, Claude's notice); then the failed turn."""
-        model, name = CREDIT_MODELS.get(self.model, (self.model, self.model.title()))
-        now = time.gmtime()
-        month = (now.tm_year + now.tm_mon // 12, now.tm_mon % 12 + 1)
-        info = {"status": "rejected", "resetsAt": int(calendar.timegm((*month, 1, 0, 0, 0))),
-                "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
-                "isUsingOverage": False}  # fmt: skip
+    def frame_info(self) -> dict | None:
+        """What its turn's first request's answer says of the plan's limits (a rate_limit_event's
+        info): a model needing usage credits refused (CREDITS) as 2.1.335 said it for Fable
+        (rejected, errorCode credits_required, no rateLimitType, resetting at the billing month's
+        start), else limit-<model>.json, limit.json or FAKE_CLAUDE_LIMIT; None for none."""
+        if self.model in CREDITS:
+            now = time.gmtime()
+            month = (now.tm_year + now.tm_mon // 12, now.tm_mon % 12 + 1)
+            return {"status": "rejected", "resetsAt": int(calendar.timegm((*month, 1, 0, 0, 0))),
+                    "overageStatus": "rejected", "overageDisabledReason": "org_level_disabled",
+                    "isUsingOverage": False, "errorCode": "credits_required",
+                    "canUserPurchaseCredits": True,
+                    "hasChargeableSavedPaymentMethod": True}  # fmt: skip
+        said = HOME / "limit.json"
+        if (mine := HOME / f"limit-{self.model}.json").is_file():
+            said = mine  # (What a request on its model is answered: limit-<model>.json.)
+        limit = said.read_text() if said.is_file() else os.environ.get("FAKE_CLAUDE_LIMIT")
+        return json.loads(limit) if limit else None
+
+    def frame(self, info: dict | None):
+        """Its request's rate_limit_event, each turn; as 2.1.335 (FRAMES), only when what it says
+        changed in this process (a second refusal alike comes with none)."""
+        if info is None or (FRAMES_FIRST and info == self.last_frame):
+            return
+        self.last_frame = info
         self.send(
             {
                 "type": "rate_limit_event",
@@ -922,49 +944,59 @@ class Fake:
                 "session_id": self.session_id,
             }
         )
-        notice = {
-            "title": f"{name} requires usage credits",
-            "text": f"Buy usage credits to keep using {name} or switch models to continue this "
-            "chat.",
-            "cta": {"copy": "Buy credits", "intent": "buy_credit", "redirect_hint": None},
-            "is_dismissible": True,
+
+    def typed(self, info: dict | None, status: int, result: bool = False) -> dict:
+        """A refused request's error as 2.1.335 types it (FRAMES): on its message, its HTTP status,
+        its kind (a plan's or account's limit: usage_limit_reached; a model needing credits:
+        model_requires_usage_credits, credits_required) and that refusal's record
+        (api_error_params.rate_limit_info: its frame's, its windows aside); on its result, the
+        same but the record. Nothing where the request was refused for no limit known (no frame:
+        an API key's 429), nor before 2.1.335; the record left out with UNTYPED."""
+        if not FRAMES_FIRST or info is None or status != 429:
+            return {}
+        needs = info.get("errorCode") == "credits_required"
+        found = {
+            "api_error_status": status,
+            "api_error": "model_requires_usage_credits" if needs else "usage_limit_reached",
+            "api_error_type": "rate_limit_error",
+            **({"api_error_code": "credits_required"} if needs else {}),
         }
-        body = {
-            "type": "error",
-            "error": {
-                "type": "rate_limit_error",
-                "message": "Usage credits are required for this model.",
-                "details": {
-                    "error_code": "credits_required", "can_user_purchase_credits": True,
-                    "has_chargeable_saved_payment_method": True,
-                    "disabled_reason": "org_level_disabled",
-                    "exhausted_included_allowance": False, "model": model,
-                    "model_display_name": name, "notice": notice,
-                },
-            },
-            "request_id": f"req_{uuid.uuid4().hex[:24]}",
-        }  # fmt: skip
-        said = f"{name} requires usage credits. Switch models to continue."
+        if result:
+            return found
+        record = {key: value for key, value in info.items() if key != "unifiedWindows"}
+        return found | {"is_api_error_message": True} | (
+            {} if os.environ.get("FAKE_CLAUDE_UNTYPED") else
+            {"api_error_params": {"rate_limit_info": record}}
+        )  # fmt: skip
+
+    def credits_refused(self, info: dict | None):
+        """A turn on a model that needs usage credits, which the organization has turned off
+        (CREDITS), as 2.1.335 refused Fable's (0.1.79, 12-25; its frame: frame_info): the
+        request's error, a 429 typed model_requires_usage_credits (credits_required) with that
+        refusal's record, its words Claude's own for the model ("Fable 5.2 requires usage
+        credits. Switch to another model to continue."), the server's body (its model's name,
+        Claude's notice) kept only in its transcript, never in the stream; then the failed turn,
+        its result typed alike."""
+        said = (f"{CREDIT_MODELS.get(self.model, ('', '', self.model.title()))[2]} requires usage "
+                "credits. Switch to another model to continue.")  # fmt: skip
+        typed = {
+            "api_error_status": 429,
+            "api_error": "model_requires_usage_credits",
+            "api_error_code": "credits_required",
+            "api_error_type": "rate_limit_error",
+        }
+        record = {key: value for key, value in (info or {}).items() if key != "unifiedWindows"}
         self.send(
             {
                 "type": "assistant",
                 "error": "rate_limit",
                 "is_api_error_message": True,
-                "api_error_status": 429,
-                "api_error": "model_requires_usage_credits",
-                "api_error_code": "credits_required",
-                "api_error_type": "rate_limit_error",
-                "api_error_params": {
-                    "rate_limit_info": {
-                        "status": "rejected",
-                        "overageDisabledReason": "org_level_disabled",
-                        "isUsingOverage": False,
-                        "errorCode": "credits_required",
-                        "canUserPurchaseCredits": True,
-                        "hasChargeableSavedPaymentMethod": True,
-                    }
-                },
-                "error_details": f"429 {json.dumps(body)}",
+                **typed,
+                **(
+                    {}
+                    if os.environ.get("FAKE_CLAUDE_UNTYPED")
+                    else {"api_error_params": {"rate_limit_info": record}}
+                ),
                 "message": {
                     "id": str(uuid.uuid4()),
                     "role": "assistant",
@@ -981,7 +1013,7 @@ class Fake:
             spent=dict.fromkeys(usage(0), 0),
             error=said,
             reason="api_error",
-            api_error_status=429,
+            **typed,
         )
 
     def refuses(self, conversation: list[dict]) -> bool:

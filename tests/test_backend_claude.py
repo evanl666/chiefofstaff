@@ -1730,6 +1730,37 @@ async def test_a_refusal_names_the_spending_limit_its_frame_says(agent):
         assert line.startswith(f"Claude refused a request{words} · tries again "), (said, line)
 
 
+async def test_a_model_refused_for_usage_credits_is_never_named_by_its_raw_alias(
+    agent, tmp_path, monkeypatch
+):
+    """0.1.80 RC1's live lane (F1): 2.1.335's stream keeps no server body, and the card said
+    "fable needs usage credits…". Its model is named as Claude's result says it ("Fable 5.2
+    requires usage credits"), else as its agent's list does, else by its alias title-cased (an
+    exact model's by its family and version); never by its raw alias."""
+    said = "Fable 5.2 requires usage credits. Switch to another model to continue."
+    words = {"model_name": "Fable 5.2", "title": "Fable 5.2 requires usage credits"}
+    assert backend_claude.credits_words(said) == words
+    assert backend_claude.credits_words("You've hit your limit · resets Dec 31") == {}
+    rows = [{"value": "default", "displayName": "Default"},
+            {"value": "fable", "displayName": "Fable Preview"}]  # fmt: skip
+    session = await agent.create_session(
+        session_id="cf" * 16, name="t", **options(tmp_path, model="fable")
+    )
+    try:
+        cases = [({agent.cli_version: backend_claude.picker_models(rows)}, "", "Fable Preview"),
+                 ({}, "", "Fable"), ({}, said, "Fable 5.2")]  # fmt: skip
+        for listed, result, name in cases:
+            monkeypatch.setattr(backend_claude, "LISTED", listed)
+            refused = {"reason": "org_level_disabled"}
+            limit = session.worker.credits_limit(refused, {"result": result})
+            assert limit["model_name"] == name, (listed, result)
+            line = agents.credits_line(limit)
+            assert line.startswith(f"{name} ") and "fable" not in line, line
+        assert agents.credits_line({"model": "claude-fable-5-2"}).startswith("Fable 5.2 needs ")
+    finally:
+        await session.disconnect()
+
+
 async def test_a_refusal_tries_again_after_5_minutes_doubling_to_an_hour(agent, monkeypatch):
     """0.1.80: what a refusal paused tries again after 5 minutes; refused again, after 10, 20,
     40, then an hour at most. Refused again within a wait, that wait stands; allowed since, it
