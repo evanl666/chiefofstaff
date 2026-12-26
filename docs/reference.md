@@ -2767,7 +2767,9 @@ opens the worker it went to.
   through, or Claude says that limit has room. A model's own weekly limit holds only the work on
   that model (Claude's default too, while it stands for that model): workers on another, your
   messages to them and new ones there go on, and Claude stays *Ready*; the 5-hour and weekly
-  limits hold every Claude worker.
+  limits hold every Claude worker. A worker whose request was already at Claude when another
+  worker's refusal set one of them isn't paused for it: Claude's own answer to that request
+  decides, and the worker keeps it.
 - **A refusal that isn't a plan's limit** (Claude refusing a request without naming a window of
   your plan, or while each of them has room): nothing else waits, and the agent stays *Ready*.
   The worker pauses saying so ("Claude refused a request for a limit it didn't name · tries

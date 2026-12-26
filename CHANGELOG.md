@@ -69,7 +69,9 @@
   2.1.335 says the limit just as a worker's turn begins, and Chief of Staff stopped the worker
   there without setting it to go on, so it waited for you to press *Go on*, at the reset and
   after. It now goes on by itself at the reset, or as soon as Claude takes requests again. A
-  worker you stopped yourself stays stopped.
+  worker whose request was already at Claude when another worker's refusal set the limit is no
+  longer paused: Claude's own answer to it decides, and it keeps its answer. A worker you
+  stopped yourself stays stopped.
 - **Stopping Chief of Staff no longer hangs.** A stop (Ctrl+C, SIGTERM, or *Update and restart*)
   that came while the Slack watcher was in the middle of a call to Slack could stop serving the
   page and then never exit: the Slack watcher took the stop for a failed check and went on, and
