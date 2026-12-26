@@ -5036,16 +5036,19 @@ class TaskActions:
             with suppress(ValueError):
                 self.arm_go_on(task_id, int(value))
 
-    def go_on_now(self, agent: str, because: str):
+    def go_on_now(self, agent: str, because: str, session_id: str = ""):
         """An agent's plan no longer limits it (billed otherwise now: Runtime.plan_gone): each
-        task of its paused for that limit, to go on once it reset (go_on_at), goes on now, as
-        then (going_on_at), saying why (`because`, kept with it: not its limit's reset)."""
+        task of its paused for that limit (`session_id`'s only, where given), to go on once it
+        reset (go_on_at), goes on now, as then (going_on_at), saying why (`because`, kept with
+        it: not its limit's reset)."""
         now = int(time.time())
         for task_id, value in self.store.items("goonat:").items():
             task = self.tasks.find(task_id)
             if not value.isdigit() or int(value) <= now:
                 continue  # (To go on now already.)
             if not task or self.runtime.agent(task["session_id"]) != agent:
+                continue
+            if session_id and task["session_id"] != session_id:
                 continue
             self.store.set(f"goonwhy:{task_id}", json.dumps({"at": now, "why": because}))
             self.store.set(f"goonat:{task_id}", str(now))

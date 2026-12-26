@@ -1076,7 +1076,12 @@ class Events:
             # woke it): at work while it is, its row as its report left it.
             self.runtime.publish_session(row)
         stopped = row["id"] in self.runtime.halted or state.after_abort
-        if self.runtime.agents and not stopped and (why := self.runtime.agent_block(row)):
+        if (
+            self.runtime.agents
+            and not stopped
+            and (why := self.runtime.agent_block(row))
+            and not self.sent_before_hold(row, event, why)
+        ):
             # Another agent's worker that may not run now (a change came as its turn began);
             # not one stopped already (its turn's start said late).
             self.runtime.background(self.runtime.stop_blocked(row["id"], why))
@@ -1743,6 +1748,16 @@ class Events:
         self.delivery.unhandled(session_id)
         self.runtime.update_session(session_id, status="idle", activity="")
         self.delivery.hold_offline(session_id, message)
+
+    def sent_before_hold(self, row: dict, event: Any, why: str) -> bool:
+        """Whether a turn that shows while its plan's limit holds (`why`) had its request at the
+        model before that came to hold (another worker's refused meanwhile): judged by its own
+        answer and frame, not by that limit (0.1.80 RC2's live lane, F4: 2.1.335 shows an
+        answered turn before that answer's frame, which ended the hold milliseconds later);
+        refused, it pauses as any (plan_limited)."""
+        if not getattr(event.data, "sent_before_hold", False):
+            return False
+        return why == self.runtime.model_limit(self.runtime.agent(row["id"]), row)
 
     def plan_limited(self, row: dict, message: str, limit: Any):
         """Another agent's worker whose turn its plan's limit (or a rate limit) ended: paused,

@@ -40,17 +40,18 @@ values, comma-separated): models that need usage credits, listed, each turn on o
 2.1.335 refused Fable's while the organization had usage credits off; MODELS: more models listed
 (opus, say); DEFAULT (an exact model's id): what its default stands for, as 2.1.335's list says it
 (resolvedModel, "currently" in its description; Opus 5.5 for claude-opus-5-5). FRAMES=2.1.335: its
-plan's limits said as 2.1.335 says them (frame_info, frame, typed: a turn's first frame before its
-message's replay, a frame only when what it says changed, each refused request's error typed with
-that refusal's record, UNTYPED: without it). A file refused-<model>.json is read over
-refused.json for a turn on that model. Resumed with --resume-session-at=<a transcript entry's
-uuid>, its conversation goes on from that entry once a message is written there, what came after
-it left out (as 2.1.335: a resume that writes nothing changes nothing). A message it is given is
-its transcript's entry under that message's own uuid. A session keeps the system prompt it began
-with, as 2.1.335's does (its transcript's api-request-shape): one appended on --resume is not
-used; SYSTEMS (a file each run's system prompt, as its session has it, is appended to). A prompt
-saying "Compact the conversation" is summed up first, as Claude Code says it
-(system/compact_boundary).
+plan's limits said as 2.1.335 says them (frame_info, frame, typed: a refused request's frame before
+its message's replay, an answered one's after its replay and its first reply, a frame only when what
+it says changed, each refused request's error typed with that refusal's record, UNTYPED: without
+it). A file slow-<model> in FAKE_CLAUDE_HOME keeps a request on that model in flight until it goes.
+A file refused-<model>.json is read over refused.json for a turn on that model. Resumed with
+--resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
+message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
+changes nothing). A message it is given is its transcript's entry under that message's own uuid. A
+session keeps the system prompt it began with, as 2.1.335's does (its transcript's
+api-request-shape): one appended on --resume is not used; SYSTEMS (a file each run's system prompt,
+as its session has it, is appended to). A prompt saying "Compact the conversation" is summed up
+first, as Claude Code says it (system/compact_boundary).
 
 `auth login [--claudeai|--console]` signs in as 2.1.322 says it (the page's URL, then "Login
 successful."), kept in its configuration folder (fake-auth.json, fake-signed-out: over SIGNED_OUT;
@@ -250,6 +251,8 @@ class Fake:
         self.cwd = str(Path.cwd())
         self.model = str(flags.get("model") or "claude-fake-1")
         self.last_frame: dict | None = None  # (The last rate_limit_event it sent.)
+        # An answered request's frame, said after its first reply (FRAMES: 2.1.335's order).
+        self.pending_frame: dict | None = None
         self.effort = str(flags.get("effort") or "")
         self.name = str(flags.get("name") or "")
         # Claude's own tools (--tools: "" for none, as for Chief of Staff's own sessions).
@@ -395,6 +398,9 @@ class Fake:
     def send(self, message: dict):
         self.out.write(json.dumps(message) + "\n")
         self.out.flush()
+        if message.get("type") == "assistant" and self.pending_frame is not None:
+            pending, self.pending_frame = self.pending_frame, None
+            self.frame(pending)  # (2.1.335: an answered request's frame after its reply.)
 
     def system(self, subtype: str, **fields):
         self.send(
@@ -663,6 +669,9 @@ class Fake:
         **more,
     ):
         self.save()  # (As Claude: its transcript is written before the turn's end is said.)
+        if self.pending_frame is not None:
+            pending, self.pending_frame = self.pending_frame, None
+            self.frame(pending)
         self.send(
             more
             | {
@@ -716,9 +725,26 @@ class Fake:
             "tools": [*self.builtins, *(f"mcp__chief__{name}" for name in self.chief_tools)],
         }
         self.system("init", **(init | json.loads(os.environ.get("FAKE_CLAUDE_SYSTEM") or "{}")))
+        while (HOME / f"slow-{self.model}").exists():
+            # Its request in flight at its model (slow-<model>), until it is answered.
+            await asyncio.sleep(0.05)
+            if self.interrupted:
+                self.interrupted = False
+                self.result(turns=1, spent=dict.fromkeys(usage(0), 0),
+                            subtype="error_during_execution", reason="aborted")  # fmt: skip
+                return
         frame = self.frame_info()
-        if FRAMES_FIRST:
-            self.frame(frame)  # (2.1.335: its first request's frame before the message's replay.)
+        refused = (
+            self.model in CREDITS
+            or "Hit the usage limit" in text
+            or "Hit the rate limit" in text
+            or (HOME / "refused.json").is_file()
+            or (HOME / f"refused-{self.model}.json").is_file()
+        )
+        if FRAMES_FIRST and refused:
+            self.frame(frame)  # (2.1.335: a refused request's frame before the message's replay.)
+        elif FRAMES_FIRST:
+            self.pending_frame = frame  # (An answered one's after its replay and its reply.)
         if entry.get("uuid") and "replay-user-messages" in self.flags:
             self.send(
                 {

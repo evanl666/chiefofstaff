@@ -1575,6 +1575,9 @@ class ClaudeWorker:
         # no plan window's on its retry schedule), until a turn of it runs or its stream allows.
         self.error_limit: dict | None = None
         self.last_refusal: dict | None = None
+        # Its turn's request was at the model as its plan's limit came to hold (another worker's
+        # refused meanwhile: limit_said): its own answer says whether it ran (show_turn).
+        self.sent_before_hold = False
         # When its turn began (Chief of Staff's clock), and the kind of error its provider said
         # for it (a failed request's: billing_error, authentication_failed): ClaudeAgent's
         # trouble, kept or past.
@@ -2950,7 +2953,8 @@ class ClaudeWorker:
         turn, self.unshown = self.unshown, ""
         # One it starts by itself (a schedule's firing, a command's end, another's message): at
         # work all the same, whatever its row said (Events.turn_start).
-        self.emit("assistant.turn_start", turn_id=turn, woken=turn.startswith("w-"))
+        self.emit("assistant.turn_start", turn_id=turn, woken=turn.startswith("w-"),
+                  sent_before_hold=self.sent_before_hold)  # fmt: skip
 
     def call_results(self, message: dict, content: list):
         structured = message.get("tool_use_result")
@@ -3495,6 +3499,7 @@ class ClaudeWorker:
         self.aborting = False
         self.rate_limited = False
         self.frame_refusal = self.credits = self.error_limit = None
+        self.sent_before_hold = False
         self.turn_began, self.turn_error = time.time(), ""
         self.model_refusal = None
         self.turn_prompt = turn[2:] if turn.startswith("t-") else ""
@@ -4665,6 +4670,12 @@ class ClaudeAgent:
         if found == self.limit:
             return False
         self.limit = found
+        if agents.blocked(found):
+            # Each turn whose request was at the model as this came to hold is judged by its
+            # own answer, not by it (0.1.80 RC2's live lane, F4: 2.1.335 shows an answered
+            # turn before that answer's frame; Events.turn_start).
+            for worker in self.workers.values():
+                worker.sent_before_hold = worker.sent_before_hold or worker.turn is not None
         if self.on_limit:
             with suppress(Exception):
                 self.on_limit(dict(found) | {"at": now})

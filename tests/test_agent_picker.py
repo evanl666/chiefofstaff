@@ -2090,6 +2090,100 @@ async def test_a_plan_limit_said_before_its_turn_shows_goes_on_by_itself(
         await runtime.stop()
 
 
+def five_hour(resets: int, status: str = "rejected") -> dict:
+    return {"status": status, "rateLimitType": "five_hour", "resetsAt": resets}
+
+
+async def test_a_request_in_flight_as_another_sets_a_hold_is_judged_by_its_own_frame(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.80 RC2's live lane (F4, 3 runs of 3): worker A's request was in flight when worker B's
+    was refused and Claude's 5-hour limit held. 2.1.335 replays an answered request's message
+    and its reply before that request's frame (a refused one's frame comes first), so A's turn
+    showed while the hold stood: A was stopped as one that may not run (Paused: Claude's 5-hour
+    limit is used up), its answer dropped; 9-42 ms later its own frame, allowed, ended the hold,
+    B went on at once, and A waited for the reset while Claude was Ready. A turn sent before the
+    hold is judged by its own request: A's answer stands, it reports, unpaused."""
+    monkeypatch.setenv("FAKE_CLAUDE_FRAMES", "2.1.335")
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + 3600
+    home = fake_claude_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "limit-sonnet.json").write_text(json.dumps(five_hour(resets, "allowed")))
+    (home / "limit-haiku.json").write_text(json.dumps(five_hour(resets)))
+    (home / "slow-sonnet").write_text("")  # (A's request in flight at its model.)
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="In flight", agent="claude", model="sonnet",
+                              instructions="Report done: In flight done.")  # fmt: skip
+        flying, flying_task = made["session_id"], made["task_id"]
+        await until(lambda: claude_process(runtime, flying).turn is not None, 30)
+        # B's request refused: Claude's 5-hour limit holds, B paused for it.
+        made = await spawn_on(harness, runtime, title="Fix it", agent="claude", model="haiku",
+                              instructions="Hit the usage limit")  # fmt: skip
+        task = made["task_id"]
+        await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
+        assert runtime.agent_status("claude")["status"] == agents.LIMITED
+        # A's request answered: its replay and reply, then its own frame (allowed).
+        (home / "limit-haiku.json").write_text(json.dumps(five_hour(resets, "allowed")))
+        (home / "slow-sonnet").unlink()
+        await until(lambda: runtime.agent_status("claude")["status"] == agents.READY, 30)
+        working = {"working", "queued", "starting"}
+        await until(lambda: harness.store.session(flying)["status"] not in working, 30)
+        paused = [text for _, text in harness.kinds(flying) if text.startswith("Paused: ")]
+        assert paused == [], "judged by its own request, not by the hold set after it was sent"
+        assert ("report", "In flight done.") in harness.kinds(flying), "its answer stands"
+        assert harness.store.get(f"stopped:{flying_task}") is None
+        # B goes on at once (go_on_now), as before.
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_limit_stop_that_ends_after_its_hold_did_goes_on_at_once(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """0.1.80 RC2's live lane (F4), the safety net: a worker stopped for Claude's 5-hour limit,
+    whose stop finished after that hold had ended (a frame letting requests go, heard as it
+    stopped), was set to go on at the reset only after what the hold paused went on (go_on_now):
+    it waited for the reset, up to 5 hours, while Claude was Ready. Its stop over and the hold it
+    was stopped for gone (limit_refusal), it goes on at once."""
+    monkeypatch.setenv("FAKE_CLAUDE_FRAMES", "2.1.335")
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    resets = int(time.time()) + 3600
+    home = fake_claude_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "slow-sonnet").write_text("")  # (Its request in flight at its model.)
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Stopped", agent="claude", model="sonnet",
+                              instructions="Report done: Stopped done.")  # fmt: skip
+        worker, task = made["session_id"], made["task_id"]
+        await until(lambda: claude_process(runtime, worker).turn is not None, 30)
+        backend = runtime.agents["claude"].backend
+        backend.limit_seen(five_hour(resets), "haiku")  # (Another worker's request refused.)
+        why = runtime.agent_block(harness.store.session(worker))
+        assert why.startswith("Claude's 5-hour limit is used up"), why
+        stopping = runtime.workers.interrupt
+
+        async def heard_as_it_stops(*args, **kwargs):
+            backend.limit_seen(five_hour(resets, "allowed"), "haiku")  # (The hold ends.)
+            await stopping(*args, **kwargs)
+
+        monkeypatch.setattr(runtime.workers, "interrupt", heard_as_it_stops)
+        await runtime.stop_blocked(worker, why)
+        assert runtime.agent_status("claude")["status"] == agents.READY
+        assert harness.store.get(f"stopped:{task}") == agents.PLAN_STOP
+        (home / "slow-sonnet").unlink()
+        # It goes on now, not at the reset an hour out.
+        await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
+        assert harness.store.get(f"goonat:{task}") is None
+    finally:
+        await runtime.stop()
+
+
 async def test_an_allowed_frame_lets_what_a_plan_limit_paused_go_on_at_once(
     tmp_path, claude_on_path, monkeypatch
 ):

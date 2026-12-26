@@ -4016,6 +4016,12 @@ class Runtime:
         owner's own stop stays theirs."""
         await self.workers.interrupt(session_id, by=agents.PLAN_STOP, notice=paused)
         self.task_actions.go_on_once_reset(session_id)
+        row, agent = self.store.find_session(session_id), self.agent(session_id)
+        if row and not self.model_limit(agent, row):
+            # The limit it was stopped for no longer holds it (a frame letting requests go, heard
+            # as it stopped: what that limit paused went on then, before this one was set to go
+            # on: 0.1.80 RC2's live lane, F4): it goes on now.
+            self.task_actions.go_on_now(agent, "", session_id)
 
     def plan_paused(self, agent: str, why: str, session_id: str) -> str:
         """What a worker's timeline says when `why` it may not run is its agent's plan's limit
