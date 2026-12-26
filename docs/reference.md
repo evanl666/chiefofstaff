@@ -2451,9 +2451,13 @@ tool's move from there too, which deletes what it moves: the card shows what it 
 Copilot and Claude a command of theirs that may reach the network waits for your OK on the same
 card, unless all it does is read and send nothing (since 0.1.80, with Autopilot on or off). A
 command may reach the network when it names an address, or runs `curl`, `wget`, `nc`, `ssh`,
-`dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, git with a remote given by a
-variable, an address or `ext::`, or a bash socket (`/dev/tcp`), in a shell's `-c`, `eval`, `find
--exec` or a substitution too, whether or not its agent reports an address. What runs: `curl` or
+`dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, `open`, `osascript` or `xdg-open`
+(which hand an address to your browser, outside the worker's sandbox), a command whose name a
+variable or a command's output makes (`$N`, `$(…)`), git with a remote given by a variable, an
+address, `ext::` or its own `-c` (`remote.….url`, `url.….insteadOf`), or a bash socket
+(`/dev/tcp`), in a shell's `-c`, `eval`, `find -exec`, a substitution or code a shell is fed too
+(a heredoc, `<<<`, a pipe from `echo` or `printf`, `<(…)`; code fed so that the check can't read,
+`cat s.sh | sh`, asks), whether or not its agent reports an address. What runs: `curl` or
 `wget` getting an `http(s)` address written plainly (`-I`/`--head`, `-s`, `-m`, `-L`, `-w`, headers
 and cookies written out, the download to `/dev/null`, to the screen or to a plain file in its
 folder, by `-o` or by `>`, not a hidden one), `git ls-remote` or `git fetch`, `ping`, `dig`, `host`

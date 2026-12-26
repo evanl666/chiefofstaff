@@ -10,8 +10,11 @@
   names an `http(s)` address: a body or an upload, an address, header or cookie built from a
   variable, a file or a command's output, a download run in a shell or written where it could
   run later (a hidden file or outside its folder, by `-o` or `>`), `ssh`, `scp`, `rsync` or
-  `nc`. What it types into an address itself runs: the check can't tell it from other text. Not
-  yet on Codex.
+  `nc`, an address handed to your browser (`open`, `osascript`, `xdg-open`: outside the worker's
+  sandbox), a command named by a variable or a command's output, code fed to a shell by `<<<`, a
+  pipe or `<(…)` that reaches the network or can't be read, and git given a remote's address in
+  its own `-c`. What it types into an address itself runs: the check can't tell it from other
+  text. Not yet on Codex.
 - **A GitHub write that can't change a repository's visibility no longer counts your worker's
   repositories as public.** Once you allowed a GraphQL comment or issue whose words mention
   "visibility", or a `gh api` write Chief of Staff doesn't know (a deployment, an autolink, a
