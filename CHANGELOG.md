@@ -55,6 +55,11 @@
   limit) ends that way only on a request on that model: work it paused isn't sent again each
   time another model's request goes through. The 5-hour and weekly meters stay current from
   every Claude worker's requests.
+- **A model's own weekly limit holds only the workers on that model.** While Claude's weekly Opus
+  limit was used up, every Claude worker waited for its reset, days away: your messages to a
+  worker on Sonnet weren't delivered, and no new Sonnet worker started. Now only the workers on
+  Opus wait (those on Claude's default too, while it stands for Opus), and Claude stays *Ready*
+  for the rest. The 5-hour and weekly limits still hold every Claude worker.
 - **A Claude worker its 5-hour or weekly limit stopped mid-task goes on by itself.** Claude Code
   2.1.335 says the limit just as a worker's turn begins, and Chief of Staff stopped the worker
   there without setting it to go on, so it waited for you to press *Go on*, at the reset and

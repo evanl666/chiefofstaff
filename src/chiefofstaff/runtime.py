@@ -3001,6 +3001,8 @@ class Runtime:
                 return why
         if why := refused.get("acting"):
             return why
+        if not role and (why := self.model_limit(agent, row)):
+            return why
         if not self.yolo(row) and (why := refused.get("ask_first")):
             return why
         if (limit := agents.limit(self.store, agent)) and not role:
@@ -3633,17 +3635,21 @@ class Runtime:
         found = refusals(row["id"])
         return found if isinstance(found, dict) else None
 
-    async def new_worker_agent(self, named: str, slack: bool, picked: str = "") -> tuple[str, str]:
+    async def new_worker_agent(
+        self, named: str, slack: bool, picked: str = "", model: str = ""
+    ) -> tuple[str, str]:
         """The agent a new worker of the owner's runs on, and what its timeline says of it: the
         one the owner named (refused with why when it cannot run it now: never moved to
         another), else the one the Router chose (`picked`) or Settings chose for new workers,
-        or, with why, the next agent on that can run it (agents.fallbacks)."""
+        or, with why, the next agent on that can run it (agents.fallbacks). `model`: the one it
+        is to start with there (a model's own limit holds only work on it: model_on)."""
         chosen = (
             named or picked or (agents.new_workers(self.store) if self.agents else COPILOT_AGENT)
         )
         if chosen != COPILOT_AGENT and chosen not in agents.NAMES:
             raise ValueError(f"Chief of Staff does not run {chosen!r}.")
         row = {"id": "", "role": WORKER, "slack": slack, "yolo": "", "closed_at": None}
+        row |= {"wants_model": model, "wants_on": chosen} if model else {}
         if not (why := await self.worker_agent_why(chosen, row)):
             if named:
                 return chosen, ""  # The owner's choice: there, however much of it is used.
@@ -3690,7 +3696,8 @@ class Runtime:
             # Signed out (in a terminal, a turn that lost it) while its process runs: held.
             how = "run" if agent in self.lost_sign_in else "start"
             return f"{agents.display(agent)} could not {how}: {said}"
-        if why := self.limit_held(agent) or self.blocked_on(agent, row, rechecked=True):
+        held = self.limit_held(agent, self.model_on(agent, row))
+        if why := held or self.blocked_on(agent, row, rechecked=True):
             return why
         try:
             await self.connect_agent(agent)
@@ -4017,7 +4024,8 @@ class Runtime:
         entry = self.agents.get(agent)
         backend = entry.backend if entry else None
         refusal = getattr(backend, "limit_refusal", None)
-        if not why or not callable(refusal) or refusal() != why:
+        row = self.store.find_session(session_id)
+        if not why or not callable(refusal) or not row or refusal(self.model_on(agent, row)) != why:
             return ""
         limit = getattr(backend, "limit", {})
         if not (line := agents.limit_line(limit, name=agent)):
@@ -6313,11 +6321,12 @@ class Runtime:
             ref=key,
         )
 
-    async def worker_agent_down(self, agent: str) -> str:
-        """Why a worker on another agent cannot be given anything now: its agent does not
-        start (signed out, not installed, …), tried now as its next message would; "" when
-        it runs."""
-        if said := await self.looked_again(agent) or self.limit_held(agent):
+    async def worker_agent_down(self, agent: str, row: dict | None = None) -> str:
+        """Why a worker on another agent (`row`, else any) cannot be given anything now: its
+        agent does not start (signed out, not installed, …), tried now as its next message
+        would; "" when it runs."""
+        held = self.limit_held(agent, self.model_on(agent, row) if row else None)
+        if said := await self.looked_again(agent) or held:
             return said  # Signed out while its process runs; its plan's limit used up.
         try:
             await self.connect_agent(agent)
@@ -6478,13 +6487,60 @@ class Runtime:
             if not agents.refusal(limit):
                 self.task_actions.go_on_now(agent, because)
 
-    def limit_held(self, agent: str) -> str:
+    def limit_held(self, agent: str, model: str | None = None) -> str:
         """Why work for an agent waits now: its plan's limit used up until a time it said (the
-        line the page and its card say); "" else."""
+        line the page and its card say); "" else. `model`: work on that model there ("": its
+        agent's default), which a model's own limit (Claude's weekly Opus or Sonnet) holds only
+        on that model (agents.holds_model: server QA's M-3 on 0.1.80 RC1); None: any of it."""
         entry = self.agents.get(agent)
-        live = agents.live_limit(self.store, agent, getattr(entry and entry.backend, "limit", None))
+        backend = entry.backend if entry else None
+        live = agents.live_limit(self.store, agent, getattr(backend, "limit", None))
         found = agents.limit_status(live, agent)
-        return found["line"] if found else ""
+        if not found:
+            return ""
+        if model is not None and not agents.holds_model(live, model, self.stands_for(agent, model)):
+            return ""
+        return found["line"]
+
+    def model_limit(self, agent: str, row: dict) -> str:
+        """Why a worker (`row`; or one about to be made) may not run on that agent now for its
+        plan's limit on the model it runs (or starts) with there: its backend's words, as a
+        worker's own process is refused (ClaudeAgent.limit_refusal); "" else."""
+        backend = entry.backend if (entry := self.agents.get(agent)) else None
+        refusal = getattr(backend, "limit_refusal", None)
+        if not callable(refusal) or not agents.blocked(getattr(backend, "limit", None)):
+            return ""  # (None used up: the worker's model isn't read.)
+        return str(refusal(self.model_on(agent, row)) or "")
+
+    def model_on(self, agent: str, row: dict | None) -> str:
+        """The model a worker runs with on that agent (agent_model_choice: "" its agent's
+        default), or one about to be made starts with there (`wants_model`, the Router's or the
+        owner's pick, else Settings' for new workers there)."""
+        if row and row.get("id") and self.agent(row["id"]) == agent:
+            return str(self.agent_model_choice(row).get("model") or "")
+        if row and row.get("wants_model") and row.get("wants_on") in (None, agent):
+            return str(row["wants_model"])
+        return agents.kind_model(self.store, agents.WORKERS, agent)["model"]
+
+    def stands_for(self, agent: str, model: str) -> str:
+        """The exact model an agent's model stands for now, as it lists them (Claude's default
+        and its aliases), "" where not known: its backend's while it runs, else as last listed."""
+        backend, _ = self.connection(agent)
+        if callable(said := getattr(backend, "stands_for", None)):
+            return str(said(model))
+        wanted = model or "default"
+        found = next((m for m in self.known_models(agent) if m["id"] == wanted), None)
+        return str((found or {}).get("resolved") or "")
+
+    def known_models(self, agent: str) -> list[dict]:
+        """An agent's models as last listed (agent_models), else as its running backend has them
+        from its workers' processes (asking nothing); [] where none were."""
+        if models := self.agent_models_cache.get(agent, (0.0, []))[1]:
+            return models
+        backend, _ = self.connection(agent)
+        listed = getattr(backend, "listed_models", None)
+        found = listed() if callable(listed) else []
+        return [described(model) for model in found] if isinstance(found, list) else []
 
     # Before a plan's limit (agents.FAILOVER_AT): once an agent's plan is that much used, as the
     # agent says it (plan_gauges), new work starts on the next agent ready; running work stays
@@ -7192,7 +7248,8 @@ class Runtime:
         if agent == current:
             raise ValueError(f"It already runs on {agents.display(agent)}.")
         if agent != COPILOT_AGENT:
-            await self.new_worker_agent(agent, bool(row["slack"]))  # Raises why it cannot.
+            # Raises why it cannot (on the model it is to start with there).
+            await self.new_worker_agent(agent, bool(row["slack"]), model=model)
             await self.check_agent_model(agent, model)
         else:
             await self.check_model(model)
@@ -8009,8 +8066,9 @@ class Runtime:
         if not facts and not (backend and backend.alive()):
             return entry | {"status": agents.CHECKING, "said": agents.STATUS_WORDS["checking"]}
         live = agents.live_limit(self.store, name, getattr(backend, "limit", None))
-        if limited := agents.limit_status(live, name):
-            # Its plan's limit used up: until when (the page says it in its own time).
+        if (limited := agents.limit_status(live, name)) and agents.holds_all(live):
+            # Its plan's limit used up: until when (the page says it in its own time). A model's
+            # own (Claude's weekly Opus limit) holds only the work on it (limit_held: M-3).
             pays = agents.pays(name, facts.get("account", ""), facts.get("key_env", ""))
             return entry | limited | ({"pays": pays} if pays else {})
         if checked := self.check_status(name, backend):

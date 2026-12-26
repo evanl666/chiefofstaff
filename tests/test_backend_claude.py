@@ -1696,7 +1696,10 @@ async def test_a_rejected_frame_holds_claude_only_for_a_plan_window(agent):
         if window:
             assert held and held["resets_at"] == resets, said
             assert agent.limit["window"] == window, said
-            assert agent.limit_refusal().startswith("Claude's "), said
+            # A model's own window holds only the workers on that model (M-3); a shared one, all.
+            mine = "opus" if window == "seven_day_opus" else None
+            assert agent.limit_refusal(mine).startswith("Claude's "), said
+            assert bool(agent.limit_refusal()) == bool(agent.limit_refusal("sonnet")) == (not mine)
         else:
             assert held is None and agent.limit_refusal() == "", said
             line = agents.limit_line(agent.limit)

@@ -2760,7 +2760,10 @@ opens the worker it went to.
   by itself after the reset. Nothing switches agents by itself. Once any Claude worker hears
   that Claude takes requests again, what Claude's limit held or paused goes on at once, before
   its reset; a model's own weekly limit (Opus, Sonnet) only once a request on that model goes
-  through, or Claude says that limit has room.
+  through, or Claude says that limit has room. A model's own weekly limit holds only the work on
+  that model (Claude's default too, while it stands for that model): workers on another, your
+  messages to them and new ones there go on, and Claude stays *Ready*; the 5-hour and weekly
+  limits hold every Claude worker.
 - **A refusal that isn't a plan's limit** (Claude refusing a request without naming a window of
   your plan, or while each of them has room): nothing else waits, and the agent stays *Ready*.
   The worker pauses saying so ("Claude refused a request for a limit it didn't name · tries

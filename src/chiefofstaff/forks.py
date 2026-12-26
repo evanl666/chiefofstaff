@@ -198,9 +198,11 @@ class Forks:
         return Second(source, str(uuid4()), False)
 
     async def runs(self, agent: str) -> bool:
-        """Whether a new worker on this agent (not Copilot) can start now."""
+        """Whether a new worker on this agent (not Copilot) can start now (on the model new
+        workers start with there: a model's own limit holds only work on it)."""
         entry = self.runtime.agents.get(agent)
-        return bool(entry and entry.enabled()) and not await self.runtime.worker_agent_down(agent)
+        down = await self.runtime.worker_agent_down(agent, {"id": ""})
+        return bool(entry and entry.enabled()) and not down
 
     async def make(self, source: dict, title: str) -> str:
         """Fork the busy worker's session for the second worker: its id."""

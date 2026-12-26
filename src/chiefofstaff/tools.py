@@ -2833,6 +2833,7 @@ class Tools:
                     named,
                     bool((params.slack and self.runtime.slack.configured()) or untrusted),
                     picked=picked,
+                    model=params.model,
                 )
             except ValueError as exc:
                 if named and named != agents.COPILOT:
@@ -3583,7 +3584,7 @@ class Tools:
                 "results; for more work, tell them, or give it to a new worker on an agent that "
                 "is on."
             )
-        if agent != agents.COPILOT and (why := await self.runtime.worker_agent_down(agent)):
+        if agent != agents.COPILOT and (why := await self.runtime.worker_agent_down(agent, target)):
             # Its agent does not run now (signed out, say): nothing is given that it could not
             # take up; the owner's card says why, with the fix, and continues it elsewhere.
             name = self.runtime.display_title(target)

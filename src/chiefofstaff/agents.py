@@ -649,6 +649,27 @@ def window_model(window: str) -> str:
     return window.rsplit("_", 1)[-1]
 
 
+def holds_all(limit: Any) -> bool:
+    """Whether a plan's limit, used up, holds every worker of its agent: a shared window's
+    (5-hour, weekly) or one naming none. A model's own (Claude's weekly Opus or Sonnet limit:
+    window_model) holds only the work on that model (holds_model)."""
+    return not window_model(str(limit.get("window") or "")) if isinstance(limit, dict) else True
+
+
+def holds_model(limit: Any, model: str, stands_for: str = "") -> bool:
+    """Whether a plan's limit, used up, holds work on `model` (as it was chosen there, "" or
+    "default": its agent's default; `stands_for`: the exact model that is now, where known): all
+    of it where it holds every worker (holds_all), else only work on its model (server QA's M-3
+    on 0.1.80 RC1: Opus's weekly limit held every Claude worker until its reset, days out), the
+    default's while what it stands for isn't known as possibly on it."""
+    if holds_all(limit):
+        return True
+    family = window_model(str(limit.get("window") or ""))
+    return family in f"{model} {stands_for}".lower() or (
+        model in ("", "default") and not stands_for
+    )
+
+
 # Claude refusing a request for a limit that is no plan window's (backend_claude.limit_seen: a
 # frame rejected naming none, or whose windows all allow; the owner's report on 0.1.79, 12-25),
 # by the spending limit its frame says (`refused`): what follows "refused a request" in its

@@ -38,17 +38,19 @@ says it. One saying "Trip the safety classifier" is refused by its model's safet
 in its conversation, as Anthropic says of its models; another model answers. CREDITS (model
 values, comma-separated): models that need usage credits, listed, each turn on one refused as
 2.1.335 refused Fable's while the organization had usage credits off; MODELS: more models listed
-(opus, say). FRAMES=2.1.335: its plan's limits said as 2.1.335 says them (frame_info, frame,
-typed: a turn's first frame before its message's replay, a frame only when what it says
-changed, each refused request's error typed with that refusal's record, UNTYPED: without it). A
-file refused-<model>.json is read over refused.json for a turn on that model. Resumed with
---resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
-message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
-changes nothing). A message it is given is its transcript's entry under that message's own uuid.
-A session keeps the system prompt it began with, as 2.1.335's does (its transcript's
-api-request-shape): one appended on --resume is not used; SYSTEMS (a file each run's system prompt,
-as its session has it, is appended to). A prompt saying "Compact the conversation" is summed up
-first, as Claude Code says it (system/compact_boundary).
+(opus, say); DEFAULT (an exact model's id): what its default stands for, as 2.1.335's list says it
+(resolvedModel, "currently" in its description; Opus 5.5 for claude-opus-5-5). FRAMES=2.1.335: its
+plan's limits said as 2.1.335 says them (frame_info, frame, typed: a turn's first frame before its
+message's replay, a frame only when what it says changed, each refused request's error typed with
+that refusal's record, UNTYPED: without it). A file refused-<model>.json is read over
+refused.json for a turn on that model. Resumed with --resume-session-at=<a transcript entry's
+uuid>, its conversation goes on from that entry once a message is written there, what came after
+it left out (as 2.1.335: a resume that writes nothing changes nothing). A message it is given is
+its transcript's entry under that message's own uuid. A session keeps the system prompt it began
+with, as 2.1.335's does (its transcript's api-request-shape): one appended on --resume is not
+used; SYSTEMS (a file each run's system prompt, as its session has it, is appended to). A prompt
+saying "Compact the conversation" is summed up first, as Claude Code says it
+(system/compact_boundary).
 
 `auth login [--claudeai|--console]` signs in as 2.1.322 says it (the page's URL, then "Login
 successful."), kept in its configuration folder (fake-auth.json, fake-signed-out: over SIGNED_OUT;
@@ -130,6 +132,9 @@ MODELS += [
     }
     for value in sorted(LISTED)
 ]
+if DEFAULT := os.environ.get("FAKE_CLAUDE_DEFAULT", ""):
+    said = {"claude-opus-5-5": "Opus 5.5", "claude-sonnet-4-5": "Sonnet 4.5"}.get(DEFAULT, DEFAULT)
+    MODELS[0] |= {"resolvedModel": DEFAULT, "description": f"The default (currently {said})"}
 
 
 def note(name: str, entry):

@@ -342,7 +342,7 @@ async def test_a_busy_worker_on_another_agent_gets_a_second_worker_with_a_brief(
     assert "Add a CSV export." in given and "its conversation is not copied to you" in given
     assert "“Fix logout”" in given
 
-    async def down(agent):
+    async def down(agent, row=None):
         return "Codex-like is signed out."
 
     runtime.worker_agent_down = down  # type: ignore[method-assign]
@@ -591,7 +591,7 @@ async def test_a_new_worker_from_a_related_one_that_cannot_be_forked_gets_its_wo
     if started:
         harness.store.create_session = Store.create_session.__get__(harness.store)
 
-        async def down(agent):
+        async def down(agent, row=None):
             return "Codex-like is signed out."
 
         runtime.worker_agent_down = down  # type: ignore[method-assign]

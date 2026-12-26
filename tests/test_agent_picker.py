@@ -2125,7 +2125,10 @@ async def test_a_models_own_limit_holds_until_a_frame_says_that_model_runs(
         await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
         await until(lambda: harness.store.session(worker)["status"] == "idle")
         assert harness.store.get(f"goonat:{task}") == str(resets)
-        assert runtime.agent_status("claude")["status"] == agents.LIMITED
+        # Held: the Opus worker, not Claude as a whole (M-3: a model's own limit).
+        opus_held = "Claude's weekly Opus limit is used up"
+        assert runtime.agent_block(harness.store.session(worker)).startswith(opus_held)
+        assert runtime.agent_status("claude")["status"] == agents.READY
         said = harness.kinds(worker)
         # The Sonnet worker's request went: Opus's own limit stands.
         sonnet.limit_heard(allowed)
@@ -2133,14 +2136,64 @@ async def test_a_models_own_limit_holds_until_a_frame_says_that_model_runs(
         assert runtime.tasks.get(task)["status"] == "waiting", "not sent to be refused again"
         assert harness.kinds(worker) == said, "nothing sent, nothing new said"
         assert harness.store.get(f"goonat:{task}") == str(resets)
-        assert runtime.agent_status("claude")["status"] == agents.LIMITED
+        assert runtime.agent_block(harness.store.session(worker)).startswith(opus_held)
         assert json.loads(harness.store.get("agentlimit:claude"))["window"] == "seven_day_opus"
         # A request on Opus went (its stream's frame): released, and the task goes on.
         (home / "limit-opus.json").write_text(json.dumps(allowed))
         claude_process(runtime, worker).limit_heard(allowed)
-        assert runtime.agent_status("claude")["status"] == agents.READY
+        assert runtime.agent_block(harness.store.session(worker)) == ""
         await until(lambda: runtime.tasks.get(task)["status"] != "waiting", 30)
         assert harness.store.get(f"goonat:{task}") is None
+    finally:
+        await runtime.stop()
+
+
+async def test_a_models_own_limit_holds_only_the_workers_on_that_model(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Server QA's M-3 on 0.1.80 RC1: while Opus's weekly limit was used up, every Claude worker
+    waited until its reset, days out: the owner's message to a Sonnet worker wasn't delivered,
+    and no new Sonnet worker started (on v0.1.79 a Sonnet frame released the hold by accident;
+    2033048a rightly kept it). A model's own window holds only the workers on that model, those
+    on Claude's default among them while it stands for that model; those on another, and new
+    ones there, run. A shared window still holds them all."""
+    monkeypatch.setenv("FAKE_CLAUDE_MODELS", "opus")
+    monkeypatch.setenv("FAKE_CLAUDE_DEFAULT", "claude-opus-5-5")
+    monkeypatch.setattr(backend_claude, "LISTED", {})  # (Its models as this stand-in lists them.)
+    now = int(time.time())
+    resets = now + 3 * 86400
+    opus_used_up = {"status": "rejected", "rateLimitType": "seven_day_opus", "resetsAt": resets}
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="On Sonnet", agent="claude",
+                              model="sonnet", instructions="Report done: Sonnet done.")  # fmt: skip
+        sonnet = made["session_id"]
+        await until(lambda: harness.store.session(sonnet)["status"] == "done", 30)
+        backend = runtime.agents["claude"].backend
+        backend.limit_seen(opus_used_up, "claude-opus-5-5")
+        line = f"Claude's weekly Opus limit is used up · resets {agents.reset_words(resets)}"
+        # Claude as a whole isn't held, nor its Sonnet worker: the owner's message goes.
+        assert runtime.agent_status("claude")["status"] == agents.READY
+        assert runtime.agent_block(harness.store.session(sonnet)) == ""
+        await runtime.owner_send(sonnet, "Report done: Sonnet again.")
+        await until(lambda: ("report", "Sonnet again.") in harness.kinds(sonnet), 30)
+        # A new worker on Sonnet starts and runs.
+        made = await spawn_on(harness, runtime, title="New Sonnet", agent="claude",
+                              model="sonnet", instructions="Report done: New.")  # fmt: skip
+        await until(lambda: ("report", "New.") in harness.kinds(made["session_id"]), 30)
+        # One on Opus waits for its reset, and so does one on Claude's default (Opus 5.5 now).
+        for model in ("opus", ""):
+            held = await spawn_on(harness, runtime, title=f"On {model or 'the default'}",
+                                  agent="claude", model=model,
+                                  instructions="Report done: Held.")  # fmt: skip
+            assert held.result_type == "failure" and line in held.error, (model, held)
+        # A shared window's limit holds every worker.
+        five_hour = {"status": "rejected", "rateLimitType": "five_hour", "resetsAt": now + 3600}
+        backend.limit_seen(five_hour, "sonnet")
+        assert runtime.agent_status("claude")["status"] == agents.LIMITED
+        block = runtime.agent_block(harness.store.session(sonnet))
+        assert block.startswith("Claude's 5-hour limit is used up"), block
     finally:
         await runtime.stop()
 

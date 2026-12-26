@@ -1848,8 +1848,10 @@ class ClaudeWorker:
         self.build_version, self.build_key = self.agent.cli_version, self.agent.key
         self.build_check = self.agent.checked or {}
         if not self.checking and self.agent.on_update:
-            if why := self.agent.acting_refused or (
-                (self.opened_asking or self.role_only) and self.agent.ask_first_refused
+            if why := (
+                self.agent.acting_refused
+                or self.agent.limit_refusal(self.model or self.current_model)
+                or ((self.opened_asking or self.role_only) and self.agent.ask_first_refused)
             ):
                 raise RuntimeError(why)
             if self.options.get("sandbox") and (why := self.agent.sandbox_refused):
@@ -2081,7 +2083,7 @@ class ClaudeWorker:
         )
         found = self.build_check.get("sandbox")
         return {
-            "acting": acting or self.agent.limit_refusal(),
+            "acting": acting or self.agent.limit_refusal(self.model or self.current_model),
             "ask_first": ask_first_refusal(self.build_check),
             "sandbox": found if isinstance(found, str) else SANDBOX_UNCHECKED,
         }
@@ -4508,13 +4510,31 @@ class ClaudeAgent:
             return None
         return worker.build_refusals()
 
-    def limit_refusal(self) -> str:
-        """While the plan's limit is used up (until its reset): why no worker runs (a worker it
-        paused goes on by itself then: TaskActions.go_on_once_reset)."""
+    def limit_refusal(self, model: str | None = None) -> str:
+        """While the plan's limit is used up (until its reset): why a worker on `model` doesn't
+        run (a worker it paused goes on by itself then: TaskActions.go_on_once_reset). A model's
+        own window (Opus's or Sonnet's weekly) holds only the workers on that model (server QA's
+        M-3 on 0.1.80 RC1: agents.holds_model, by the model each stands for now: stands_for);
+        asked of no model (None), Claude as a whole, which only a shared window holds."""
         if not agents.blocked(self.limit):
+            return ""
+        if model is None and not agents.holds_all(self.limit):
+            return ""
+        if model is not None and not agents.holds_model(self.limit, model, self.stands_for(model)):
             return ""
         line = agents.limit_line(self.limit)
         return f"{line}." if line else ""
+
+    def stands_for(self, model: str) -> str:
+        """The exact model a worker's model stands for now, as Claude lists it (its default, ""
+        or "default", and an alias: resolvedModel; "" where it isn't listed so)."""
+        wanted = model or "default"
+        found = next((entry for entry in self.listed_models() if entry.id == wanted), None)
+        return str(getattr(found, "resolved", "") or "") if found else ""
+
+    def listed_models(self) -> list[Any]:
+        """Its models as a worker's process of this version last listed them (none yet: [])."""
+        return list(LISTED.get(self.cli_version) or [])
 
     def limit_seen(self, info: dict, model: str = "", before: dict | None = None) -> dict:
         """The plan's limit as a worker's stream said it (nothing about the account): its
@@ -4894,7 +4914,7 @@ class ClaudeAgent:
         refused = self.build_refusals(name) or {
             "acting": self.acting_refused, "ask_first": self.ask_first_refused,
         }  # fmt: skip
-        if why := refused["acting"]:
+        if why := refused["acting"] or self.limit_refusal(str(options.get("model") or "")):
             raise RuntimeError(why)
         if options.get("ask_first") and (why := refused["ask_first"]):
             raise RuntimeError(why)
