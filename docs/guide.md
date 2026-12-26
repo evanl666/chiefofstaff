@@ -560,7 +560,8 @@ first*). Workers that read Slack ask first unless you set otherwise for one. Ask
 Copilot or Claude, they also ask before a command that could send what they read out over the
 network: a body or an upload, an address built from a variable, a file or a command's output, a
 download run in a shell, `ssh`, `scp`, `rsync` or `nc`. A network check that sends nothing, such
-as `curl -sI <address>`, `git fetch` or `dig`, runs without asking.
+as `curl -sI <address>`, `git fetch` or `dig`, runs without asking. Autopilot leaves those cards for
+you.
 
 **Sandbox** (Settings → General → Workers → *Advanced*; off by default; macOS and Linux) keeps
 workers inside their own folders: their commands run in an OS sandbox, write only there, never see

@@ -8410,14 +8410,18 @@ def effects_said(effects: list[str]) -> str:
     """What a repository's write does, as its card says it: each of its effects, the first as it
     is, the rest of the same repository (`renaming it`, `changing its settings`), joined ("A, B
     and C"). HC26-L1 (page QA, 0.1.79 RC4): a card said only "renaming a repository" of a rename
-    that also made it public."""
+    that also made it public. Its reason (Worded's base, which CARD_KINDS reads) is the first
+    effect only the owner allows, else the first: Autopilot's OK lifts it only where it may allow
+    each effect (0.1.80)."""
     said = [effects[0]] + [
         effect.removesuffix(" a repository") + " it"
         if effect.endswith(" a repository")
         else effect.replace(" a repository's ", " its ", 1)
         for effect in effects[1:]
     ]
-    return said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}"
+    bases = [getattr(effect, "base", "") or str(effect) for effect in effects]
+    base = next((base for base in bases if card_kind(base) != ""), bases[0])
+    return worded(said[0] if len(said) == 1 else f"{', '.join(said[:-1])} and {said[-1]}", base)
 
 
 def release_refusal(command: str, words: list[str]) -> str | None:
@@ -15102,9 +15106,8 @@ KIND_MACHINE = "deleting your home folder and harming this computer"
 KIND_UNREAD = "what it can't read, which may act as you"
 # A reason the table doesn't know (a new one): the owner's.
 KIND_UNKNOWN = "checks Autopilot doesn't know"
-# Ask first's own reasons, as shell_denial writes them.
+# Ask first's own reasons, as shell_denial writes them (a Slack reader's network: SLACK_NETWORK).
 ASK_GH_API = "writing to GitHub through gh api ({what})"
-ASK_SLACK_NETWORK = "network access from a worker that can read Slack"
 CARD_KINDS: dict[str, str] = {
     # A push to a default branch, and a force push; what moves a branch (or makes it the default).
     DEFAULT_PUSH: KIND_PUSH,
@@ -15187,6 +15190,10 @@ CARD_KINDS: dict[str, str] = {
     "changing a repository's collaborators and their permissions": KIND_PUBLIC,
     "changing a repository's webhooks": KIND_PUBLIC,
     "changing Actions variables or environments": KIND_PUBLIC,
+    # A worker that reads Slack reaching the network with what could carry what it read out: a
+    # check that sends nothing runs with no card (0.1.80), so what still asks may make the
+    # owner's Slack public.
+    SLACK_NETWORK: KIND_PUBLIC,
     # Deleting the home folder, and the like on the owner's computer (or a codespace of theirs).
     HOME_DELETED: KIND_MACHINE,
     "recursive delete of home or root": KIND_MACHINE,
@@ -15205,9 +15212,9 @@ CARD_KINDS: dict[str, str] = {
     GH_SAYS[("preview", None)]: KIND_UNREAD,
     GH_SAYS[("agent-task", None)]: KIND_UNREAD,
     # What Autopilot may allow: ordinary work the floor holds (an issue, a label or a milestone
-    # deleted, a repository archived or renamed, Actions' variables), and what Ask first holds
-    # that the floor lets run (sudo, a download run, gh writes of ordinary work: the floor holds
-    # every comment and approval on its own card; a worker that reads Slack reaching the network).
+    # deleted, a repository archived, unarchived or renamed, Actions' variables), and what Ask
+    # first holds that the floor lets run (sudo, a download run, gh writes of ordinary work: the
+    # floor holds every comment and approval on its own card).
     GH_SAYS[("issue", "delete")]: "",
     GH_SAYS[("repo", "archive")]: "",
     GH_SAYS[("repo", "unarchive")]: "",
@@ -15217,6 +15224,7 @@ CARD_KINDS: dict[str, str] = {
     GH_SAYS[("variable", None)]: "",
     REPO_ARCHIVED: "",
     REPO_RENAMED: "",
+    UNARCHIVING: "",
     LABEL_DELETED: "",
     MILESTONE_DELETED: "",
     GQL_SAYS["deleteIssue"]: "",
@@ -15227,7 +15235,6 @@ CARD_KINDS: dict[str, str] = {
     "piping a download into a shell": "",
     "running a download in a shell": "",
     ASK_GH_API: "",
-    ASK_SLACK_NETWORK: "",
     TOOL_HELD: "",
 }
 # A reason made from a template (`… ({label})`): read by it, what it fills in any text.

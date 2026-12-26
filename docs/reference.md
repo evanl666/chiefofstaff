@@ -1256,8 +1256,9 @@ and the sidebar *Autopilot until 6:00 PM*.
   what GitHub Actions may do with its token); your own files and work (your checkouts, your home
   folder's dotfiles, anything outside the worker's folders, another PR's branch deleted as it
   closes); publishing and making something public (a release in a public repository, a
-  repository made public, a package, a gist); deleting your home folder and the like on your
-  computer; and what Chief of Staff can't read. So does a command whose line holds
+  repository made public, a package, a gist, what a worker that reads Slack could send out);
+  deleting your home folder and the like on your computer; and what Chief of Staff can't read.
+  So does a command whose line holds
   one of them anywhere, a card from before Autopilot could read it, and every card once today's
   credits are used. What the floor refuses outright (your credentials printed, a line it can't
   read) stays refused.
