@@ -40,8 +40,20 @@ TOKEN = re.compile(r"[A-Za-z0-9_-]{32,128}")
 # part that never ended, its listener closed, Copilot's processes alive; a second SIGTERM did
 # nothing). Past its stop's own deadlines (Runtime.stop) and this many seconds more, what still
 # runs of it is ended and it exits, or starts again updated where it stopped to update; a second
-# Ctrl+C or SIGTERM does that at once (Server.exit_now).
+# Ctrl+C or SIGTERM does that at once (Server.exit_now). Only in the chiefofstaff command's own
+# process (Server.cli), never where the app runs embedded (a TestClient, a test's Server: T-1,
+# 0.1.80 RC1, the watch armed by a test ended the test run 45 s later with status 0).
 EXIT_GRACE = float(os.environ.get("CHIEFOFSTAFF_EXIT_GRACE", "15"))
+# What a stop ended that way exits with: never 0, which says it ended by itself, nor 1 (a crash)
+# or 2 (a wrong option).
+FORCED_EXIT = 3
+WATCH = "chiefofstaff-exit-watch"  # (Its thread's name: armed_exit_watches.)
+
+
+def armed_exit_watches() -> list[str]:
+    """The exit watches armed in this process now: none but in the chiefofstaff command's own,
+    from its stop's start until it ends (tests/conftest.py fails a test run that has one)."""
+    return [thread.name for thread in threading.enumerate() if thread.name == WATCH]
 
 
 def lock_data_file(file):
@@ -101,6 +113,10 @@ class Server(uvicorn.Server):
         self.exiting = threading.Lock()  # (One forced exit or restart, never two.)
         self.past = False  # main() is past the server: a restart to update is under way.
         self.watched = False
+        # Whether this is the chiefofstaff command's own process (main): only there is a stop
+        # watched or ended by force (watch_exit, exit_now). Its stop over (stop_done): unwatched.
+        self.cli = False
+        self.stop_ended = threading.Event()
 
     def restart(self, launch: Launch):
         """Stop as on Ctrl+C, to start again updated (restart_into); on the server's loop."""
@@ -110,7 +126,7 @@ class Server(uvicorn.Server):
         self.should_exit = True
 
     def handle_exit(self, sig, frame):
-        if self.should_exit and sig in (signal.SIGINT, signal.SIGTERM):
+        if self.cli and self.should_exit and sig in (signal.SIGINT, signal.SIGTERM):
             # Asked again while it stops: it ends now (uvicorn takes a second SIGTERM as the
             # first, and lets nothing cut a stop short).
             threading.Thread(target=self.exit_now, args=("asked again",), daemon=True).start()
@@ -120,25 +136,31 @@ class Server(uvicorn.Server):
         super().handle_exit(sig, frame)
 
     def watch_exit(self):
-        """However this stop goes, Chief of Staff ends: its stop is given its own deadlines
-        (Runtime.stop) and EXIT_GRACE more, then exit_now."""
-        if self.watched:
+        """However this stop goes, the chiefofstaff command ends: its stop is given its own
+        deadlines (Runtime.stop) and EXIT_GRACE more, then exit_now; one that ends first
+        (stop_done) is let be. Never where the app runs embedded (cli)."""
+        if self.watched or not self.cli:
             return
         self.watched = True
         seconds = STOP_SECONDS + STOP_AGENTS_SECONDS + EXIT_GRACE
 
         def watch():
-            time.sleep(seconds)
-            self.exit_now(f"its stop took longer than {seconds:g} s")
+            if not self.stop_ended.wait(seconds):
+                self.exit_now(f"its stop took longer than {seconds:g} s")
 
-        threading.Thread(target=watch, name="exit-watch", daemon=True).start()
+        threading.Thread(target=watch, name=WATCH, daemon=True).start()
+
+    def stop_done(self):
+        """Its stop ended (its server's run returned): its exit watch ends at once, unfired."""
+        self.stop_ended.set()
 
     def exit_now(self, why: str):
         """Chief of Staff ends at once: what still runs of it (its agents, their commands, a
-        sign-in) is ended, then it exits, or starts again updated where it stopped to update
-        (restart_into). Not once main() is past the server: that restart is under way."""
+        sign-in) is ended, then it exits with FORCED_EXIT, saying why, or starts again updated
+        where it stopped to update (restart_into). Not once main() is past the server (that
+        restart is under way), nor where the app runs embedded (cli)."""
         with self.exiting:
-            if self.past:
+            if self.past or not self.cli:
                 return
             print(f"Chief of Staff is ending now ({why}).", file=sys.stderr, flush=True)
             relay = stderr_relay.RELAY.pid if stderr_relay.RELAY else 0
@@ -150,7 +172,7 @@ class Server(uvicorn.Server):
                 restart_into(self.launch, self.token, self.directory)
             sys.stdout.flush()
             sys.stderr.flush()
-            os._exit(0)
+            os._exit(FORCED_EXIT)
 
     def stopping(self):
         """What the stop changes at once, so that it waits for nothing: open browser tabs' event
@@ -483,12 +505,14 @@ def main():
     )  # fmt: skip
     server = Server(config, app.state.bus, app.state.store)
     server.token, server.directory = token, directory
+    server.cli = True  # (The chiefofstaff command's own process: its stop is watched.)
     app.state.runtime.restarter = server.restart
     try:
         server.run(sockets=[listener])
     except KeyboardInterrupt:
         pass
     finally:
+        server.stop_done()
         launch.unlink(missing_ok=True)
         listener.close()
         data_lock.close()

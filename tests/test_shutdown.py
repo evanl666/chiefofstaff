@@ -23,6 +23,7 @@ from conftest import FakeSlackMcp, FakeTokens
 from test_send import free_port
 from test_slack_source import FakeHost
 
+from chiefofstaff import __main__ as main_module
 from chiefofstaff import runtime as runtime_module
 from chiefofstaff.models import Settings
 from chiefofstaff.processes import process_table
@@ -183,7 +184,8 @@ async def test_the_stop_ends_copilots_processes_by_its_deadline_whatever_hangs(
 
 
 # Real processes: `chiefofstaff --demo` (no account) on a port of its own, stopped by SIGTERM; a
-# sitecustomize puts in what hangs.
+# sitecustomize puts in what hangs. A stop cut off ends with FORCED_EXIT, never 0 (T-1).
+FORCED_EXIT = getattr(main_module, "FORCED_EXIT", "a status that is not 0")
 LOSES = """
 import asyncio, os
 from chiefofstaff import demo
@@ -218,6 +220,19 @@ async def stop(self):
             await asyncio.sleep(3600)
         except asyncio.CancelledError:
             pass
+
+habits.Habits.stop = stop
+"""
+
+# A part whose stop blocks Chief of Staff's own loop: no deadline of its stop can run.
+BLOCKS = """
+import os, time
+from chiefofstaff import habits
+
+async def stop(self):
+    with open(os.environ["COS_TEST_MARK"], "w") as mark:
+        mark.write("stopping")
+    time.sleep(600)
 
 habits.Habits.stop = stop
 """
@@ -305,6 +320,25 @@ def test_a_stop_that_never_ends_is_cut_off_at_its_deadline(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM")
+def test_a_stop_that_blocks_its_own_loop_is_ended_by_its_exit_watch_not_with_0(tmp_path):
+    """A stop its own deadlines can't end (a part's stop blocks Chief of Staff's loop): its exit
+    watch ends it once they and EXIT_GRACE are past, says why, and exits with FORCED_EXIT, never
+    0 (T-1: a forced end said "all well")."""
+    demo = Demo(tmp_path, BLOCKS, CHIEFOFSTAFF_STOP_SECONDS="2", CHIEFOFSTAFF_STOP_AGENTS="2",
+                CHIEFOFSTAFF_EXIT_GRACE="2")  # fmt: skip
+    try:
+        demo.started()
+        demo.process.send_signal(signal.SIGTERM)
+        demo.wait_for(demo.mark.exists, 30, "its stop under way")
+        assert demo.ended_within(30), f"still running 30 s after SIGTERM: {demo.lines[-12:]}"
+        said = "\n".join(demo.lines)
+        assert demo.process.returncode == FORCED_EXIT, (demo.process.returncode, said[-800:])
+        assert "Chief of Staff is ending now (its stop took longer than 6 s)" in said, said[-800:]
+    finally:
+        demo.end()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM")
 def test_a_second_sigterm_ends_a_stop_at_once(tmp_path):
     """Its stop not over (a part that never ends; the deadline far off): a second SIGTERM ends
     Chief of Staff at once, as the owner's did not (only SIGKILL did)."""
@@ -316,8 +350,77 @@ def test_a_second_sigterm_ends_a_stop_at_once(tmp_path):
         assert not demo.ended_within(2), "(still stopping: the second SIGTERM is what ends it)"
         demo.process.send_signal(signal.SIGTERM)
         assert demo.ended_within(15), f"still running after a second SIGTERM: {demo.lines[-12:]}"
+        said = "\n".join(demo.lines)
+        assert demo.process.returncode == FORCED_EXIT, (demo.process.returncode, said[-800:])
+        assert "Chief of Staff is ending now (asked again)" in said, said[-800:]
     finally:
         demo.end()
+
+
+# T-1 (0.1.80 RC1, server QA and CI run 51877506091): test_web's Ctrl+C test builds a real Server
+# and calls handle_exit, which armed the stop's exit watch in pytest's own process; 45 s later it
+# ended that process's children and exited 0: every later test skipped, no summary, a green run.
+# Its deadlines made short here (the watch at about 0.9 s), in a process of the test's own.
+EMBEDDED = """
+import asyncio, signal, sys
+from pathlib import Path
+
+import uvicorn
+
+from chiefofstaff import __main__ as main_module
+from chiefofstaff.bus import Bus
+from chiefofstaff.store import Store
+
+
+async def main():
+    store, bus = Store(Path(sys.argv[1])), Bus()
+    bus.bind(asyncio.get_running_loop())
+    server = main_module.Server(uvicorn.Config(app=None), bus, store)
+    if sys.argv[2] == "cli":
+        server.cli = True  # (As main() sets it: the chiefofstaff command's own process.)
+    server.handle_exit(signal.SIGINT, None)  # (As test_web's Ctrl+C test, or a Ctrl+C.)
+    if sys.argv[2] == "cli":
+        server.stop_done()  # (As main() once its server's run returned: the stop is over.)
+    await asyncio.sleep(4)
+    print("still here", main_module.armed_exit_watches(), flush=True)
+
+
+asyncio.run(main())
+"""
+SHORT = {"CHIEFOFSTAFF_STOP_SECONDS": "0.3", "CHIEFOFSTAFF_STOP_AGENTS": "0.3",
+         "CHIEFOFSTAFF_EXIT_GRACE": "0.3"}  # fmt: skip
+
+
+def embedded(tmp_path: Path, mode: str) -> subprocess.CompletedProcess:
+    script = tmp_path / "embedded.py"
+    script.write_text(EMBEDDED)
+    (tmp_path / "data").mkdir()
+    return subprocess.run(
+        [sys.executable, str(script), str(tmp_path / "data"), mode],
+        capture_output=True, text=True, timeout=60, env={**os.environ, **SHORT},
+    )  # fmt: skip
+
+
+def test_a_stop_of_chief_of_staff_run_embedded_never_ends_its_process(tmp_path):
+    """A Server stopped where it was not started by the chiefofstaff command (test_web's Ctrl+C
+    test, a TestClient): no exit watch; its process goes on (T-1: it ended with status 0)."""
+    done = embedded(tmp_path, "embedded")
+    assert done.returncode == 0 and "still here []" in done.stdout, (
+        done.returncode,
+        done.stdout,
+        done.stderr[-800:],
+    )
+
+
+def test_a_stop_that_ended_cancels_its_exit_watch(tmp_path):
+    """In the chiefofstaff command's process, a stop that ended (its server's run returned)
+    cancels the watch at once: nothing ends the process after it."""
+    done = embedded(tmp_path, "cli")
+    assert done.returncode == 0 and "still here []" in done.stdout, (
+        done.returncode,
+        done.stdout,
+        done.stderr[-800:],
+    )
 
 
 def test_a_stop_to_update_past_its_deadline_ends_what_runs_and_starts_again_updated(
@@ -327,7 +430,6 @@ def test_a_stop_to_update_past_its_deadline_ends_what_runs_and_starts_again_upda
     does: one whose stop runs past its deadline ends what still runs of Chief of Staff (but its
     stderr relay) and starts again updated, as after a stop that ended (restart_into); none once
     main() is past the server and restarting itself."""
-    from chiefofstaff import __main__ as main_module
     from chiefofstaff.updates import Launch
 
     ended, restarted = [], []
@@ -346,7 +448,7 @@ def test_a_stop_to_update_past_its_deadline_ends_what_runs_and_starts_again_upda
     server = main_module.Server.__new__(main_module.Server)
     server.launch = Launch("uvx", "uvx chiefofstaff", ("uvx", "chiefofstaff"))
     server.token, server.directory = "k" * 43, tmp_path
-    server.exiting, server.past = threading.Lock(), False
+    server.exiting, server.past, server.cli = threading.Lock(), False, True
     with pytest.raises(SystemExit, match="restarted"):
         server.exit_now("its stop took longer than 45 s")
     assert ended == [{4001: "copilot --headless", 4002: "copilot-native"}]

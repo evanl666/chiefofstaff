@@ -3541,7 +3541,8 @@ Claude Code), and every session can run on any of them (Settings → Agents & mo
   yourself). Ctrl+C stops it; sessions pick up where they left off. A stop ends within about 45
   seconds whatever hangs: each part of Chief of Staff gets a few seconds, one that doesn't stop is
   named in the log and left behind, and every agent's processes are ended; a second Ctrl+C (or
-  SIGTERM) ends it at once. Options: `--port`, `--data-dir`, `--no-browser`, `--demo`.
+  SIGTERM) ends it at once. A stop ended that way says why and exits with status 3, never 0.
+  Options: `--port`, `--data-dir`, `--no-browser`, `--demo`.
 - **Data** stays in `~/Library/Application Support/chiefofstaff` (macOS),
   `~/.local/share/chiefofstaff` (Linux) or `%LOCALAPPDATA%\chiefofstaff\chiefofstaff` (Windows;
   with a Python from the Store app, under that Python's `%LOCALAPPDATA%\Packages\...\LocalCache`).

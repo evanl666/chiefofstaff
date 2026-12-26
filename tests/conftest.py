@@ -904,6 +904,23 @@ def owners_claude_hidden(monkeypatch, path_without_claude):
     monkeypatch.setenv("PATH", path_without_claude)
 
 
+@pytest.fixture(scope="session", autouse=True)
+def no_exit_watch_armed():
+    """T-1 (0.1.80 RC1, CI run 51877506091): a stop's exit watch, armed by test_web's Ctrl+C test
+    in the tests' own process, ended that process 45 s later with status 0: every later test
+    skipped, no summary, no coverage gate, a green run. Only the chiefofstaff command's own
+    process arms one (Server.cli); a run that has one armed at its end fails, loudly."""
+    yield
+    from chiefofstaff.__main__ import armed_exit_watches
+
+    if armed := armed_exit_watches():
+        pytest.fail(
+            f"An exit watch is armed in the tests' own process ({', '.join(armed)}): it would "
+            "end the run by itself. Only the chiefofstaff command's process may arm one.",
+            pytrace=False,
+        )
+
+
 # What chooses a GitHub sign-in for gh, an account's token or a folder of gh's settings: none of
 # the owner's is left for a gh a test finds some other way.
 GH_SIGN_IN = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",

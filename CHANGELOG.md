@@ -57,7 +57,8 @@
   only SIGKILL ended it. Now each part of Chief of Staff gets a few seconds to stop, one that
   doesn't is named in the log and left behind, and every agent's processes are ended. A stop that
   still runs past its deadline (about 45 seconds) ends at once, and so does a second Ctrl+C or
-  SIGTERM; an update then starts the new version as usual.
+  SIGTERM: it says why and exits with status 3, not 0, or an update starts the new version as
+  usual.
 - **Fewer requests to Slack, and its "too many requests" is waited out.** Each call to Slack's
   MCP server opened a session of its own and ended it, 4 to 6 requests for one call. Now one
   session serves all of Chief of Staff's calls, one at a time, so each is one request: about a
