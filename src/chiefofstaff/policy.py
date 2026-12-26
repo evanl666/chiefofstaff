@@ -7213,6 +7213,8 @@ def sends_nothing(command: str) -> bool:
     _, heredocs = without_heredocs(command)
     if heredocs or "<(" in command or ">(" in command:
         return False
+    if not outputs_kept(command):
+        return False
     parsed = shell_commands(command)
     if parsed is None or parsed[1]:
         return False
@@ -7228,6 +7230,38 @@ def sends_nothing(command: str) -> bool:
             read = name in CHECKING_PROGRAMS and checks_with(name, arguments)
         if not read:
             return False
+    return True
+
+
+# A redirection of a command's output (its operator: `>`, `>>`, `2>`, `&>`, `>&2`…).
+OUTPUT_REDIRECT = re.compile(r"(?P<to>&?>>?)(?P<copy>&?)(?P<rest>.*)", re.DOTALL)
+
+
+def outputs_kept(command: str) -> bool:
+    """Whether each output a line redirects goes to /dev/null, to another of its outputs (`2>&1`,
+    `>&2`), or to a plain file in its folder, as a download's `-o` (web_value): never where it
+    could run later, a hidden or outside path (QA's B-3 on 0.1.80 RC1: `curl … > .git/hooks/
+    pre-commit`, `>> ~/.zshrc` ran for a worker that reads Slack, where `-o` there asked)."""
+    parsed = shell_commands(command, whole=True)
+    if parsed is None:
+        return False
+    for _, words in parsed[0]:
+        for at, word in enumerate(words):
+            if not isinstance(word, Redirecting) or ">" not in word[word.at :]:
+                continue  # (Its input: `< file`, `<<< text`.)
+            found = OUTPUT_REDIRECT.fullmatch(word[word.at :])
+            if not found:
+                return False  # (`<>`: read and written.)
+            target = found["rest"]
+            if not target:
+                following = words[at + 1] if at + 1 < len(words) else None
+                if following is None or isinstance(following, Redirecting):
+                    return False  # (`>|`, or no file it names.)
+                target = following
+            if found["copy"] and (target.isdigit() or target == "-"):
+                continue
+            if not web_value("-o", target):
+                return False
     return True
 
 
