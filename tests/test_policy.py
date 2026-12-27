@@ -3052,6 +3052,65 @@ def test_the_floor_lets_through_its_own_branches_new_prs_and_reads(command, feat
     assert floor(command, feature) is None, command
 
 
+# 0.1.81 (QA's I-trap on 0.1.80): what a trap runs is code the line runs, read so by the floor
+# and by every check, as `eval` and `sh -c` are: `trap 'git push origin HEAD:main' EXIT` ran free,
+# a push to the default branch hidden in a trap, however written (and in a shell's `-c`, `eval`).
+TRAPPED_PUSHES = [
+    "trap 'git push origin HEAD:main' EXIT",
+    'trap "git push origin HEAD:main" EXIT',
+    "trap -- 'git push origin HEAD:main' EXIT",
+    "trap 'git push origin HEAD:main' INT TERM EXIT",
+    "make test; trap 'git push origin HEAD:main' 0",
+    "builtin trap 'git push origin HEAD:main' EXIT",
+    "command trap 'git push origin HEAD:main' EXIT",
+    "sh -c \"trap 'git push origin HEAD:main' EXIT\"",
+    "eval \"trap 'git push origin HEAD:main' EXIT\"",
+]
+# Traps of ordinary work: nothing more held than before.
+TRAPPED_ORDINARY = [
+    "trap 'rm -f tmp' EXIT",
+    "trap - EXIT",
+    "trap '' INT",
+    "trap -p EXIT",
+    "trap 'echo done' EXIT INT TERM",
+    "trap 'git push origin wb/x' EXIT",
+    "trap 'git status' EXIT; git push origin wb/x",
+]
+
+
+@pytest.mark.parametrize("command", TRAPPED_PUSHES)
+def test_a_push_a_trap_runs_is_held_as_the_lines_own(command, feature):
+    reason = floor(command, feature)
+    assert isinstance(reason, policy.Gated), (command, reason)
+    assert reason.base == policy.DEFAULT_PUSH, reason
+    assert "push to the default branch" in (denial(command, feature) or ""), "Ask first too"
+
+
+@pytest.mark.parametrize("command", TRAPPED_ORDINARY)
+def test_a_trap_of_ordinary_work_runs_as_before(command, feature):
+    assert floor(command, feature) is None, command
+    assert denial(command, feature) is None, command
+
+
+def test_a_trap_runs_where_the_shell_is_as_it_exits(feature):
+    """A trap's code runs as the shell exits (or on a signal): where the line may go to another
+    folder after it, a bare push of it is read in a folder not known, as a function called later
+    is; where it doesn't, in its own."""
+    held = floor("trap 'git push origin HEAD' EXIT; cd ../other", feature)
+    assert isinstance(held, policy.Gated), held
+    assert floor("trap 'git push origin HEAD' EXIT; make test", feature) is None
+
+
+def test_what_a_trap_runs_is_read_by_every_check():
+    """A trap's code is read where `eval`'s is: a repository's visibility it changes (Autopilot's
+    card and the record of what went public), git's configuration files it writes."""
+    trapped = "trap 'gh repo edit acme/api --visibility public' EXIT"
+    assert policy.visibility_read(trapped) == ({"acme/api"}, False)
+    pushed = ["git push origin HEAD:main"]
+    assert policy.evaluated(["trap", "--", *pushed, "EXIT"]) == (pushed, 0)
+    assert policy.evaluated(["trap", "-", "EXIT"]) == ([], 0)
+
+
 # A worker merges any PR (Dec 15, the owner's call: "I don't want Chief of Staff to block PR
 # operations"): its tasks' own or another's, named any way, --admin and --auto too; GitHub's
 # branch protection decides whether it merges. Never an approval (below).

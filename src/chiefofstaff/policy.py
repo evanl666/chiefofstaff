@@ -1547,6 +1547,12 @@ def visibility_read(command: str, depth: int = 0) -> tuple[set[str], bool]:
             else:
                 read(" ".join(given))
             continue
+        if program_of(rest[0]) == "trap" and nested:
+            if (code := trap_code(rest)) is not None:
+                blind = blind or unread(code)
+                if not unread(code):
+                    read(code)
+            continue
         if program_of(rest[0]) != "gh":
             continue
         arguments = list(rest[1:])
@@ -2668,6 +2674,9 @@ class Line:
     physical: bool = False
     physical_unsure: bool = False
     moded: bool = False
+    # Whether a command after the one being read may go to another folder (moves_folder): a
+    # trap's code runs as the shell exits, wherever it is then (read_command).
+    moves_later: bool = False
 
     def lose(self):
         """The folder, the one before it and pushd's: not known from here."""
@@ -2941,6 +2950,9 @@ def read_line(command: str, cwd: str, depth: int, tally: Tally) -> str:
     saved: list[tuple[Any, ...]] = []
     devices = bool(DEVICES.search(command))
     moving = [bool(cwd) and moves_folder(*command, devices) for command in commands]
+    later = [False] * len(moving)  # (Whether one after each may move: Line.moves_later.)
+    for at in range(len(moving) - 2, -1, -1):
+        later[at] = later[at + 1] or moving[at + 1]
     ends = loop_ends(commands)
     # The subshells (when their parentheses are not read: after one ends, the folder is not
     # known, and what is in one is not taken for sure).
@@ -3041,6 +3053,7 @@ def read_line(command: str, cwd: str, depth: int, tally: Tally) -> str:
             elif cwd and tally.zsh:
                 line.lose()  # zsh runs a pipe's last command in the shell itself.
         else:
+            line.moves_later = later[index]
             if why := read_command(words, index, line):
                 return why
             if name == "alias" and aliases_may_push(
@@ -3144,6 +3157,12 @@ def read_command(words: list[str], index: int, line: Line) -> str:
             return read_code(script, line, folder, program, (False, chases))
         if program == "eval":
             return read_code(" ".join(words[position + 1 :]), line, folder)
+        if program == "trap":  # (Its code, run by the shell later: QA's I-trap on 0.1.80.)
+            # As the shell exits or on a signal: in a folder not known where the line may go
+            # elsewhere after it (as a function called later is read).
+            code = trap_code(words[position:])
+            there = LOST if line.moves_later else folder
+            return "" if code is None else read_code(code, line, there)
         if program == "emulate":  # (zsh's: `emulate sh -c '…'` runs code, as eval does.)
             after = words[position + 1 :]
             script = after[after.index("-c") + 1] if "-c" in after[:-1] else None
@@ -3816,11 +3835,16 @@ class Writes:
 
 def evaluated(words: list[str]) -> tuple[list[str], int]:
     """What a simple command's `eval` runs (past assignments and `command`, `builtin`…): its
-    words, as one line; and where `eval` stands."""
+    words, as one line; or a `trap`'s code (trap_code); and where `eval` or `trap` stands."""
     for at, word in enumerate(words):
         if ASSIGNMENT.match(word) or word in KEYWORDS or word in WRAPPERS or word[:1] == "-":
             continue
-        return ([" ".join(words[at + 1 :])], at) if word.rsplit("/", 1)[-1] == "eval" else ([], 0)
+        name = word.rsplit("/", 1)[-1]
+        if name == "eval":
+            return [" ".join(words[at + 1 :])], at
+        if name == "trap" and (code := trap_code(words[at:])):
+            return [code], at
+        return [], 0
     return [], 0
 
 
@@ -4167,9 +4191,8 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
         return ("fed" if operand == FED_PROCESS or FED_DEVICE.match(operand) else ""), None
     if name == "eval":
         return "", " ".join(words[1:])
-    if name == "trap":  # (`trap 'code' EXIT`: run by the shell, later.)
-        given = words[2:] if words[1:2] == ["--"] else words[1:]
-        return "", (given[0] if given and given[0][:1] != "-" else None)
+    if name == "trap":
+        return "", trap_code(words)
     if name not in FED_SHELLS and not (fed and UNSETTLED.search(words[0])):
         return "", None
     stdin, at = xargs, 1
@@ -4198,6 +4221,16 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
     if operand == FED_PROCESS or FED_DEVICE.match(operand):
         return "fed", None
     return "", None
+
+
+def trap_code(words: Sequence[str]) -> str | None:
+    """The code a `trap` command's words (its name first) give the shell to run later, on a
+    signal or as it exits (`trap 'code' EXIT`, `trap -- 'code' INT TERM`): its first word past
+    `--`; none where that is an option or `-` (`trap -p`, `trap - EXIT`: nothing set to run).
+    Code the line runs, read so by the floor and every check, as `eval`'s (QA's I-trap on
+    0.1.80: `trap 'git push origin HEAD:main' EXIT` ran free)."""
+    given = words[2:] if list(words[1:2]) == ["--"] else words[1:]
+    return given[0] if given and given[0][:1] != "-" else None
 
 
 def inner_scripts(words: list[str]) -> list[str]:
@@ -14189,7 +14222,7 @@ def repoint_unread(
         return True
     for words, rest in commands:
         name = program_of(rest[0]) if rest else ""
-        if words[:1] == ("function",) or name in {"parallel", "eval"}:
+        if words[:1] == ("function",) or name in {"parallel", "eval", "trap"}:
             return True
         if (name == "find" and FIND_EXECS & set(rest)) or inner_scripts(list(words)):
             return True

@@ -201,8 +201,9 @@ async def test_a_card_that_protects_nothing_of_the_owners_is_allowed(tmp_path, y
 
 
 THE_OWNERS = [
-    # A push to a default branch, a force push.
+    # A push to a default branch, a force push; one a trap runs too (QA's I-trap on 0.1.80).
     (True, "git push origin HEAD:main", "pushes to a default branch and force pushes"),
+    (True, "trap 'git push origin HEAD:main' EXIT", "pushes to a default branch and force pushes"),
     (True, "git push --force origin HEAD:refs/heads/someone-elses",
      "pushes to a default branch and force pushes"),
     # A PR's merge while the worker asks first, by any route (QA's B-1 on 0.1.80 RC1): it lands
@@ -306,6 +307,9 @@ HIDDEN = [
     # A push after what Autopilot may allow, in one line: the card names the first.
     ("gh label delete triage --yes -R acme/api && git push origin HEAD:main", "deleting a label",
      "pushes to a default branch and force pushes"),
+    # One a trap runs (QA's I-trap on 0.1.80: Autopilot allowed it, the push unread).
+    ("gh label delete triage --yes -R acme/api; trap 'git push origin HEAD:main' EXIT",
+     "deleting a label", "pushes to a default branch and force pushes"),
     # A change of visibility beside a rename in one write (0.1.79 RC3's R3-1 shape): its card
     # names each effect, the visibility first (HC26-L1).
     ("gh api -X PATCH repos/acme/api -f name=api2 -f visibility=public",

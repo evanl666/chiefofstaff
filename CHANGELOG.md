@@ -10,6 +10,12 @@
   model, the worker waits for the answer, for up to 30 minutes; if none comes by then, it stops
   and says so. A message an agent never starts on is still caught after 90 seconds, and what the
   worker says names that agent: Claude or Codex, not Copilot.
+- **A push a trap runs waits for your OK.** `trap 'git push origin HEAD:main' EXIT` ran with no
+  card: the floor didn't read what a trap runs, so a push to a default branch hidden in one ran,
+  and Autopilot allowed a card whose line held one after what it may allow (`gh label delete …;
+  trap '…push…' EXIT`). What a trap runs is now read as commands the line runs, by the floor and
+  every check, as `eval` and `sh -c` are, wherever the shell may be as it exits. Traps of
+  ordinary work (`trap 'rm -f tmp' EXIT`) run as before.
 
 ## 0.1.80 (2026-12-26)
 

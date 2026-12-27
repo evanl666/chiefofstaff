@@ -3022,7 +3022,8 @@ the model.
   (env's `-C`, find's `-execdir`, sudo's `-D`, parallel's `--wd`, a runner's: `uv run --directory`,
   `pnpm -C`). Reading them (`git remote get-url`, `git config --get`) or setting another key
   (`git config user.email`) changes nothing, and a variable set for another command is its own. Only
-  the line's own text is read so, its `eval`, `sh -c` and substitutions too: a file it sources
+  the line's own text is read so, its `eval`, `sh -c`, a trap's code (`trap '…' EXIT`, wherever
+  the shell may be as it exits) and substitutions too: a file it sources
   (`source .venv/bin/activate`), as a script it runs, is not. Quotes and backslashes in a command's
   name are read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps
   are off and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What
