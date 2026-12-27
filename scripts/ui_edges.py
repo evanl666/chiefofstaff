@@ -14130,12 +14130,12 @@ async def round_claude_models(runtime, browser, failures: list[str]):
     started: dict[str, str] = {}  # Each worker, and what Settings chose as it started.
     pinned = ["claude-opus-4-8", "claude-opus-5-5", "claude-haiku-5-5"]
     rest = [
-        "Opus (now claude-opus-5-5)",
-        "Haiku (now claude-haiku-5-5)",
+        "Opus (now Opus 5.5)",
+        "Haiku (now Haiku 5.5)",
         *(f"{model} (pinned)" for model in pinned),
     ]
-    native = "Claude Code's default (now claude-opus-5-5)"
-    menus = {"": ([native], []), "opus": (["Settings: Opus (now claude-opus-5-5)"], [native])}
+    native = "Claude Code's default (now Opus 5.5)"
+    menus = {"": ([native], []), "opus": (["Settings: Opus (now Opus 5.5)"], [native])}
     try:
         await agents_saved(runtime, {"claude": {"enabled": True}})
         from copilot.tools import ToolInvocation
