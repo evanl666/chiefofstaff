@@ -1958,7 +1958,9 @@ async def test_a_task_a_refusal_paused_tries_again_by_itself_and_goes_on_once_al
     info = unnamed_refusal(int(time.time()))
     monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
     monkeypatch.setattr(backend_claude, "REFUSED_WAIT", 1.0, raising=False)
-    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+    # Its first try again is held past its wait till its first refusal is looked at (0.1.81 RC1's
+    # CI: a slow runner's tried again, and was refused again, before then).
+    monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 600)
     refused = fake_claude_home() / "refused.json"
     refused.parent.mkdir(parents=True, exist_ok=True)
     refused.write_text(json.dumps({"status": 429, "error": "rate_limit",
@@ -1970,7 +1972,10 @@ async def test_a_task_a_refusal_paused_tries_again_by_itself_and_goes_on_once_al
         goes_on = int(harness.store.get(f"goonat:{task}") or 0)
         assert goes_on <= time.time() + 5, "tries again by itself after its wait, not its reset"
         assert json.loads(harness.store.get("agentlimit:claude"))["tries"] == 1
+        assert task in runtime.task_actions.going, "by itself"
         monkeypatch.setattr(backend_claude, "REFUSED_WAIT", 600.0, raising=False)
+        monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 0)
+        runtime.task_actions.arm_go_on(task, goes_on)  # Its wait as it was, held no longer.
 
         def paused_twice() -> bool:
             notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
