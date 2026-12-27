@@ -504,6 +504,28 @@ def display(name: str) -> str:
     return "Copilot" if name == COPILOT else NAMES.get(name, name)
 
 
+def not_started_line(name: str, worker: bool, unanswered: float = 0) -> str:
+    """What a session says of a message its agent `name` never started on (Delivery's start
+    check: Runtime.not_started): Copilot's own cause, settings it can't load; another agent by its
+    own name (QA HC29-I1: a Claude worker was told Copilot's); a request its agent said was at
+    its model with no answer after `unanswered` seconds, so. Then: Retry (a worker's), or write
+    again (the Router's)."""
+    if name == COPILOT:
+        return (
+            "Copilot took the message but never started on it. It does this when it cannot load "
+            "a session's settings, such as an MCP server in Settings → Connections: check them, "
+            + ("then Retry." if worker else "then write again.")
+        )
+    then = "Retry sends it again." if worker else "write again."
+    message = "the message" if worker else "your message"
+    if unanswered:
+        took = f"{max(1, round(unanswered / 60))} min"
+        return (
+            f"{display(name)}'s model didn't answer {message} in {took}, so it was stopped: {then}"
+        )
+    return f"{display(name)} never started on {message}: {then}"
+
+
 # How the group in Settings says an agent is signed in (Codex's account types; Claude's, as
 # backend_claude.signed_in reads `claude auth status`).
 SIGNED_IN = {

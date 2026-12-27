@@ -100,10 +100,10 @@ SendMode = Literal["enqueue", "immediate"]
 
 
 class AgentSession(Protocol):
-    """A session may also answer running_background, take_queued, stop_background and
-    queue_holds itself (async methods of those names, without arguments, answering as the
-    helpers of those names do): another agent's adapter does, over its own queue and the commands
-    it runs. Copilot's sessions do not; the helpers reach them through their RPCs."""
+    """A session may also answer running_background, take_queued, stop_background,
+    queue_holds and in_flight itself (async methods of those names, without arguments, answering
+    as the helpers of those names do): another agent's adapter does, over its own queue and the
+    commands it runs. Copilot's sessions do not; the helpers reach them through their RPCs."""
 
     session_id: str
 
@@ -1429,6 +1429,19 @@ async def hold_asking(session: Any) -> str:
             "doesn't ask before its tools"
         )
     return found
+
+
+async def in_flight(session: Any) -> list[str]:
+    """The messages a session's agent took up whose request is at its model now, unanswered, as
+    Chief of Staff sent them: its conversation shows them only with that answer (Claude Code), so
+    they are slow, not left unstarted (Delivery.check_started). [] where it can't say: Copilot
+    and Codex show a message they take up at once."""
+    if own := getattr(session, "in_flight", None):
+        try:
+            return [str(text) for text in await own()]
+        except Exception:
+            return []
+    return []
 
 
 async def running_background(session: Any) -> int:

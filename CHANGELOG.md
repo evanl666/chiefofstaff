@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.81 (unreleased)
+
+- **A Claude worker whose first answer is slow is no longer stopped as stuck.** When Claude took
+  more than 90 seconds to start answering a worker's message (a busy model, or a gateway that
+  holds an answer until it is whole), Chief of Staff could stop a healthy worker as one that never
+  started on it, saying "Copilot took the message but never started on it…". It happened most to
+  a worker working in a folder with a CLAUDE.md. Now, while Claude says its request is with the
+  model, the worker waits for the answer, for up to 30 minutes; if none comes by then, it stops
+  and says so. A message an agent never starts on is still caught after 90 seconds, and what the
+  worker says names that agent: Claude or Codex, not Copilot.
+
 ## 0.1.80 (2026-12-26)
 
 - **A worker that reads Slack no longer asks before a network check that sends nothing.** A

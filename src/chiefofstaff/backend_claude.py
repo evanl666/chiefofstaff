@@ -1430,6 +1430,9 @@ class ClaudeSession:
     async def get_events(self) -> list[Any]:
         return await self.worker.get_events()
 
+    async def in_flight(self) -> list[str]:
+        return self.worker.in_flight()
+
     async def running_background(self) -> int:
         return self.worker.running_background()
 
@@ -1604,6 +1607,10 @@ class ClaudeWorker:
         self.queue: list[tuple[Any, str, str]] = []
         self.written: dict[str, Sent] = {}
         self.at_gate: list[Sent] = []
+        # Those whose request Claude says is at its model now, unanswered (its `requesting`
+        # status names them, 2.1.322 and later): it shows a message only with its answer, so a
+        # slow first answer is no start that never came (in_flight: QA HC29-I1).
+        self.at_model: set[str] = set()
         # Tool calls started and not ended: id -> (Claude's name, the subagent call it is in);
         # those of its own loop still running (steering goes in only while one runs); the
         # arguments of its calls of Chief of Staff's tools not run yet (tool_call).
@@ -2346,6 +2353,7 @@ class ClaudeWorker:
         self.turn, self.starting, self.aborting, self.unshown = None, False, False, ""
         self.written.clear()
         self.at_gate.clear()
+        self.at_model.clear()
         self.calls.clear()
         self.chief_inputs.clear()
         self.running_calls.clear()
@@ -2531,6 +2539,14 @@ class ClaudeWorker:
                 )
         return found
 
+    def in_flight(self) -> list[str]:
+        """The messages (as Chief of Staff wrote them) whose request Claude says is at its model
+        now, unanswered: its conversation shows them only with that answer (2.1.335 replays a
+        message then), however long it takes (Delivery.check_started)."""
+        if not self.alive():
+            return []
+        return [self.written[sent].shown for sent in self.at_model if sent in self.written]
+
     def running_background(self) -> int:
         return len(self.background) + len(self.agent_tasks)
 
@@ -2699,8 +2715,14 @@ class ClaudeWorker:
             spent = mapping(message.get("usage")).get("total_tokens")
             if parent and isinstance(spent, int) and self.tally.progress(parent, spent):
                 self.tell_usage()
-        elif subtype == "status" and message.get("permissionMode"):
-            self.mode = str(message["permissionMode"])
+        elif subtype == "status":
+            if message.get("permissionMode"):
+                self.mode = str(message["permissionMode"])
+            if message.get("status") == "requesting" and isinstance(
+                uuids := message.get("user_message_uuids"), list
+            ):
+                # Its request on these messages is at its model now.
+                self.at_model.update(str(sent) for sent in uuids if str(sent) in self.written)
         elif subtype == "task_updated":
             patch = mapping(message.get("patch"))
             status = str(patch.get("status") or "")
@@ -2936,6 +2958,7 @@ class ClaudeWorker:
             self.call_results(message, content)
             return
         sent = self.written.pop(str(message.get("uuid") or ""), None)
+        self.at_model.discard(str(message.get("uuid") or ""))  # (Its answer began.)
         if sent is None or sent.probe:
             return  # Not Chief of Staff's (an interrupt's mark, a wakeup's notice): never shown.
         if sent in self.at_gate:
@@ -3119,6 +3142,7 @@ class ClaudeWorker:
         self.turn = None
         self.aborting = False
         self.unshown = ""
+        self.at_model.clear()  # (No request of a turn that ended is out.)
         self.spent()
         if self.handle is None or self.handle.closed:
             self.queue.clear()  # Let go of: what it was sent is sent again (Delivery).

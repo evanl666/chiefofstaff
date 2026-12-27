@@ -26,7 +26,7 @@ from copilot.tools import ToolInvocation
 from test_floor_branches import remote_branches, teammate_repo
 from test_restart_safe import restarted
 
-from chiefofstaff import agents, backend_claude, policy, prompts
+from chiefofstaff import agents, backend_claude, delivery, policy, prompts
 from chiefofstaff.models import DraftDecision, Settings
 from chiefofstaff.runtime import default_backend
 from chiefofstaff.settings_guard import SettingsChangedError
@@ -2687,5 +2687,115 @@ async def test_leave_it_out_gives_claude_the_rest_again_on_the_same_model(tmp_pa
             for argv in map(json.loads, runs.read_text().splitlines())
         ), "resumed before the refused message"
         await until(lambda: not harness.store.get(f"resumeat:{worker}"), 30)
+    finally:
+        await runtime.stop()
+
+
+# Page QA HC29-I1 (0.1.80 RC3): a Claude worker whose first request was held at its model past the
+# start check (90 s) was failed as one its agent never started on, in Copilot's words. Claude Code
+# shows a message only with its answer (its replay); the stand-in, as the real 2.1.335 for a
+# message given with the repository's CLAUDE.md (with_docs), has no transcript entry the start
+# check can match until then. What Claude says of its request (`requesting`) tells a slow answer
+# from a start that never came.
+
+
+def claude_process(runtime, row_id: str):
+    """A Claude worker's own process (what reads its stream), once it has one; else None."""
+    session = runtime.states.handle(row_id)
+    if session is not None:
+        return session.worker
+    return runtime.agents["claude"].backend.workers.get(row_id)
+
+
+def in_a_turn(runtime, row_id: str) -> bool:
+    process = claude_process(runtime, row_id)
+    return process is not None and process.turn is not None
+
+
+def held_at(model: str, held: bool = True):
+    """The stand-in's requests on `model` held at its model (slow-<model>), or answered."""
+    home = Path(os.environ["FAKE_CLAUDE_HOME"])
+    home.mkdir(parents=True, exist_ok=True)
+    if held:
+        (home / f"slow-{model}").write_text("")
+    else:
+        (home / f"slow-{model}").unlink()
+
+
+async def test_a_first_answer_slower_than_the_start_check_is_waited_for(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """Its request said at its model (2.1.322 and later: `requesting`, naming the message), a
+    slow first answer is no start that never came: checked on again, it reports once answered,
+    nothing said of it, nothing named Copilot."""
+    monkeypatch.setattr(delivery, "START_CHECK", 0.2)
+    held_at("sonnet")  # (Its request in flight at its model.)
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Slow", agent="claude", model="sonnet",
+                              instructions="Report done: answered at last.")  # fmt: skip
+        worker = made["session_id"]
+        await until(lambda: in_a_turn(runtime, worker), 30)
+        await asyncio.sleep(1.5)  # (Past several start checks.)
+        assert harness.store.session(worker)["status"] != "failed", harness.kinds(worker)
+        assert runtime.states[worker].awaiting, "still waited for: it has not shown yet"
+        held_at("sonnet", held=False)  # (Answered.)
+        await until(lambda: ("report", "answered at last.") in harness.kinds(worker), 30)
+        assert [text for kind, text in harness.kinds(worker) if kind == "error"] == []
+        assert runtime.states[worker].awaiting is None
+    finally:
+        await runtime.stop()
+
+
+async def test_a_first_answer_that_never_comes_is_given_up_after_its_bound(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """A request at its model that is never answered is a start that never came once
+    START_ANSWER has passed (not at the first check): the worker is failed in Claude's own name,
+    its process ended (Retry sends the message again on a new one)."""
+    monkeypatch.setattr(delivery, "START_CHECK", 0.2)
+    monkeypatch.setattr(delivery, "START_ANSWER", 1.0, raising=False)
+    held_at("sonnet")
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Stuck", agent="claude", model="sonnet",
+                              instructions="Report done: never.")  # fmt: skip
+        worker, task = made["session_id"], made["task_id"]
+        await until(lambda: in_a_turn(runtime, worker), 30)
+        process = claude_process(runtime, worker)
+        began = time.monotonic()
+        await until(lambda: harness.store.session(worker)["status"] == "failed", 30)
+        assert time.monotonic() - began >= 0.6, ("not at its first check", harness.kinds(worker))
+        assert [text for kind, text in harness.kinds(worker) if kind == "error"] == [
+            "Claude's model didn't answer the message in 1 min, so it was stopped: Retry sends "
+            "it again."
+        ]
+        assert runtime.tasks.get(task)["status"] == "failed"
+        await until(lambda: not process.alive(), 30)  # (Its turn stopped, its process ended.)
+    finally:
+        await runtime.stop()
+
+
+async def test_a_message_claude_never_says_it_sent_is_said_in_claudes_name(
+    tmp_path, claude_on_path, monkeypatch
+):
+    """A message whose request Claude never says is out (none of its `requesting`), still not in
+    its conversation at the start check, is one it never started on, as for Copilot: said at once,
+    in Claude's own name, not Copilot's."""
+    monkeypatch.setattr(delivery, "START_CHECK", 0.2)
+    monkeypatch.setattr(backend_claude.ClaudeWorker, "in_flight", lambda self: [], raising=False)
+    held_at("sonnet")
+    harness, runtime = await started(tmp_path)
+    try:
+        await saved(runtime, {"claude": {"enabled": True}})
+        made = await spawn_on(harness, runtime, title="Silent", agent="claude", model="sonnet",
+                              instructions="Report done: never.")  # fmt: skip
+        worker = made["session_id"]
+        await until(lambda: harness.store.session(worker)["status"] == "failed", 30)
+        assert [text for kind, text in harness.kinds(worker) if kind == "error"] == [
+            "Claude never started on the message: Retry sends it again."
+        ]
     finally:
         await runtime.stop()

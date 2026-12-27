@@ -5299,11 +5299,13 @@ class Runtime:
             self.update_session(row["id"], status="idle", activity="")
         self.background(self.delivery.resume(row["id"]))
 
-    async def not_started(self, session_id: str):
-        """Copilot took a message and never started on it: it gives up on a session whose
-        settings it cannot load (an MCP server's, say), with no error the session sees. The
-        session says so, instead of working forever; what it was sent goes out again on a new
-        connection, with the settings as they are then (Retry, or the next message)."""
+    async def not_started(self, session_id: str, unanswered: float = 0):
+        """Its agent took a message and never started on it: Copilot gives up on a session whose
+        settings it cannot load (an MCP server's, say), with no error the session sees; or, with
+        `unanswered` (seconds), its agent's request on it had no answer from its model in that
+        long (Delivery.START_ANSWER). The session says so, by its agent's name, instead of
+        working forever; what it was sent goes out again on a new connection, with the settings
+        as they are then (Retry, or the next message)."""
         state = self.states[session_id]
         row = self.store.find_session(session_id)
         if not row or row["closed_at"] or not state.awaiting:
@@ -5311,12 +5313,14 @@ class Runtime:
         _, mark = state.awaiting
         state.awaiting = None
         self.store.set(f"sent:{session_id}", str(mark))
+        handle = self.states.handle(session_id)
         await self.detach(session_id)
-        message = (
-            "Copilot took the message but never started on it. It does this when it cannot load "
-            "a session's settings, such as an MCP server in Settings → Connections: check them, "
-            + ("then Retry." if row["role"] == WORKER else "then write again.")
-        )
+        if unanswered and handle is not None:
+            # Its request still out: its turn is stopped too (as Stop stops one), nothing of it
+            # heard once let go of, so nothing of it runs on; its process then ends.
+            with suppress(Exception):
+                await handle.abort()
+        message = agents.not_started_line(self.agent(session_id), row["role"] == WORKER, unanswered)
         self.add_message(session_id, "error", message)
         if row["role"] != WORKER:
             self.update_session(session_id, status="idle", activity="")

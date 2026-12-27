@@ -43,7 +43,8 @@ values, comma-separated): models that need usage credits, listed, each turn on o
 plan's limits said as 2.1.335 says them (frame_info, frame, typed: a refused request's frame before
 its message's replay, an answered one's after its replay and its first reply, a frame only when what
 it says changed, each refused request's error typed with that refusal's record, UNTYPED: without
-it). A file slow-<model> in FAKE_CLAUDE_HOME keeps a request on that model in flight until it goes.
+it). A file slow-<model> in FAKE_CLAUDE_HOME keeps a request on that model in flight until it goes
+(its `requesting` status said first, naming its message, as 2.1.322 and later say it).
 A file refused-<model>.json is read over refused.json for a turn on that model. Resumed with
 --resume-session-at=<a transcript entry's uuid>, its conversation goes on from that entry once a
 message is written there, what came after it left out (as 2.1.335: a resume that writes nothing
@@ -725,6 +726,10 @@ class Fake:
             "tools": [*self.builtins, *(f"mcp__chief__{name}" for name in self.chief_tools)],
         }
         self.system("init", **(init | json.loads(os.environ.get("FAKE_CLAUDE_SYSTEM") or "{}")))
+        if entry.get("uuid"):
+            # Its request on this message out, as 2.1.322 and later say it (before its answer,
+            # which alone shows the message: its replay).
+            self.system("status", status="requesting", user_message_uuids=[entry["uuid"]])
         while (HOME / f"slow-{self.model}").exists():
             # Its request in flight at its model (slow-<model>), until it is answered.
             await asyncio.sleep(0.05)

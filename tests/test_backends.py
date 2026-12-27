@@ -15,7 +15,7 @@ import pytest
 from conftest import HELPER_REFUSED, Harness, call_tool, settle
 from test_runtime import at
 
-from chiefofstaff import delivery, events
+from chiefofstaff import agents, delivery, events
 from chiefofstaff import runtime as runtime_module
 from chiefofstaff.backend import COPILOT_AGENT
 from chiefofstaff.delivery import HELD_STOPPED
@@ -666,7 +666,8 @@ async def test_a_start_its_agents_reconnect_cuts_short_is_requeued_once_then_sta
 
 
 async def test_a_first_message_its_agent_never_starts_on_is_said(harness, monkeypatch):
-    """As for Copilot (Delivery.check_started): its agent shows what it takes up."""
+    """As for Copilot (Delivery.check_started): its agent shows what it takes up. Said in that
+    agent's own name, not Copilot's (page QA HC29-I1: a Claude worker was told Copilot's)."""
     monkeypatch.setattr(delivery, "START_CHECK", 0.05)
     send = AgentLikeSession.send
 
@@ -680,7 +681,9 @@ async def test_a_first_message_its_agent_never_starts_on_is_said(harness, monkey
     on(harness, "codex-like")
     worker = await spawn(runtime, harness, "Never start")
     await until(lambda: harness.store.session(worker)["status"] == "failed")
-    assert harness.kinds(worker)[-1][1].startswith("Copilot took the message but never started")
+    assert harness.kinds(worker)[-1][1] == (
+        f"{agents.display('codex-like')} never started on the message: Retry sends it again."
+    )
 
 
 def cannot_start(harness, name) -> list[str]:

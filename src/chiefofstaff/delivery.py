@@ -32,6 +32,7 @@ from .backend import (
     NotReadyError,
     NotStartedError,
     big_log,
+    in_flight,
     logged_event,
     read_log,
     received_in_log,
@@ -62,6 +63,12 @@ KEPT_TRIES = 8
 # A message that starts a turn shows in the session's conversation at once (Copilot writes it
 # down before its first step). One that does not after this long was never started on.
 START_CHECK = float(os.environ.get("CHIEFOFSTAFF_START_CHECK", "90"))
+# But one whose request its agent says is at its model (Claude Code's `requesting`: it shows the
+# message only with its answer) is slow, not unstarted (QA HC29-I1: a healthy Claude worker whose
+# first answer took over 90 s was failed): looked at again each START_CHECK, it is given up only
+# after this long with no answer (Claude Code gives up a request itself after ten minutes; a
+# model call was seen taking 27, E140).
+START_ANSWER = float(os.environ.get("CHIEFOFSTAFF_START_ANSWER", "1800"))
 
 # A message sent to a session shows in its conversation within seconds (a steer, at its next
 # step; one queued behind its turn waits there, which Copilot can say). One that is neither
@@ -1669,13 +1676,20 @@ class Delivery:
             return True
 
     async def check_started(
-        self, session_id: str, session, sent: str, stopped_background: bool = False
+        self,
+        session_id: str,
+        session,
+        sent: str,
+        stopped_background: bool = False,
+        waited: float | None = None,
     ):
-        """A message that should have started a turn a while ago. Unless its conversation shows
-        it, Copilot took it and gave up: a setting it cannot load (an MCP server's) stops every
-        message to the session, with no error event. The session says so (Runtime.not_started)
-        instead of working forever. Or a command it left running in the background holds it:
-        that command is stopped, and the message checked on again."""
+        """A message that should have started a turn a while ago (`waited` seconds: START_CHECK
+        the first time). Unless its conversation shows it, Copilot took it and gave up: a setting
+        it cannot load (an MCP server's) stops every message to the session, with no error event.
+        The session says so (Runtime.not_started) instead of working forever. Or a command it
+        left running in the background holds it: that command is stopped, and the message
+        checked on again. Or its agent says its request is at its model (in_flight): it started,
+        its answer slow; checked on again until it shows, or START_ANSWER passed without one."""
         state = self.states[session_id]
         if not state.awaiting or state.awaiting[0] != sent:
             return  # It started (events.user_message), or was sent again since.
@@ -1695,13 +1709,33 @@ class Delivery:
             return
         if not (state.awaiting and state.awaiting[0] == sent):
             return
+        waited = START_CHECK if waited is None else waited
+        if any(digest(text) == sent for text in await in_flight(session)):
+            if waited < START_ANSWER:
+                asyncio.get_running_loop().call_later(
+                    START_CHECK,
+                    lambda: self.runtime.background(
+                        self.check_started(
+                            session_id, session, sent, stopped_background, waited + START_CHECK
+                        )
+                    ),
+                )
+                return
+            await self.runtime.not_started(session_id, unanswered=waited)
+            return
         if not stopped_background and await running_background(session):
             if await stop_background(session):
                 self.runtime.add_message(session_id, "notice", HELD_STOPPED)
             asyncio.get_running_loop().call_later(
                 START_CHECK,
                 lambda: self.runtime.background(
-                    self.check_started(session_id, session, sent, stopped_background=True)
+                    self.check_started(
+                        session_id,
+                        session,
+                        sent,
+                        stopped_background=True,
+                        waited=waited + START_CHECK,
+                    )
                 ),
             )
             return

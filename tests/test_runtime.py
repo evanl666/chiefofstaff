@@ -2565,7 +2565,11 @@ async def test_a_message_copilot_never_starts_on_fails_its_task_and_goes_out_aga
             break
     assert harness.store.session(worker)["status"] == "failed"
     assert runtime.tasks.get(task_id)["status"] == "failed"
-    assert "never started on it" in harness.kinds(worker)[-1][1]
+    assert harness.kinds(worker)[-1][1] == (
+        "Copilot took the message but never started on it. It does this when it cannot load a "
+        "session's settings, such as an MCP server in Settings → Connections: check them, then "
+        "Retry."
+    )
     assert stuck.disconnected, "the next message goes on a new connection"
     # Stuck again from here: nothing it is sent is checked on before the test ends (the retried
     # task's check could otherwise find it started on a slow machine).
