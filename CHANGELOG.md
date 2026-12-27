@@ -5,22 +5,25 @@
 - **A worker that reads Slack no longer asks before a network check that sends nothing.** A
   status check such as `curl -s -o /dev/null -w "%{http_code}" https://slack.com/api/api.test`,
   a `curl -I` or `wget --spider`, `git fetch`, `git ls-remote`, `ping`, `dig`, `host` or
-  `nslookup` of an address written plainly now runs without a card, with Autopilot on or off, on
-  Copilot and Claude. What could carry what it read out still asks, whether or not the line
-  names an `http(s)` address: a body or an upload, an address, header or cookie built from a
-  variable, a file or a command's output, a download run in a shell or written where it could
-  run later (a hidden file or outside its folder, by `-o` or `>`), `ssh`, `scp`, `rsync` or
-  `nc`, an address handed to your browser (`open`, `osascript`, `xdg-open`: outside the worker's
-  sandbox), a command named by a variable or a command's output, code fed to a shell by `<<<`, a
-  pipe or `<(…)` that reaches the network or can't be read, and git given a remote's address in
-  its own `-c`. The check reads the commands a line runs itself or through the wrappers it
-  knows (`env`, `sudo`, `xargs`, `timeout`…), and those in `sh -c`, `eval`, `find -exec`,
-  a substitution or a heredoc. It doesn't yet read what another launcher or runner starts
-  (`caffeinate`, `uv run`, `tmux`, `at`, `launchctl`…), `git config` changing a remote's address,
-  `coproc`, a program's editor, pager, browser or ssh-command variables, code a variable keeps
-  for arithmetic or `eval`, or what an interpreter or app does on its own: those run with no card
-  (see *Known limits* in `SECURITY.md`). What it types into an address itself runs: the check
-  can't tell it from other text. Not yet on Codex.
+  `nslookup` of an address written plainly now runs without a card (on its own: behind a wrapper
+  such as `timeout` or `env`, or in `sh -c`, it still asks), with Autopilot on or off, on Copilot
+  and Claude. What could carry what it read out still asks, whether or not the line names an
+  `http(s)` address: a body or an upload, an address, header or cookie built from a variable, a
+  file or a command's output, a download run in a shell or written where it could run later (a
+  hidden file or outside its folder, by `-o` or `>`), `ssh`, `scp`, `rsync` or `nc`, an address
+  handed to your browser (`open`, `osascript`, `xdg-open`: outside the worker's sandbox), a
+  command named by a variable or a command's output, code fed to a shell by `<<<`, a pipe or
+  `<(…)` that reaches the network or can't be read, and git given a remote's address in its own
+  `-c`. The check reads the commands a line runs itself or through the wrappers it knows (`env`,
+  `sudo`, `xargs`, `timeout`…), and those in `sh -c`, `eval`, `find -exec`, a substitution or a
+  heredoc. It doesn't yet read what another launcher or runner starts (`caffeinate`, `uv run`,
+  `tmux`, `at`, `launchctl`…), `git config` or a git configuration file the worker writes
+  changing a remote's address, `coproc`, a program's editor, pager, browser or ssh-command
+  variables, code a variable keeps for arithmetic or `eval`, a network program it doesn't list
+  (`aws`, `sendmail`, `dns-sd`…), what an interpreter or app does on its own, or a few spellings
+  of what it reads (`/usr/bin/time -o`, `eval --`…): those run with no card (see *Known limits*
+  in `SECURITY.md`). What it types into an address itself runs: the check can't tell it from
+  other text. Not yet on Codex.
 - **A GitHub write that can't change a repository's visibility no longer counts your worker's
   repositories as public.** Once you allowed a GraphQL comment or issue whose words mention
   "visibility", or a `gh api` write Chief of Staff doesn't know (a deployment, an autolink, a
