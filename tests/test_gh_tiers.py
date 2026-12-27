@@ -130,7 +130,7 @@ FREE = [
     "updateMethod: MERGE}) { clientMutationId } }'",
     "gh api -X POST repos/acme/api/pulls/12/requested_reviewers -f 'reviewers[]=bob'",
     "gh api -X POST repos/acme/api/pulls/12/reviews -f body=draft",  # (Pending: no one sees it.)
-    "gh api -X DELETE repos/acme/api/issues/comments/9",
+    # (A comment deleted waits since 0.1.81, but its own task's: test_policy's COMMENTS_DELETED.)
     "gh api -X PUT repos/acme/api/pulls/12/reviews/7/dismissals -f message=stale",
     "gh issue create --title Bug --body x",
     "gh issue edit 3 --add-label bug",
@@ -196,16 +196,15 @@ FREE = [
     "GH_TOKEN=$(gh auth token --user work) gh pr edit 32 -R evanl666/valley-life --add-label bug",
     # (RC2-3: its own PR, by record and its head, closes with its branch at once.)
     "gh pr close 32 -R evanl666/valley-life --delete-branch",
-    # (RC5-1's look-alikes: the browser opened to write a comment, or the last one deleted, as
-    # gh reads its switches; GraphQL's free mutations however a document is written.)
+    # (RC5-1's look-alikes: the browser opened to write a comment, as gh reads its switches;
+    # GraphQL's free mutations however a document is written. The last one deleted waits since
+    # 0.1.81: test_policy's test_deleting_the_accounts_last_comment_waits_for_the_owner.)
     "gh pr comment 7 --web",
     "gh pr comment 7 --web=true",
     "gh pr comment 7 -w",
     "gh pr comment 7 -w=1",
     "gh issue comment 3 --web=T",
     "gh pr comment 7 --web=false --web",
-    "gh pr comment 7 --delete-last --yes",
-    "gh issue comment 3 --delete-last=true --yes",
     f"gh api graphql -f query='mutation {{ a: {QA_LABEL} # note\r b: {QA_MERGE}\n }}'",
     f"gh api graphql -f query='mutation {{ a: {QA_BLOCK} b: {QA_MERGE} }}'",
     "gh api graphql -f query='query { viewer { login } } # who\r'",
@@ -2429,6 +2428,42 @@ def ran(harness, worker: str, call: str, command: str, output: str):
         success=True,
         result=SimpleNamespace(content=f"{output}\n<exited with exit code 0>"),
     )
+
+
+async def test_a_comment_its_task_posted_it_may_delete_at_once_any_other_waits(tmp_path):
+    """0.1.81 (the owner's call): a comment deleted as the owner's account waits for their OK,
+    but one the worker's own task posted, as the real gh that posted it printed it: `gh pr
+    comment`'s URL, gh api's answer (its id and its node's, which GraphQL deletes by). Never one
+    an echo printed, nor one of another PR or repository than its command named."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    # (Each asked first, as Copilot asks before a shell command: on_permission marks it so.)
+    runtime.events.states[worker].asked.update({"c1", "c2", "c3", "c4"})
+    ran(harness, worker, "c1", "gh pr comment 12 --body 'Fixed in 3f2a1c.' -R acme/api",
+        "https://github.com/acme/api/pull/12#issuecomment-555")  # fmt: skip
+    answer = {"id": 777, "node_id": "IC_kwDOA777", "html_url":
+              "https://github.com/acme/api/issues/3#issuecomment-777", "body": "x"}  # fmt: skip
+    ran(harness, worker, "c2", "gh api repos/acme/api/issues/3/comments -f body=x",
+        json.dumps(answer))  # fmt: skip
+    ran(harness, worker, "c3", "echo https://github.com/acme/api/pull/12#issuecomment-999",
+        "https://github.com/acme/api/pull/12#issuecomment-999")  # fmt: skip
+    ran(harness, worker, "c4", "gh pr comment 12 --body hi -R acme/api",
+        "https://github.com/acme/web/pull/12#issuecomment-998")  # fmt: skip
+    await settle(runtime)
+    assert runtime.task_actions.worker_comments(worker) == {
+        "acme/api#issuecomment-555", "acme/api#issuecomment-777", "node:IC_kwDOA777",
+    }  # fmt: skip
+    for own in ("gh api -X DELETE repos/acme/api/issues/comments/555",
+                "gh api -X DELETE repos/acme/api/issues/comments/777",
+                "gh api graphql -f query='mutation { deleteIssueComment(input: "
+                "{id: \"IC_kwDOA777\"}) { clientMutationId } }'"):  # fmt: skip
+        assert await asked(runtime, worker, own) is None, own
+    for others in ("gh api -X DELETE repos/acme/api/issues/comments/999",
+                   "gh api -X DELETE repos/acme/api/issues/comments/998",
+                   "gh api -X DELETE repos/acme/web/issues/comments/998",
+                   "gh pr comment 12 --delete-last --yes -R acme/api"):  # fmt: skip
+        held = await asked(runtime, worker, others)
+        assert held and "deleting a comment" in held and WAITING in held, (others, held)
 
 
 async def test_the_owners_exact_case_a_private_repo_its_main_and_its_default(tmp_path):

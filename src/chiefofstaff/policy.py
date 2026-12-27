@@ -7914,6 +7914,31 @@ APPROVING = "approving a PR as the owner"
 # that says it and marks its words, written out in the command (RC6-1). Reading comments,
 # reactions, a PR's or an issue's own text and a pending review no one sees yet run.
 COMMENTING = "posting a comment, reply or review on GitHub as the owner"
+# 0.1.81 (the owner's call): a comment deleted as the owner's account, theirs or anyone's (an
+# issue's or a PR's, a review's, a commit's; by gh api, GraphQL, or gh's `--delete-last`: the
+# account's last), waits for their OK, theirs alone to allow (their voice: CARD_KINDS), unless the
+# worker's own task posted that very comment (OWN_COMMENTS).
+COMMENT_DELETED = "deleting a comment your tasks didn't post"
+# The comments the worker's tasks posted, as the gh that posted them printed them
+# (TaskActions.worker_comments: "owner/repo#issuecomment-N", "#discussion_rN", "#commitcomment-N";
+# "node:<id>", their node's, which GraphQL deletes by).
+OWN_COMMENTS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "OWN_COMMENTS", default=frozenset()
+)
+# A REST path that deletes one (comment_deleted_own), by what it is: an issue's or a PR's
+# conversation comment, a PR review's, a commit's.
+API_COMMENT = re.compile(r"repos/[^/]+/[^/]+/(?:(issues|pulls)/)?comments/(\d+)")
+COMMENT_ANCHORS = {"issues": "issuecomment-", "pulls": "discussion_r", None: "commitcomment-"}
+
+
+def comment_deleted_own(repo: str, path: str) -> bool:
+    """Whether the comment a DELETE of `path` deletes is one the worker's own task posted."""
+    found = API_COMMENT.fullmatch(path.strip("/"))
+    if not repo or not found:
+        return False
+    return f"{repo}#{COMMENT_ANCHORS[found[1]]}{found[2]}" in OWN_COMMENTS.get()
+
+
 # The words of a comment, review or approval that waits for the owner are what its card marks
 # (0.1.73 RC6-1, the rest of RC5-2: a heredoc on another descriptor, zsh joining a pipe and a
 # heredoc, a function swapping them, each posted words the card didn't show). So they may be only
@@ -8493,6 +8518,8 @@ def gh_free_words(group: str, command: str, words: list[str]) -> str | None:
         if reason := words_refusal(flags, ("--body",), approving):
             return reason
         return gated(APPROVING if approving else gh_held("pr review", COMMENTING))
+    if group in {"pr", "issue"} and command == "comment" and deletes_last(words):
+        return gated(gh_held(f"{group} {command}", COMMENT_DELETED))
     if group in {"pr", "issue"} and gh_comments(group, command, words):
         flags = gh_flags(words, GH_POST_FLAGS[(group, command)])
         if reason := words_refusal(flags, ("--body",) if command == "comment" else ("--comment",)):
@@ -8712,6 +8739,13 @@ def gh_comments(group: str, command: str, words: list[str]) -> bool:
         unsaid = read.on("--web") or read.on("--delete-last") or read.on("--help")
         return not (read.certain and unsaid)
     return not read.certain or "--comment" in read.values
+
+
+def deletes_last(words: list[str]) -> bool:
+    """Whether `gh pr|issue comment` with these words deletes the account's last comment there
+    (`--delete-last`, read for certain; not its help): the owner's, maybe."""
+    read = gh_flags(words, GH_POST_FLAGS[("pr", "comment")])
+    return read.certain and read.on("--delete-last") and not read.on("--help")
 
 
 def option_free(words: list[str], valued: Iterable[str]) -> list[str]:
@@ -9359,7 +9393,7 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
         ("PATCH", rf"{APIREPO}/pulls/\d+", "pr-edit"),
         ("POST", rf"{APIREPO}/pulls/\d+/comments(?:/\d+/replies)?", "comment"),
         ("PATCH", rf"{APIREPO}/pulls/comments/\d+", "comment"),
-        ("DELETE", rf"{APIREPO}/pulls/comments/\d+", ""),
+        ("DELETE", rf"{APIREPO}/pulls/comments/\d+", "comment-delete"),
         ("POST", rf"{APIREPO}/pulls/\d+/reviews", "review"),
         ("POST", rf"{APIREPO}/pulls/\d+/reviews/\d+/events", "review-submit"),
         ("PUT", rf"{APIREPO}/pulls/\d+/reviews/\d+", "comment"),
@@ -9372,9 +9406,10 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
         ("PATCH", rf"{APIREPO}/issues/\d+", ""),
         ("POST", rf"{APIREPO}/issues/\d+/comments", "comment"),
         ("PATCH", rf"{APIREPO}/issues/comments/\d+", "comment"),
-        ("DELETE", rf"{APIREPO}/issues/comments/\d+", ""),
+        ("DELETE", rf"{APIREPO}/issues/comments/\d+", "comment-delete"),
         ("POST", rf"{APIREPO}/commits/[^/]+/comments", "comment"),
         ("PATCH", rf"{APIREPO}/comments/\d+", "comment"),
+        ("DELETE", rf"{APIREPO}/comments/\d+", "comment-delete"),
         ("POST|PUT|DELETE", rf"{APIREPO}/issues/\d+/labels(?:/[^/]+)?", ""),
         ("POST|DELETE", rf"{APIREPO}/issues/\d+/assignees", ""),
         ("PUT|DELETE", rf"{APIREPO}/issues/\d+/lock", ""),
@@ -9440,7 +9475,7 @@ API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
          "setting a commit's checks"),
         # (A label or a milestone deleted, said so; anything else deleted there, said as a
         # deletion from issues: a reaction, a dependency, a path the floor doesn't know, which may
-        # be an issue's or a comment's words. An issue's comment deleted is ordinary: API_KINDS.)
+        # be an issue's or a comment's words. A comment deleted: COMMENT_DELETED, API_KINDS.)
         ("DELETE", rf"{APIREPO}/labels/[^/]+", LABEL_DELETED),
         ("DELETE", rf"{APIREPO}/milestones/\d+", MILESTONE_DELETED),
         ("DELETE", rf"{APIREPO}/(?:issues|labels|milestones)(?:/.*)?",
@@ -9491,8 +9526,8 @@ GQL_FREE = frozenset({
     "mergePullRequest", "enablePullRequestAutoMerge", "disablePullRequestAutoMerge",
     "enqueuePullRequest", "dequeuePullRequest", "requestReviews", "addPullRequestReview",
     "resolveReviewThread", "unresolveReviewThread", "markFileAsViewed", "unmarkFileAsViewed",
-    "dismissPullRequestReview", "deletePullRequestReview", "deletePullRequestReviewComment",
-    "deleteIssueComment", "minimizeComment", "unminimizeComment", "createIssue", "updateIssue",
+    "dismissPullRequestReview", "deletePullRequestReview", "minimizeComment",
+    "unminimizeComment", "createIssue", "updateIssue",
     "closeIssue", "reopenIssue", "addLabelsToLabelable", "removeLabelsFromLabelable",
     "clearLabelsFromLabelable", "addAssigneesToAssignable", "removeAssigneesFromAssignable",
     "lockLockable", "unlockLockable", "pinIssue", "unpinIssue", "addReaction", "removeReaction",
@@ -9505,6 +9540,13 @@ GQL_COMMENTS = frozenset({
     "addPullRequestReviewThread", "addPullRequestReviewThreadReply", "updatePullRequestReview",
     "updatePullRequestReviewComment", "addDiscussionComment", "updateDiscussionComment",
 })  # fmt: skip
+# Those that delete a comment (COMMENT_DELETED): the worker's own task's alone run at once, by the
+# node each names (gql_deletes_own); and how one names it.
+GQL_COMMENT_DELETES = frozenset({"deleteIssueComment", "deletePullRequestReviewComment"})
+GQL_DELETED_NODE = re.compile(
+    r"\b(deleteIssueComment|deletePullRequestReviewComment)\b(\s*\(\s*input\s*:\s*\{\s*"
+    r'(?:clientMutationId\s*:\s*"[^"\\]*"\s*,?\s*)?id\s*:\s*"([^"\\]+)")?'
+)
 # A review's event that says something (addPullRequestReview: without one it stays pending).
 GQL_SAYING = re.compile(r"\b(?:COMMENT|REQUEST_CHANGES)\b")
 # Those that merge a PR, now or once it can (its auto-merge, its merge queue): as MERGES_HELD
@@ -9613,6 +9655,8 @@ def api_kind_refusal(
     repo = api_repo(path)
     if kind == "comment":
         return unsaid or gated(COMMENTING)
+    if kind == "comment-delete":
+        return None if comment_deleted_own(repo, path) else gated(COMMENT_DELETED)
     if kind == "pr-edit":
         if not body and set(fields) <= PR_STATE_FIELDS:
             return None  # (A close or a reopen: as `gh pr close`.)
@@ -9736,6 +9780,10 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
             reason = gated(PUBLIC_REPO)
         elif name in GQL_MERGES and MERGES_HELD.get():
             reason = gated(MERGING_ASKS)
+        elif name in GQL_COMMENT_DELETES:
+            if gql_deletes_own(query):
+                continue
+            reason = gated(COMMENT_DELETED)
         elif name not in GQL_FREE:
             reason = gated(GQL_SAYS.get(name) or GQL_UNKNOWN.format(name=name))
         else:
@@ -9743,6 +9791,14 @@ def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) ->
         if reason:  # (One that Autopilot's OK lets through: the mutations after it are read.)
             return reason
     return None
+
+
+def gql_deletes_own(query: str) -> bool:
+    """Whether every comment a GraphQL document deletes (GQL_COMMENT_DELETES) is one the worker's
+    own task posted, by the node id its input names plainly (`input: {id: "IC_…"}`)."""
+    own = OWN_COMMENTS.get()
+    found = list(GQL_DELETED_NODE.finditer(query))
+    return bool(found) and all(each[3] and f"node:{each[3]}" in own for each in found)
 
 
 def mutation_fields(query: str) -> list[str] | None:
@@ -12556,6 +12612,7 @@ def floor_denial(
     unverified: Iterable[str] = (),
     elsewhere: bool = False,
     repo_elsewhere: bool = False,
+    comments: Iterable[str] = (),
 ) -> str | None:
     """Why no worker may do this as the owner as it is, whatever its mode (the floor above);
     None when it may. A Gated refusal waits for the owner's OK (Events makes its card); `lifted`:
@@ -12568,7 +12625,8 @@ def floor_denial(
     be told to be (head_is_own); `repos`: the repositories
     they created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted);
     `elsewhere`: an earlier line of its shell sent gh to another host (other_host);
-    `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo)."""
+    `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo); `comments`: those its tasks posted
+    (OWN_COMMENTS), which it may delete at once."""
     if row["role"] != WORKER:
         return None
     kind = getattr(request, "kind", "")
@@ -12586,6 +12644,7 @@ def floor_denial(
         (LIFTED, LIFTED.set(lifted)),
         (WANTED, WANTED.set(wanted)),
         (OWN_BRANCHES, OWN_BRANCHES.set(frozenset(own))),
+        (OWN_COMMENTS, OWN_COMMENTS.set(frozenset(comments))),
     )
     try:
         if kind == "mcp":
@@ -14404,11 +14463,11 @@ TERMINAL_CODES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 GITHUB_HOSTS = frozenset({"github.com", "www.github.com"})
 
 
-def plain_create(command: str, path: tuple[str, str]) -> tuple[list[str], dict[str, str]] | None:
-    """The `gh <path>` (`pr create`, `repo create`; `new` for create) a line runs last, as its
-    record takes one (above): its words (gh's options before its command too, its
-    redirections out) and the settings it is given (`GH_REPO=…`); None for a line that runs no
-    such create so."""
+def plain_create(command: str, path: tuple[str, ...]) -> tuple[list[str], dict[str, str]] | None:
+    """The `gh <path>` (`pr create`, `repo create`; `new` for create; `pr comment`, `api`: a
+    comment's post, comment_post_target) a line runs last, as its record takes one (above): its
+    words (gh's options before its command too, its redirections out) and the settings it is
+    given (`GH_REPO=…`); None for a line that runs no such create so."""
     if len(command) > MOST_LINE or "gh" not in command or not GH_WORD.search(command):
         return None
     try:
@@ -14448,7 +14507,9 @@ def plain_create(command: str, path: tuple[str, str]) -> tuple[list[str], dict[s
             return None  # (Its output elsewhere than the line's: `>`, `1>`, `&>`, `>&2`.)
         target = not operator.strip("<>&|-")
     found, after = gh_path(words)
-    if found[:2] not in ([path[0], path[1]], [path[0], "new"]):
+    if found[: len(path)] != list(path) and (
+        path[1:] != ("create",) or found[:2] != [path[0], "new"]
+    ):
         return None
     words = [*leading_options(words[: len(words) - len(after)]), *after]
     # Only a create that creates (RC2-4): a dry run prints what it would make, its body too;
@@ -14456,7 +14517,7 @@ def plain_create(command: str, path: tuple[str, str]) -> tuple[list[str], dict[s
     # be the line's one.
     if flag_on(words, {"--dry-run", "--help", "--web"}):
         return None
-    if path[0] == "pr" and pr_words(words, PR_CREATE_VALUED)[2] & {"w", "h"}:
+    if path == ("pr", "create") and pr_words(words, PR_CREATE_VALUED)[2] & {"w", "h"}:
         return None
     return words, settings
 
@@ -14540,6 +14601,152 @@ def created_pr(command: str, output: str) -> str | None:
     url = created_pr_url(command, output)
     found = CREATED_PR_URL.fullmatch(url) if url else None
     return f"{found[1]}/{found[2]}#{found[3]}".lower() if found else None
+
+
+# A comment a worker's line posts (0.1.81), as its record takes one (its task's own, which it may
+# delete at once: OWN_COMMENTS): a `gh pr|issue comment` that posts one, or gh api's POST of one
+# (an issue's or a PR's, a review's or a reply to one, a commit's) whose answer is GitHub's as it
+# came (only these options: no `--jq`, `--template`, `--include`, `--verbose`, `--cache`, nor
+# another host), run last on its line as a create is (plain_create); recorded by what that gh
+# printed (printed_comments): its URL, or its answer's id and node, which ends the line's output.
+COMMENT_POST_PATHS = (
+    (re.compile(r"repos/([^/]+)/([^/]+)/issues/(\d+)/comments"), "issuecomment-"),
+    (re.compile(r"repos/([^/]+)/([^/]+)/pulls/(\d+)/comments(?:/\d+/replies)?"), "discussion_r"),
+    (re.compile(r"repos/([^/]+)/([^/]+)/commits/[^/]+/comments()"), "commitcomment-"),
+)
+COMMENT_API_OPTIONS = frozenset({"-X", "--method", "-f", "--raw-field", "-F", "--field", "-H",
+                                 "--header", "--input"})  # fmt: skip
+COMMENT_POSTED_URL = re.compile(
+    r"https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(?:(?:pull|issues)/([0-9]+)"
+    r"|commit/[0-9a-fA-F]+)#(issuecomment-|discussion_r|commitcomment-)([0-9]+)"
+)
+COMMENT_NODE = re.compile(r"[A-Za-z0-9_=-]{1,100}")
+# Copilot's own lines after what a command printed (`<exited with exit code 0>`).
+AGENT_MARKS = re.compile(r"<(?:command\b|shellId: |exited with\b)[^<>]*>")
+
+
+def comment_post_target(command: str) -> dict[str, str] | None:
+    """The comment a line posts, as its record takes one (above): its anchor ("issuecomment-",
+    "discussion_r", "commitcomment-"), its repository ("owner/repo", lowercase; "" when the line
+    names none) and its PR's or issue's number ("" when it names none or has none); "api": "1"
+    when gh api's answer says it. None for a line that posts none so."""
+    if "comment" not in command:
+        return None
+    for group in ("pr", "issue"):
+        if found := plain_create(command, (group, "comment")):
+            return said_comment(*found)
+    if found := plain_create(command, ("api",)):
+        return api_comment(*found)
+    return None
+
+
+def said_comment(words: list[str], settings: dict[str, str]) -> dict[str, str] | None:
+    """`gh pr|issue comment`'s record (comment_post_target): one that posts a comment, its words
+    read for certain (not an edit or a deletion of the account's last, nor the browser's)."""
+    flags = gh_flags(words, COMMENT_FLAGS)
+    unposted = ("--edit-last", "--delete-last", "--create-if-none", "--web", "--editor", "--help")
+    if not flags.certain or any(flags.on(name) for name in unposted):
+        return None
+    valued = [name for name, (_, takes) in COMMENT_FLAGS.items() if takes]
+    valued += [f"-{COMMENT_FLAGS[name][0]}" for name in valued]
+    named = option_free(words, valued)
+    if len(named) > 1:
+        return None
+    repo = (flags.values.get("--repo") or [settings.get("GH_REPO", "")])[-1]
+    number = named[0] if named else ""
+    if found := CREATED_PR_URL.fullmatch(number) or ISSUE_URL_NAMED.fullmatch(number):
+        repo, number = f"{found[1]}/{found[2]}", found[3]
+    else:  # (A number, `#12`; else a branch's PR, or the current one.)
+        number = str(int(number.lstrip("#"))) if number.lstrip("#").isdigit() else ""
+    return {"anchor": "issuecomment-", "repo": github_name(repo) if repo else "",
+            "number": number, "api": ""}  # fmt: skip
+
+
+def api_comment(words: list[str], settings: dict[str, str]) -> dict[str, str] | None:
+    """gh api's POST of a comment's record (comment_post_target): its answer printed as GitHub
+    gave it (COMMENT_API_OPTIONS only)."""
+    at = 0
+    while at < len(words):
+        word = words[at]
+        at += 1
+        if word == "--":
+            break
+        if not word.startswith("-") or len(word) == 1:
+            continue
+        name, equals, _ = word.partition("=") if word.startswith("--") else (word[:2], word[2:], "")
+        if name not in COMMENT_API_OPTIONS:
+            return None
+        at += 0 if equals else 1
+    method, endpoint, fields, _, inputs, host = gh_api_options(words)
+    if host or (method or "POST").upper() != "POST" or not (method or fields or inputs):
+        return None
+    url = API_URL_HOST.match(endpoint)
+    if UNSETTLED.search(endpoint) or (url and url[1].lower() not in GITHUB_API_HOSTS):
+        return None
+    path = api_path(endpoint)
+    for pattern, anchor in COMMENT_POST_PATHS:
+        if found := pattern.fullmatch(path):
+            placeholder = found[1] in {"{owner}", ":owner"} or found[2] in {"{repo}", ":repo"}
+            repo = "" if placeholder else github_name(f"{found[1]}/{found[2]}")
+            return {"anchor": anchor, "repo": repo, "number": found[3], "api": "1"}
+    return None
+
+
+def printed_comments(output: str, target: dict[str, str]) -> list[str]:
+    """The keys of the comment a line's post printed (OWN_COMMENTS: "owner/repo#issuecomment-N",
+    "#discussion_rN", "#commitcomment-N"; "node:<id>" by gh api's answer): `gh pr|issue
+    comment`'s URL, gh api's answer (its id, its node and its URL), the one such in all the line
+    printed and the last of it (what ran before gh printed first), of the comment `target` says
+    (comment_post_target); none for another."""
+    text = TERMINAL_CODES.sub("", output or "")
+    lines = [line.strip() for line in text.splitlines()]
+    while lines and (not lines[-1] or AGENT_MARKS.fullmatch(lines[-1])):
+        lines.pop()
+    if not target.get("api"):
+        urls = {line for line in lines if COMMENT_POSTED_URL.fullmatch(line)}
+        if len(urls) != 1 or not lines or lines[-1] not in urls:
+            return []
+        return comment_keys(lines[-1], target, None)
+    decoder, found, at = json.JSONDecoder(), [], 0
+    while (start := text.find("{", at)) != -1:
+        if start and text[start - 1] != "\n":
+            at = start + 1
+            continue
+        try:
+            answer, at = decoder.raw_decode(text, start)
+        except ValueError:
+            at = start + 1
+            continue
+        found.append((answer, at))
+    if len(found) != 1 or not isinstance(answer := found[0][0], dict):
+        return []
+    after = (line.strip() for line in text[found[0][1] :].splitlines())
+    if any(line and not AGENT_MARKS.fullmatch(line) for line in after):
+        return []
+    url, number, node = answer.get("html_url"), answer.get("id"), answer.get("node_id")
+    if not isinstance(url, str) or type(number) is not int:
+        return []
+    keys = comment_keys(url, target, number)
+    if keys and isinstance(node, str) and COMMENT_NODE.fullmatch(node):
+        keys.append(f"node:{node}")
+    return keys
+
+
+def comment_keys(url: str, target: dict[str, str], number: int | None) -> list[str]:
+    """A posted comment's key by its URL (printed_comments), when it is the comment `target`
+    says: its kind, its repository and its PR's or issue's number where the line named them, its
+    id gh api's answer's where it gave one."""
+    found = COMMENT_POSTED_URL.fullmatch(url.strip())
+    if not found or found[4] != target["anchor"]:
+        return []
+    repo = f"{found[1]}/{found[2]}".lower()
+    if target["repo"] and repo != target["repo"]:
+        return []
+    if target["number"] and found[3] != target["number"]:
+        return []
+    if number is not None and int(found[5]) != number:
+        return []
+    return [f"{repo}#{found[4]}{int(found[5])}"]
 
 
 def repo_create_target(command: str) -> tuple[str, str, bool] | None:
@@ -15551,6 +15758,7 @@ CARD_KINDS: dict[str, str] = {
     "approving a fork's workflow run or a deployment": KIND_VOICE,
     "setting a commit's checks": KIND_VOICE,
     "deleting from a repository's issues": KIND_VOICE,
+    COMMENT_DELETED: KIND_VOICE,
     # Deleting a repository, or giving it away.
     GH_SAYS[("repo", "delete")]: KIND_REPO_DELETED,
     "transferring a repository to another owner": KIND_REPO_DELETED,

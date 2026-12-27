@@ -44,6 +44,7 @@ from .policy import (
     TOO_LONG,
     Gated,
     OwnWork,
+    comment_post_target,
     floor_denial,
     floor_needs_git,
     head_is_own,
@@ -52,6 +53,7 @@ from .policy import (
     owners_checkout,
     permission_denial,
     pr_create_target,
+    printed_comments,
     printed_pr_url,
     printed_repo,
     private_denial,
@@ -239,6 +241,10 @@ FACTS_WAIT = 15.0
 # (0.1.77: the floor reads the PRs its tasks opened for those too).
 MOST_HEADS = 3
 VOUCHING = re.compile(r"\b(?:close|edit)\b|/pulls/")
+# A line that may delete a comment (0.1.81): the comments its tasks posted are read for it.
+DELETING = re.compile(r"(?i)delete")
+# One that may post one: its record (comment_post_target).
+COMMENTS = re.compile(r"\bcomments?\b")
 # A repository a worker's task claims it created is confirmed by GitHub's word that it was
 # created while that create ran (from its start to when its line was seen to end), give or take
 # so many seconds of the clocks' skew (Events.confirm_claims).
@@ -539,6 +545,8 @@ class Events:
                 self.store.set(f"create-pr:{recorded.lastrowid}", json.dumps(repo))
             if run and OPENS_REPO.search(command) and (made := repo_create_target(command)):
                 self.store.set(f"create-repo:{recorded.lastrowid}", json.dumps(made))
+            if run and COMMENTS.search(command) and (posts := comment_post_target(command)):
+                self.store.set(f"post-comment:{recorded.lastrowid}", json.dumps(posts))
         except Exception:  # (Not read: nothing is recorded of it.)
             logger.warning("Could not read a create in %s's command.", session_id, exc_info=True)
 
@@ -561,7 +569,7 @@ class Events:
                 "UPDATE commands SET kind='', exit_code=NULL, output=?, ended_at=? WHERE id=?",
                 (message[-600:], now(), ran["id"]),
             )
-            for key in ("create-refs", "create-pr", "create-repo"):
+            for key in ("create-refs", "create-pr", "create-repo", "post-comment"):
                 self.store.delete(f"{key}:{ran['id']}")
             self.states[session_id].asked.discard(call_id)
             self.command_changed(ran)
@@ -657,6 +665,16 @@ class Events:
                 self.store.delete(f"create-repo:{ran['id']}")
             if code == 0 and ran["run_id"]:
                 self.repo_made(ran, output, json.loads(made))
+        if posted := self.store.get(f"post-comment:{ran['id']}"):
+            # A comment its task posted (0.1.81), by what the gh that posted it printed: one its
+            # worker may delete at once (policy.OWN_COMMENTS).
+            if code is not None:
+                self.store.delete(f"post-comment:{ran['id']}")
+            keys = printed_comments(output, json.loads(posted)) if code == 0 else []
+            if keys and ran["run_id"]:
+                run = self.store.one("SELECT task_id FROM runs WHERE id=?", (ran["run_id"],))
+                if run:
+                    self.runtime.task_actions.record_comments(run["task_id"], keys)
         self.command_changed({**ran, "kind": kind})
 
     def changed_pr(self, session_id: str, command: str):
@@ -2003,10 +2021,17 @@ class Events:
                 unverified = await self.unverified_heads(named, own, folders)
                 prs -= unverified
 
+            # The comments its tasks posted, which it may delete (0.1.81).
+            comments = (
+                self.runtime.task_actions.worker_comments(row["id"])
+                if DELETING.search(command)
+                else set()
+            )
+
             async def check(known: dict, repos: dict) -> str | None:
                 given = (row, request, own, None, folders, prs, repos, lifted, known)
                 more = {"unverified": unverified, "elsewhere": elsewhere,
-                        "repo_elsewhere": repo_elsewhere}  # fmt: skip
+                        "repo_elsewhere": repo_elsewhere, "comments": comments}  # fmt: skip
                 if floor_needs_git(request):
                     return await asyncio.to_thread(floor_denial, *given, **more)
                 return floor_denial(*given, **more)

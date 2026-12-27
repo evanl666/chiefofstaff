@@ -28,6 +28,14 @@
   substitution, behind `env`, `nice` or `xargs`, or after `find -exec`, and `osascript` asked for
   administrator privileges, waits for your OK on a card. Naming one only (`which sudo`, `man
   sudo`) runs as before, and `sudo -n true` still waits as it did.
+- **Deleting a comment waits for your OK, unless the worker's own task posted it.** A worker acts
+  as your GitHub account, and `gh api -X DELETE repos/…/issues/comments/…` ran at once, so it could
+  delete your comments or anyone's. Deleting a comment (an issue's or a PR's, a review comment, a
+  commit's; by gh api, GraphQL's `deleteIssueComment` or `deletePullRequestReviewComment`, or gh's
+  `--delete-last`, which deletes the account's last one) now waits on a card that only you can
+  allow, as what goes out in your voice. A comment the worker's task posted itself, as the gh that
+  posted it printed it (`gh pr comment`'s link, gh api's answer), it still deletes at once.
+  Reactions and Actions variables run as before.
 
 ## 0.1.80 (2026-12-26)
 

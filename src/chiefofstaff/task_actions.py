@@ -2990,6 +2990,20 @@ class TaskActions:
         known = json.loads(self.store.get(f"prs:{task_id}") or "[]")
         self.store.set(f"prs:{task_id}", json.dumps(list(dict.fromkeys(known + urls))))
 
+    def record_comments(self, task_id: str, keys: list[str]):
+        """Comments this task's worker posted (`gh pr|issue comment`, gh api's POST of one), by
+        what gh printed (policy.printed_comments): its own, which it may delete at once."""
+        known = json.loads(self.store.get(f"comments:{task_id}") or "[]")
+        self.store.set(f"comments:{task_id}", json.dumps(list(dict.fromkeys(known + keys))))
+
+    def worker_comments(self, session_id: str) -> set[str]:
+        """The comments a worker's tasks posted by record (policy.OWN_COMMENTS)."""
+        return {
+            key
+            for task in self.tasks.for_session(session_id)
+            for key in json.loads(self.store.get(f"comments:{task['id']}") or "[]")
+        }
+
     def opened_prs(self, task_id: str) -> set[str]:
         """Those PRs, as "owner/repo#n" (lowercase)."""
         opened = json.loads(self.store.get(f"prs:{task_id}") or "[]")

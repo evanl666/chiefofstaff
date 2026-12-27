@@ -3151,6 +3151,60 @@ def test_sudo_n_true_asks_first_as_before(feature):
     assert floor("sudo -n true", feature) is None, "the floor, as before: Ask first's alone"
 
 
+# 0.1.81 (the owner's call): a comment deleted as the owner's account (an issue's or a PR's, a
+# review's, a commit's; by gh api, GraphQL, or gh's `--delete-last`: the account's last) ran at
+# once, whoever wrote it. It waits for their OK on a card, theirs alone to allow (their voice),
+# unless the worker's own task posted that very comment (OWN_COMMENTS: as it printed it).
+COMMENTS_DELETED = [
+    "gh api -X DELETE repos/acme/api/issues/comments/123",
+    "gh api --method DELETE repos/acme/api/pulls/comments/456",
+    "gh api -X DELETE /repos/acme/api/issues/comments/123",
+    "gh api -X DELETE https://api.github.com/repos/acme/api/issues/comments/123",
+    "gh api -X DELETE repos/acme/api/comments/789",
+    'gh api graphql -f query=\'mutation { deleteIssueComment(input: {id: "IC_1"}) '
+    "{ clientMutationId } }'",
+    'gh api graphql -f query=\'mutation { deletePullRequestReviewComment(input: {id: "PRRC_1"}) '
+    "{ clientMutationId } }'",
+]
+OWN_COMMENTS = frozenset({
+    "acme/api#issuecomment-123", "acme/api#discussion_r456", "acme/api#commitcomment-789",
+    "node:IC_1", "node:PRRC_1",
+})  # fmt: skip
+OTHERS_COMMENTS = frozenset({"acme/api#issuecomment-124", "acme/web#discussion_r456", "node:IC_2"})
+
+
+def floor_given(command: str, cwd, comments=frozenset()) -> str | None:
+    row = {"role": "worker", "slack": 0, "cwd": str(cwd)}
+    request = SimpleNamespace(kind="shell", full_command_text=command)
+    return policy.floor_denial(row, request, ("wb/x",), comments=comments)
+
+
+@pytest.mark.parametrize("command", COMMENTS_DELETED)
+def test_deleting_a_comment_waits_for_the_owner_unless_its_task_posted_it(command, feature):
+    held = floor_given(command, feature)
+    assert isinstance(held, policy.Gated), (command, held)
+    assert held.base == policy.COMMENT_DELETED, held.base
+    assert policy.card_kind(held.base) == policy.KIND_VOICE
+    assert floor_given(command, feature, OTHERS_COMMENTS) == held, "another's: still held"
+    assert floor_given(command, feature, OWN_COMMENTS) is None, "its own task's: at once"
+
+
+@pytest.mark.parametrize("command", [
+    "gh pr comment 7 --delete-last --yes -R acme/api",
+    "gh issue comment 3 --delete-last -R acme/api",
+])  # fmt: skip
+def test_deleting_the_accounts_last_comment_waits_for_the_owner(command, feature):
+    held = floor_given(command, feature, OWN_COMMENTS)
+    assert isinstance(held, policy.Gated) and held.base == policy.COMMENT_DELETED, held
+
+
+def test_a_comments_reaction_and_actions_variables_are_as_before(feature):
+    assert floor_given("gh api -X POST repos/acme/api/issues/comments/9/reactions -f "
+                       "content=+1", feature) is None  # fmt: skip
+    held = floor_given("gh variable set X --body y -R acme/api", feature)
+    assert isinstance(held, policy.Gated) and policy.card_kind(held.base) == "", "Autopilot's"
+
+
 def test_a_trap_runs_where_the_shell_is_as_it_exits(feature):
     """A trap's code runs as the shell exits (or on a signal): where the line may go to another
     folder after it, a bare push of it is read in a folder not known, as a function called later

@@ -1255,8 +1255,9 @@ and the sidebar *Autopilot until 6:00 PM*.
   push to a default branch or a force push, and a PR's merge by a worker that asks first (by
   `gh pr merge`, GitHub's API or its MCP server: it lands on the PR's base); anything posted as
   you (a comment, reply, review or approval, on GitHub or Slack), or taken off an issue but its
-  labels and milestones (a reaction); deleting a repository; your tokens and credentials
-  (secrets, keys, gh's sign-in, what GitHub Actions may do with its token); your own files and
+  labels and milestones (a reaction), and a comment deleted (since 0.1.81); deleting a
+  repository; your tokens and credentials (secrets, keys, gh's sign-in, what GitHub Actions may
+  do with its token); your own files and
   work (your checkouts, your home folder's dotfiles, anything outside the worker's folders,
   another PR's branch deleted as it closes); publishing and making something public (a release
   in a public repository, a repository made public, a package, a gist, what a worker that reads
@@ -2242,7 +2243,7 @@ half an hour. This tier is:
   `addPullRequestReview` with a verdict, `submitPullRequestReview`, `addPullRequestReviewComment`,
   `addPullRequestReviewThread`, `addPullRequestReviewThreadReply` and their edits; GitHub's MCP
   server's comment, reply and review tools. gh's switches are read as gh reads them (`--web=false`
-  posts; a comment only opened in the browser, `--web`, or the last one deleted runs at once), and a
+  posts; a comment only opened in the browser, `--web`, runs at once), and a
   GraphQL document as GraphQL's spec, and GitHub, read it (a comment ends at any line's end, a
   carriage return too; a block string's `\"""` is in it): a mutation runs at once only when each
   field at its top is ordinary work, and a document the floor can't read whole waits for your OK,
@@ -2268,6 +2269,16 @@ half an hour. This tier is:
   words with what the shell expands (submitting a review left pending shows the submit, not the text
   written into it before). What a worker drafts with `draft_github_review` is posted by Chief of
   Staff as *Pull requests* says instead (Automatic at once, Confirm first on its card), never twice;
+- deleting a comment (since 0.1.81; it ran at once before): an issue's or a PR's, a review comment
+  or a commit's, by GitHub's API (`DELETE repos/<owner>/<repo>/issues/comments/<id>`,
+  `…/pulls/comments/<id>`, `…/comments/<id>`), GraphQL's `deleteIssueComment` and
+  `deletePullRequestReviewComment`, or gh's `--delete-last` (the account's last comment there,
+  yours maybe), whoever wrote it: every worker acts as your account. A comment the worker's own
+  task posted runs at once, as Chief of Staff recorded it: the link a `gh pr comment` or `gh issue
+  comment` of its own printed, or the id and node in gh api's answer to its post (one whose answer
+  it printed as GitHub gave it, with no `--jq`, `--template` or `--include`), the only one its
+  line printed, last; by GraphQL, one named by that node in the mutation's text. Autopilot leaves
+  it to you, as what goes out in your voice;
 - anything public for the first time: a public (or internal) repository, a change of visibility, a
   release in a public repository (a draft runs at once; GitHub is asked whether the repository is
   private as the floor reads the release, and one it can't say of waits too: GitHub not answering, a

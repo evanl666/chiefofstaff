@@ -246,6 +246,13 @@ THE_OWNERS = [
     (True, "gh api -X DELETE repos/acme/api/issues/comments/9/reactions/77",
      "what goes out in your voice"),
     (True, "gh api -X DELETE repos/acme/api/issues/3", "what goes out in your voice"),
+    # A comment deleted as the owner's account, theirs maybe (0.1.81): by gh api, GraphQL, gh's
+    # `--delete-last`.
+    (True, "gh api -X DELETE repos/acme/api/issues/comments/9", "what goes out in your voice"),
+    (True, "gh api -X DELETE repos/acme/api/pulls/comments/9", "what goes out in your voice"),
+    (True, "gh api graphql -f query='mutation { deleteIssueComment(input: {id: \"IC_9\"}) "
+     "{ clientMutationId } }'", "what goes out in your voice"),
+    (True, "gh pr comment 12 --delete-last --yes -R acme/api", "what goes out in your voice"),
     # Publishing and going public.
     (True, "gh repo edit acme/api --visibility public --accept-visibility-change-consequences",
      "publishing and making things public"),
