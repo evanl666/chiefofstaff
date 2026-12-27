@@ -45,6 +45,9 @@
   hold them (the whole line where *Ask first* holds more of it), and a push's card names a remote
   the line points elsewhere first. *While you were away* names the same command and each kind of
   yours it holds. What runs on your OK is unchanged.
+- **A Claude worker's model menu names models as Settings does.** It said *Claude Code's default
+  (now claude-opus-5-5)*; it says *(now Opus 5.5)*, the name Claude gives that model, else its
+  family and version, as Settings and the credits card do.
 
 ## 0.1.80 (2026-12-26)
 

@@ -2724,9 +2724,10 @@ not ready is dimmed: picking it signs in or installs it), then your workers, and
 the Router runs on. The pick becomes a chip above the box ("On Codex", × removes it), and the
 Router starts that work there; click the chip for another agent, or its model and effort, with
 whose plan it uses. Saying it works too ("do this with Claude"). The chip wins over the Router's
-choice. Claude's models are its aliases, each with the exact model it stands for now ("Opus (now
-claude-opus-5-5)"), and those exact models, to pin one; the first choice is what Settings chose,
-or Claude Code's own default.
+choice. Claude's models are its aliases, each with the exact model it stands for now, by its
+name ("Opus (now Opus 5.5)": Claude's name for it, else its family and version, as Settings
+names it), and those exact models, to pin one; the first choice is what Settings chose, or Claude
+Code's own default.
 
 **Compare.** Pick two agents (`@codex`, then `@claude`), or say "do this with Codex and Claude":
 the same task runs on each, a worker each in its own worktree, with ⇄ in the sidebar (the other

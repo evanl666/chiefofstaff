@@ -1747,8 +1747,30 @@ def test_a_model_claude_refused_for_usage_credits_is_marked_in_its_menus():
         " a.modelText('claude', { id: 'opus', name: 'Opus', resolved: 'claude-opus-5-5' }),"
         " a.modelText('codex', { id: 'gpt-x', name: 'GPT X', needs_credits: true })];"
     )
-    assert found == ["Fable · needs usage credits", "Opus (now claude-opus-5-5)",
+    assert found == ["Fable · needs usage credits", "Opus (now Opus 5.5)",
                      "GPT X · needs usage credits"]  # fmt: skip
+
+
+def test_a_claude_workers_model_menu_names_its_default_as_settings_does():
+    """Page QA's HC28-I1 (0.1.81): a Claude worker's Model menu said "Claude Code's default (now
+    claude-opus-5-5)", while Settings and the credits card said "Opus 5.5". The model it stands
+    for now by its name: the one Claude lists for it, else its family and version."""
+    found = run_js(
+        FAKE_DOM + f"const a = await import({json.dumps((STATIC / 'agentpick.js').as_uri())});\n"
+        "const native = { id: 'default', name: \"Claude Code's default\","
+        " resolved: 'claude-opus-5-5' };\n"
+        "const models = [native, { id: 'opus', name: 'Opus', resolved: 'claude-opus-5-5' },"
+        " { id: 'sonnet', name: 'Sonnet', resolved: 'claude-sonnet-5-1-20260101' }];\n"
+        "const listed = [...models,"
+        " { id: 'claude-sonnet-5-1-20260101', name: 'Sonnet 5.1 (new)' }];\n"
+        "return [a.modelOptions('claude', models).map((option) => option.textContent),"
+        " a.modelText('claude', models[2], listed), a.modelText('claude', native)];"
+    )
+    assert found == [
+        ["Claude Code's default (now Opus 5.5)", "Opus (now Opus 5.5)", "Sonnet (now Sonnet 5.1)"],
+        "Sonnet (now Sonnet 5.1 (new))",
+        "Claude Code's default (now Opus 5.5)",
+    ]
 
 
 def test_choosing_a_model_that_needs_usage_credits_for_new_workers_warns():

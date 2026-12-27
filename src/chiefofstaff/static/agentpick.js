@@ -129,14 +129,29 @@ async function modelsOf(agent) {
   return state.agentModels[agent] || [];
 }
 export const EFFORT_WORDS = { none: "none", low: "low", medium: "medium", high: "high", xhigh: "extra high", max: "max" };
-// A model as a choice says it. Claude's: an alias (or Claude Code's default) with the exact
-// model it stands for now, as it follows Claude Code's updates; an exact model, pinned.
-export function modelText(agent, model) {
+// A model as words name it where nothing names it better (agents.model_words): an exact model
+// by its family and version ("claude-opus-5-5": "Opus 5.5"), an alias title-cased.
+export function modelWords(id) {
+  const model = String(id || "").trim();
+  const exact = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?(?:\[.*\])?$/.exec(model);
+  if (exact) return `${exact[1][0].toUpperCase()}${exact[1].slice(1)} ${exact[2]}${exact[3] ? `.${exact[3]}` : ""}`;
+  const words = model.replace(/\[.*\]$/, "").replace(/[-_]/g, " ").trim().split(/\s+/).filter(Boolean);
+  return words.map((word) => word[0].toUpperCase() + word.slice(1)).join(" ") || "Its model";
+}
+// The exact model an alias (or Claude Code's default) stands for now, by its name, as Settings
+// and the credits card name it (page QA's HC28-I1: "now claude-opus-5-5"): the one Claude lists
+// for that very model, else its family and version.
+const standsFor = (resolved, models) =>
+  models.find((model) => model.id === resolved && model.name && model.name !== resolved)?.name || modelWords(resolved);
+// A model as a choice says it (`models`: its menu's, where Claude may name the exact one). Claude's:
+// an alias (or Claude Code's default) with the exact model it stands for now, as it follows Claude
+// Code's updates; an exact model, pinned.
+export function modelText(agent, model, models = []) {
   // One Claude refused for usage credits (the account has them off): marked wherever it is listed.
   const credits = model.needs_credits ? " · needs usage credits" : "";
   if (agent !== "claude") return `${model.name || model.id}${credits}`;
   if (model.id.startsWith("claude-")) return `${model.id} (pinned)${credits}`;
-  return `${model.name || model.id}${model.resolved ? ` (now ${model.resolved})` : ""}${credits}`;
+  return `${model.name || model.id}${model.resolved ? ` (now ${standsFor(model.resolved, models)})` : ""}${credits}`;
 }
 // A model menu's choices. Its first ("") is what Settings chose: for Claude, said as what it is
 // ("Settings: Opus (now …)"), or Claude Code's own default where Settings chose none, which is
@@ -146,13 +161,13 @@ export function modelText(agent, model) {
 export function modelOptions(agent, models, { settings = false, selected = "", label = "Default", chosen = undefined } = {}) {
   if (agent !== "claude") return [el("option", { value: "", text: label }), ...models.map((model) => el("option", { value: model.id, text: model.name || model.id }))];
   const native = models.find((model) => model.id === "default");
-  const nativeText = native ? modelText(agent, native) : "Claude Code's default";
+  const nativeText = native ? modelText(agent, native, models) : "Claude Code's default";
   const configured = settings ? "" : (chosen ?? state.snapshot?.agents?.configured_models?.claude) || "";
   const chose = configured && configured !== "default";
   const own = models.find((model) => model.id === configured);
-  const first = chose ? `Settings: ${own ? modelText(agent, own) : configured}` : nativeText;
+  const first = chose ? `Settings: ${own ? modelText(agent, own, models) : configured}` : nativeText;
   const listed = models.filter((model) => model.id !== "default" || (!settings && (chose || selected === "default")));
-  return [el("option", { value: "", text: first }), ...listed.map((model) => el("option", { value: model.id, text: modelText(agent, model) }))];
+  return [el("option", { value: "", text: first }), ...listed.map((model) => el("option", { value: model.id, text: modelText(agent, model, models) }))];
 }
 
 // The one popover: agents on the left (those that can run work now; the others dimmed, their

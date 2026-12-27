@@ -605,7 +605,7 @@ function fillAgentFields(name, look) {
 }
 function fillAgentModel(name, select, value) {
   const listed = agentModels(name).filter((model) => !(name === "claude" && model.id === "default"));
-  fill(select, modelChoices(listed, value, firstChoice(name), (model) => modelText(name, model)), value);
+  fill(select, modelChoices(listed, value, firstChoice(name), (model) => modelText(name, model, agentModels(name))), value);
 }
 function fillCopilotModel(select, value) {
   fill(select, modelChoices(copilotModels(), value, firstChoice("copilot")), value);
