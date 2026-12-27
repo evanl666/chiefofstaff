@@ -7892,6 +7892,35 @@ def config_sets_address(arguments: Sequence[str]) -> bool:
     return len(operands) > 1 and bool(GIT_ADDRESS_SETTING.fullmatch(operands[0]))
 
 
+# git's commands that always send (mail), and those whose address follows a command of theirs
+# (`git submodule add ADDRESS`, `git lfs push ADDRESS`), read past net_git's first operand.
+GIT_MAILERS = frozenset({"send-email", "imap-send"})
+GIT_ADDRESSED = {
+    "submodule": frozenset({"add"}),
+    "lfs": frozenset({"push", "fetch", "pull", "clone"}),
+}
+
+
+def git_sends(arguments: Sequence[str]) -> bool:
+    """Whether git, given these arguments, sends mail (GIT_MAILERS), or reaches a remote given by
+    an address or a word read from a variable or a command after a command of its own
+    (GIT_ADDRESSED)."""
+    at = 0
+    while at < len(arguments) and arguments[at].startswith("-"):
+        at += 2 if arguments[at] in GIT_GLOBAL_VALUED else 1  # (Its options before its command.)
+    command = arguments[at] if at < len(arguments) else ""
+    if command in GIT_MAILERS:
+        return True
+    operands = [word for word in arguments[at + 1 :] if not word.startswith("-")]
+    if (
+        command not in GIT_ADDRESSED
+        or not operands[:1]
+        or operands[0] not in GIT_ADDRESSED[command]
+    ):
+        return False
+    return any(unread(word) or GIT_ADDRESS.search(word) for word in operands[1:])
+
+
 # Variables whose value a program runs, read as a line of the line's own: the floor's
 # (GIT_RUN_VARIABLES: git's editors, pager, ssh command…), and gh's, a browser's, man's and less's;
 # and BASH_ENV, a file bash runs first.
@@ -7958,6 +7987,8 @@ def launched_network(words: list[str], depth: int, budget: list[int]) -> bool:
                 scripts.append(" ".join(arguments))
             if any(networked(script, depth + 1, budget) for script in scripts if script):
                 return True
+        if (code := spelled_code(program, arguments)) and networked(code, depth + 1, budget):
+            return True
         runs = runner_runs(program, rest)
         if runs is None or (runs and spent(budget, len(runs))):
             return True
@@ -7970,16 +8001,24 @@ def launched_network(words: list[str], depth: int, budget: list[int]) -> bool:
     return False
 
 
+# Programs that reach the network, read for a Slack reader past NET_PROGRAMS (QA's on 0.1.80):
+# mail, DNS service discovery, LDAP, SMB and time lookups, and macOS's own HTTP client.
+SLACK_NET_PROGRAMS = frozenset({"sendmail", "mail", "mailx", "dns-sd", "ldapsearch", "smbutil",
+                                "sntp", "nscurl"})  # fmt: skip
+
+
 def launched_reaches(program: str, arguments: Sequence[str], depth: int, budget: list[int]) -> bool:
-    """Whether a command a Slack reader's line launches reaches the network itself (NET_PROGRAMS;
-    scp and rsync to a host; git, net_git, and `git config` re-pointing a remote; openssl's
-    connections), or starts code later that may (started_later), or that can't be read."""
+    """Whether a command a Slack reader's line launches reaches the network itself (NET_PROGRAMS,
+    SLACK_NET_PROGRAMS; scp and rsync to a host; git, net_git, `git config` re-pointing a remote,
+    git_sends; openssl's connections), or starts code later that may (started_later), or that
+    can't be read."""
     if arguments and all(word in ABOUT_ITSELF for word in arguments):
         return False
     if (
-        program in NET_PROGRAMS
+        program in NET_PROGRAMS | SLACK_NET_PROGRAMS
         or (program in HOSTED_COPIES and any(":" in word for word in arguments))
         or (program == "git" and (net_git(list(arguments)) or config_sets_address(arguments)))
+        or (program == "git" and git_sends(arguments))
         or (program == "openssl" and arguments[:1] and arguments[0] in OPENSSL_CONNECTS)
     ):
         return True
@@ -7987,6 +8026,50 @@ def launched_reaches(program: str, arguments: Sequence[str], depth: int, budget:
     if texts is None or (texts and spent(budget, len(texts))):
         return True
     return any(networked(text, depth + 1, budget) for text in texts)
+
+
+# A shell's options that take a value before its `-c` (`bash --rcfile x -c '…'`).
+SHELL_VALUED = frozenset({"--rcfile", "--init-file", "-o", "+o", "-O", "+O"})
+
+
+def spelled_code(program: str, arguments: Sequence[str]) -> str:
+    """The code a command runs that networked's own reading passes by: eval's past its `--`
+    (`eval -- '…'`), a shell's `-c` script past its options that take a value (`bash --rcfile x
+    -c '…'`, `--init-file`, `-o`, `-O`). "" for none."""
+    if program in EVALUATORS - {"alias"} and arguments[:1] == ["--"]:
+        return " ".join(arguments[1:])
+    if program not in FED_SHELLS:
+        return ""
+    at, script = 0, False
+    while at < len(arguments) and arguments[at][:1] in {"-", "+"} and arguments[at] != "--":
+        option = arguments[at]
+        at += 1 + (option in SHELL_VALUED)
+        script = script or (option[:2] != "--" and "c" in option[1:])
+    return str(arguments[at]) if script and at < len(arguments) else ""
+
+
+def herestring_texts(command: str) -> list[str] | None:
+    """Each here-string's text in a line (`3<<< '…'`), as code a file descriptor may feed a shell
+    (sourced_device); None for one that isn't written plainly (a variable, a substitution)."""
+    parsed = shell_commands(command, whole=True)
+    if parsed is None:
+        return None
+    texts: list[str] = []
+    for _, words in parsed[0]:
+        for at, word in enumerate(words):
+            if isinstance(word, Redirecting) and word[word.at :].startswith("<<<"):
+                given = word[word.at + 3 :] or (str(words[at + 1]) if at + 1 < len(words) else "")
+                if not given or unread(given):
+                    return None
+                texts.append(given)
+    return texts
+
+
+def sourced_device(rest: Sequence[str], start: int, program: str) -> bool:
+    """Whether a command (unwrapped, its name before `start`) is source or `.` of a file a line
+    feeds (`/dev/stdin`, `/dev/fd/3`, `/proc/self/fd/0`): a heredoc or here-string the line gives
+    a file descriptor is code it runs (QA's on 0.1.80 RC5 and RC6)."""
+    return program in {".", "source"} and code_of(list(rest[start - 1 :]), False, False)[0] == "fed"
 
 
 def launched_feeds(words: list[str]) -> bool:
@@ -8062,6 +8145,7 @@ def networked(command: str, depth: int = 0, budget: list[int] | None = None) -> 
         return any(word in NET_PROGRAMS for word in re.findall(r"[\w.+-]+", command))
     commands, inside = parsed
     fed, heredoc = False, "<<" in command  # (One may be given to what a launcher runs.)
+    sourced = False
     for joiner, words in commands:
         if not words:
             continue
@@ -8071,7 +8155,8 @@ def networked(command: str, depth: int = 0, budget: list[int] | None = None) -> 
         name, start = command_name(rest)
         program = program_of(name) if name else ""
         arguments = rest[start:]
-        fed = fed or program in FED_SHELLS or (heredoc and launched_feeds(words))
+        sourced = sourced or (heredoc and sourced_device(rest, start, program))
+        fed = fed or sourced or program in FED_SHELLS or (heredoc and launched_feeds(words))
         if name and made_up(name) and not joiner.endswith("((") and not looked_up(words):
             return True  # (A command whose name an expansion makes, `$N`, `$(…)`: any, B-5.)
         if arguments and set(arguments) <= ABOUT_ITSELF:
@@ -8099,6 +8184,10 @@ def networked(command: str, depth: int = 0, budget: list[int] | None = None) -> 
         networked(text, depth + 1, budget) for text in kept
     ):
         return True
+    if sourced and "<<<" in command:  # (`exec 3<<< '…'; source /dev/fd/3`.)
+        given = herestring_texts(command)
+        if given is None or any(networked(text, depth + 1, budget) for text in given):
+            return True
     return fed and any(networked(body, depth + 1, budget) for body, _ in heredocs(command)[1])
 
 
