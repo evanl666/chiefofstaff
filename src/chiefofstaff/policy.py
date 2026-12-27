@@ -5526,7 +5526,8 @@ def runs_elevated(command: str, cwd: str = "", depth: int = 0) -> bool:
         return True  # (Too long to read whole, naming one.)
     if shell and "<<" in command:
         texts += [body for body, _ in heredocs(command)[1]]
-    return any(runs_elevated(text, cwd, depth + 1) for text in texts)
+    # (Each code once: the same code fed again, `echo ls | sh` 3,571 times over, reads the same.)
+    return any(runs_elevated(text, cwd, depth + 1) for text in dict.fromkeys(texts))
 
 
 def system_unit(rest: Sequence[str]) -> bool:
@@ -7991,7 +7992,35 @@ def launched_network(words: list[str], depth: int, budget: list[int]) -> bool:
     asks), a run variable it sets (settings_network), each command a runner, find, parallel or
     coproc runs (runner_runs), read so in turn, and code it starts later (started_later); a
     command it runs whose name an expansion makes (`uv run $N`). Past the line's MOST_LAUNCHED
-    commands run so (`budget`), it asks."""
+    commands run so (`budget`), it asks. The same command again at the same depth, found to
+    launch nothing that reaches the network, is counted again, not read again (Launched)."""
+    commands = getattr(budget, "commands", None)
+    key = (word_keys(words), depth)
+    try:
+        counted = None if commands is None else commands.get(key)
+    except TypeError:  # (A word carrying what can't be a key: read, as ever.)
+        commands, counted = None, None
+    if counted is not None:
+        return spent(budget, counted)
+    left = budget[0]
+    found = launches_network(words, depth, budget)
+    if not found and commands is not None:
+        commands[key] = left - budget[0]
+    return found
+
+
+def word_keys(words: Sequence[str]) -> tuple:
+    """Words as a key, each with all it is: a word of a kind of its own (Assignment, Splitting…)
+    with its kind and what it carries (Redirecting's `at`, Splitting's `quoted`, FileSaid's
+    `path`)."""
+    return tuple(
+        word if type(word) is str else (type(word), str(word), tuple(sorted(vars(word).items())))
+        for word in words
+    )
+
+
+def launches_network(words: list[str], depth: int, budget: list[int]) -> bool:
+    """launched_network's read of a command at this depth in its line."""
     first = unwrapped(words)[0]
     floors = program_of(command_name(first)[0]) if first else ""
     pending: list[tuple[list[str], int]] = [(redirection_free(words), 0)]
@@ -8156,6 +8185,19 @@ def deferred_code(command: str) -> list[str] | None:
     return found
 
 
+class Launched(list):
+    """A line's MOST_LAUNCHED budget as spent counts it down (`[count]`), with what networked
+    found of each code it read in the line that reaches nothing (`quiet`: by the code and its
+    depth, the commands it counted), and launched_network of each command (`commands`). The
+    same code fed again (`echo ls | sh` 3,571 times over: RC2's CI read it each time, 6.1 times
+    plain words' cost), the same command again, is counted again, not read again."""
+
+    def __init__(self, count: int):
+        super().__init__([count])
+        self.quiet: dict[tuple[str, int], int] = {}
+        self.commands: dict[tuple[tuple, int], int] = {}  # (launched_network's, by words.)
+
+
 def networked(command: str, depth: int = 0, budget: list[int] | None = None) -> bool:
     """Whether a line may reach the network (a Slack reader's is then read for what it sends:
     sends_nothing): a bash socket, or a command of it that runs a network program (NET_PROGRAMS;
@@ -8165,8 +8207,28 @@ def networked(command: str, depth: int = 0, budget: list[int] | None = None) -> 
     a command launches (launched_network: past launchers, what runners run, what starts later,
     the variables whose value a program runs), and code kept for arithmetic or eval
     (deferred_code): only ever more (QA's B-6 on 0.1.80 RC3); at most MOST_LAUNCHED commands so
-    in a line (`budget`), past them it asks."""
-    budget = [MOST_LAUNCHED] if budget is None else budget
+    in a line (`budget`), past them it asks.
+
+    A code read again at the same depth in the line, found to reach nothing before, is not read
+    again (Launched.quiet): its read depends on nothing but it and its depth, so it counts the
+    same commands again, and asks where the line's budget hasn't that many left, as its read
+    would."""
+    budget = Launched(MOST_LAUNCHED) if budget is None else budget
+    quiet = getattr(budget, "quiet", None)
+    if quiet is None:
+        return network_read(command, depth, budget)
+    key = (command, depth)
+    if key in quiet:
+        return spent(budget, quiet[key])
+    left = budget[0]
+    found = network_read(command, depth, budget)
+    if not found:
+        quiet[key] = left - budget[0]
+    return found
+
+
+def network_read(command: str, depth: int, budget: list[int]) -> bool:
+    """networked's read of a code at this depth in its line."""
     if NET_SOCKETS.search(command):
         return True
     if depth > MOST_NESTED:
@@ -8261,7 +8323,15 @@ def fed_code(command: str) -> list[str] | None:
     pipe into it (`echo '…' | sh`), and what they print in a process substitution it runs or
     sources (`source <(echo '…')`, `bash <(…)`). None where code a shell is fed so can't be
     read (`cat s.sh | bash`, `bash <<< "$CMD"`): what it runs isn't known. QA's B-5 on 0.1.80
-    RC2: these ran with no card for a Slack reader, where the heredoc form asked."""
+    RC2: these ran with no card for a Slack reader, where the heredoc form asked. Read once a
+    line (codes_fed: Ask first's sudo check and a Slack reader's network check each ask)."""
+    found = codes_fed(command)
+    return None if found is None else list(found)
+
+
+@functools.lru_cache(maxsize=16)
+def codes_fed(command: str) -> tuple[str, ...] | None:
+    """fed_code's reading of a line, kept."""
     parsed = shell_commands(command, whole=True)
     if parsed is None:
         return None
@@ -8316,7 +8386,7 @@ def fed_code(command: str) -> list[str] | None:
             if text is None:
                 return None
             texts.append(text)
-    return texts
+    return tuple(texts)
 
 
 def shell_denial(

@@ -2046,6 +2046,26 @@ def test_a_slack_readers_runners_in_runners_are_read_once(shape):
     assert time.process_time() - began < 0.5
 
 
+# RC2's CI (ubuntu, Python 3.13): `echo ls | sh` 3,571 times over read `ls` each time, 6.1 times
+# plain words' cost. The same code fed again, the same command again, is read once in a line
+# (policy.Launched), yet counted each time: past MOST_LAUNCHED commands launched so, it asks.
+AGAIN = {
+    "a command": lambda n, code: f"{code}; " * n + "true",
+    "a pipe": lambda n, code: f"echo '{code}' | sh; " * n + "true",
+    "a here-string": lambda n, code: f"sh <<< '{code}'; " * n + "true",
+    "a process substitution": lambda n, code: f"bash <(echo '{code}'); " * n + "true",
+}
+
+
+@pytest.mark.parametrize("shape", AGAIN.values(), ids=AGAIN)
+def test_the_same_code_again_is_counted_each_time(shape):
+    most = policy.MOST_LAUNCHED
+    assert not policy.networked(shape(most, "uv run make test"))
+    assert policy.networked(shape(most + 1, "uv run make test"))
+    assert not policy.networked(shape(most + 1, "ls"))
+    assert policy.networked(shape(most // 2, f"uv run {NC}"))
+
+
 # QA's Slack attack sets on 0.1.80 (slack3-16: RC1-RC7), a few lines of each class, with what a
 # Slack reader's line does now: "asks" (a card, or refused), "runs" (an ordinary line, or a read
 # that sends nothing), "limit" (runs: a class SECURITY.md's Known limits says the check doesn't
