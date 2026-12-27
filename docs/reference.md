@@ -2474,14 +2474,16 @@ sandboxed. On Codex, Slack readers' commands aren't read for the network yet. El
 doesn't yet read a command started through another launcher or runner (`caffeinate`, `script`,
 `arch`, `flock`, `uv run`, `poetry run`, `mise exec`, `parallel`, `tmux`, `screen`, `watch`,
 `at`, `launchctl`, `crontab`…), `git config` or a git configuration file the worker writes
-(read through `HOME` or `XDG_CONFIG_HOME`) changing a remote's address before a push or
-fetch, `coproc`, a program's editor, pager, browser or ssh-command variables (`GIT_EDITOR`,
-`GH_PAGER`, `BROWSER`…), code a variable keeps for arithmetic or `eval`, a network program
-it doesn't list (`aws`, `sendmail`, `dns-sd`…), or what an interpreter or app does on its own
-(`python3 -c 'import webbrowser…'`): those run with no card. So do a few spellings of what it does
-read (`/usr/bin/time -o FILE` or `-f`/`--format FORMAT`, `eval --`, a shell's `--init-file FILE`
-or `--rcfile FILE` before `-c`, a heredoc read through `source` or `.` of `/dev/stdin` or
-`/dev/fd/0`). The sandbox limits the worker's own network, but an address handed to your browser
+(in its repository or another, or one git reads through `HOME`, `XDG_CONFIG_HOME` or
+`git init --template`…) changing a remote's address before a push or fetch, `coproc`, a
+program's editor, pager, browser or ssh-command variables (`GIT_EDITOR`, `GH_PAGER`,
+`BROWSER`…), code a variable keeps for arithmetic or `eval`, a network program it doesn't list
+(`aws`, `sendmail`, `dns-sd`, `git send-email`, `git lfs`…), or what an interpreter or app does
+on its own (`python3 -c 'import webbrowser…'`): those run with no card. So do some spellings of
+what it does read, such as `/usr/bin/time -o FILE` or `-f`/`--format FORMAT`, `eval --`, a
+shell's `--init-file FILE` or `--rcfile FILE` before `-c`, and a heredoc or here-string read
+through `source` or `.` of a file descriptor (`/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`).
+The sandbox limits the worker's own network, but an address handed to your browser
 or another app leaves through that app, and what `launchctl`, `at`, `crontab`, `tmux` or `screen`
 start may run outside it; Autopilot never allows the cards that do appear. Keep *Ask first* on
 for workers that read Slack, and don't give them work that could carry secrets. These checks read
