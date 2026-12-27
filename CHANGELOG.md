@@ -48,6 +48,31 @@
 - **A Claude worker's model menu names models as Settings does.** It said *Claude Code's default
   (now claude-opus-5-5)*; it says *(now Opus 5.5)*, the name Claude gives that model, else its
   family and version, as Settings and the credits card do.
+- **A worker that reads Slack now asks before a send started through a launcher or a runner,
+  or set up to run later.** 0.1.80's network check read the commands a line runs itself, behind
+  a few wrappers (`env`, `sudo`, `xargs`, `timeout`…), and in `sh -c`, `eval`, `find -exec`, a
+  substitution or a heredoc. It now reads too: what a launcher runs, past its options
+  (`caffeinate`, `script` and `flock` with their `-c`, `arch`, `taskpolicy`, `setsid`,
+  `chronic`, `unbuffer`, `ssh-agent`, `sandbox-exec`…; an option of theirs it doesn't know
+  asks); what a runner runs (`uv run`, `poetry run`, `npx`, `npm exec`, `mise exec`, `direnv
+  exec`, `conda run`…), `parallel` and `coproc`; what starts a command later (`tmux`, `screen`,
+  `watch`, `at`, `batch`, `launchctl submit`, `nix-shell --run`; one it can't read, such as
+  `tmux source-file`, `launchctl load` or `crontab` given jobs, asks); `git config` changing a
+  remote's address, `git submodule add` and `git lfs` given an address, and git's mail commands;
+  a program's editor, pager, browser or ssh-command variables (`GIT_EDITOR`, `GH_PAGER`,
+  `BROWSER`…; one set by `printf -v` or `read`, or `BASH_ENV`, asks); code kept in quotes that
+  arithmetic or `eval` may run (an escaped or unbalanced one asks); `sendmail`, `mail`,
+  `dns-sd` and a few other network programs; and the spellings 0.1.80 listed as unread
+  (`/usr/bin/time -o`, `eval --`, a shell's `--rcfile` or `--init-file` before `-c`, a heredoc
+  or here-string read through `source /dev/stdin` or another file descriptor). A line that
+  starts more than 64 commands this way asks. Still not read, so these run with no card: other
+  job runners (such as `systemd-run`, `dtach`, `pueue` or `nix run`), a runner's option it
+  doesn't know (taken for a flag), a network program it doesn't list (such as `aws` or `pip`),
+  git configuration pointed elsewhere (another repository, `HOME`, `XDG_CONFIG_HOME`, `git init
+  --template`…), a value read from input or a file, a spelling it doesn't recognize, and what an
+  interpreter, a script the worker wrote or an app does on its own (see *Known limits* in
+  `SECURITY.md`). Workers that don't read Slack, and the checks every worker gets, are
+  unchanged. Not yet on Codex.
 
 ## 0.1.80 (2026-12-26)
 

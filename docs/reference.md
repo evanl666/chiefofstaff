@@ -2474,12 +2474,42 @@ command may reach the network when it names an address, or runs `curl`, `wget`, 
 `dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, `open`, `osascript` or `xdg-open`
 (which hand an address to your browser, outside the worker's sandbox), a command whose name a
 variable or a command's output makes (`$N`, `$(…)`), git with a remote given by a variable, an
-address, `ext::` or its own `-c` (`remote.….url`, `url.….insteadOf`), or a bash socket
-(`/dev/tcp`), run by the line itself or behind `env`, `command`, `exec`, `nice`,
-`nohup`, `time`, `timeout`, `stdbuf`, `busybox`, `sudo`, `doas` or `xargs`, in a shell's
-`-c`, `eval`, `find -exec`, a substitution or code a shell is fed too (a heredoc,
-`<<<`, a pipe from `echo` or `printf`, `<(…)`; code fed so that the check can't read,
-`cat s.sh | sh`, asks), whether or not its agent reports an address. What runs: `curl` or
+address, `ext::`, its own `-c` or `git config` (`remote.….url`, `url.….insteadOf`), `git
+submodule add` or `git lfs` given an address, git's mail commands, `sendmail`, `mail`, `dns-sd`
+or another network program it lists, or a bash socket (`/dev/tcp`), whether or not its agent
+reports an address. It reads the commands the line runs, and since 0.1.81 what they launch:
+- past launchers and their options (`env`, `command`, `exec`, `nice`, `nohup`, `time`,
+  `timeout`, `stdbuf`, `busybox`, `sudo`, `doas`, `xargs`, `caffeinate`, `script`, `arch`,
+  `taskpolicy`, `sandbox-exec`, `ssh-agent`, `chronic`, `unbuffer`, `flock`, `setsid`, `coproc`;
+  `script -c`, `flock -c` and `env -S` run as `sh -c`); a launcher's option it doesn't know
+  asks;
+- what a runner runs, after its first runner word and its options (`uv run`, `poetry run`,
+  `npx`, `npm exec`, `pnpm` and `yarn` `exec` or `dlx`, `bun x`, `mise exec`, `asdf exec`,
+  `direnv exec`, `devbox run`, `conda run`, `nix … -c`…); a runner's option it doesn't know is
+  taken for a flag;
+- each `find -exec` (up to its `;` or `+`, or with neither the line's end), and `parallel`'s
+  command or the commands after its `:::` (an option it doesn't know, or commands from a file,
+  ask);
+- code in a shell's `-c` (past `--rcfile`, `--init-file`, `-o` or `-O` and their values),
+  `eval` (past `--`), a substitution, and code a shell is fed (a heredoc, `<<<`, a pipe from
+  `echo` or `printf`, `<(…)`, or a heredoc or here-string `source` or `.` reads through
+  `/dev/stdin` or another file descriptor; code fed so that the check can't read, `cat s.sh |
+  sh`, asks);
+- what starts a command later: `tmux`'s commands that run or type one (another, such as
+  `set-hook`, `source-file` or `set-option`, asks), `screen` (a file of its commands, `-c`,
+  asks), `watch`, `launchctl submit`, `asuser` and `bsexec` (loading or starting a job asks),
+  `at` and `batch` given code on their input (`at -f` asks), `crontab` (given jobs, it asks),
+  `nix-shell --run`;
+- a variable whose value a program runs, set for it, alone or exported: git's (`GIT_EDITOR`,
+  `GIT_SSH_COMMAND`, `PAGER`, `EDITOR`, `VISUAL`…), gh's (`GH_EDITOR`, `GH_PAGER`,
+  `GH_BROWSER`), `BROWSER`, `MANPAGER`, `LESSOPEN`; one set by `printf -v` or `read`, or
+  `BASH_ENV`, asks;
+- code kept in single quotes where the line has arithmetic or `eval` that may run it
+  (`n='a[$(…)]'; (( n ))`, `$[…]`, a subscript, a substring's offset, `let`, `declare -i`,
+  `[[ … -gt … ]]`); one escaped (`\$(`) or unbalanced asks.
+
+A line that starts more than 64 commands through runners, `find -exec`, `parallel` or later
+starts asks. What runs: `curl` or
 `wget` getting an `http(s)` address written plainly (`-I`/`--head`, `-s`, `-m`, `-L`, `-w`, headers
 and cookies written out, the download to `/dev/null`, to the screen or to a plain file in its
 folder, by `-o` or by `>`, not a hidden one), `git ls-remote` or `git fetch`, `ping`, `dig`, `host`
@@ -2491,19 +2521,14 @@ ask. By design, what the worker types into an address written plainly runs: its 
 host, a header, a cookie, a user agent or a git address can carry words it read in Slack, typed
 out, and the check can't tell them from any other text; their network reaches only GitHub when
 sandboxed. On Codex, Slack readers' commands aren't read for the network yet. Elsewhere, the check
-doesn't yet read a command started through another launcher or runner (`caffeinate`, `script`,
-`arch`, `flock`, `uv run`, `poetry run`, `mise exec`, `parallel`, `tmux`, `screen`, `watch`,
-`at`, `launchctl`, `crontab`…), `git config` or a git configuration file the worker writes
-(in its repository or another, or one git reads through `HOME`, `XDG_CONFIG_HOME` or
-`git init --template`…) changing a remote's address before a push or fetch, `coproc`, a
-program's editor, pager, browser or ssh-command variables (`GIT_EDITOR`, `GH_PAGER`,
-`BROWSER`…), code a variable keeps for arithmetic or `eval`, a network program it doesn't list
-(`aws`, `sendmail`, `dns-sd`, `git send-email`, `git lfs`…), or what an interpreter or app does
-on its own (`python3 -c 'import webbrowser…'`): those run with no card. So do some spellings of
-what it does read, such as `/usr/bin/time -o FILE` or `-f`/`--format FORMAT`, `eval --`, a
-shell's `--init-file FILE` or `--rcfile FILE` before `-c`, and a heredoc or here-string read
-through `source` or `.` of a file descriptor (`/dev/stdin`, `/dev/fd/N`, `/proc/self/fd/N`).
-The sandbox limits the worker's own network, but an address handed to your browser
+doesn't read a command started through another job runner (such as `systemd-run`, `dtach`,
+`abduco`, `pueue` or `nix run`), past a runner's option it doesn't know, a network program it
+doesn't list (such as `aws` or `pip`), git configuration pointed elsewhere (another repository's,
+such as by `-C`, `cd` or `GIT_DIR`, or a file git reads through `HOME`, `XDG_CONFIG_HOME`,
+`.gitmodules` or `git init --template`…), a value read from input or a file that arithmetic or
+`eval` then runs, a spelling it doesn't recognize, or what an interpreter, a script the worker
+wrote or an app does on its own (`python3 -c 'import webbrowser…'`, `sh s.sh`, `qlmanage`…):
+those run with no card. The sandbox limits the worker's own network, but an address handed to your browser
 or another app leaves through that app, and what `launchctl`, `at`, `crontab`, `tmux` or `screen`
 start may run outside it; Autopilot never allows the cards that do appear. Keep *Ask first* on
 for workers that read Slack, and don't give them work that could carry secrets. These checks read
