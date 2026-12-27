@@ -7116,7 +7116,8 @@ def asked_first(reason: str, card: str = "") -> str | None:
     found = Gated(f"Denied: {reason} (you ask first). {FLOOR_WAIT.format(card='')}")
     found.reason = f"{card or card_words(reason)} (this worker asks first)"
     found.base = getattr(reason, "base", "") or str(reason)
-    return None if autopilot_lifts(found.base) else found
+    found.ask_first = True
+    return None if autopilot_lifts(found.base) or found.base in SPOKEN_FOR.get() else found
 
 
 # What a worker that reads Slack is held to, past every other check, for a line that names an
@@ -7593,6 +7594,7 @@ def shell_denial(
                 if found(command, cwd)
                 and not (own and own.covers(reason, command, cwd))
                 and not ask_first_lifts(reason, command)
+                and not said_already(reason, command)
             ),
             None,
         )
@@ -7604,10 +7606,21 @@ def shell_denial(
     if first:
         return first
     if gh_api_writes(command):
-        return f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
+        said = f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
+        if not said_already(said, command):
+            return said
     if reads_slack and slack_network(command, request) and not sends_nothing(command):
         return SLACK_NETWORK
     return None
+
+
+def said_already(reason: str, command: str) -> bool:
+    """Whether a card names Ask first's `reason` for a line already (SPOKEN_FOR): a merge's as
+    permission_denial says it (MERGING_ASKS)."""
+    spoken = SPOKEN_FOR.get()
+    if not spoken:
+        return False
+    return (MERGING_ASKS if reason == PR_WRITES and merges_pr(command) else reason) in spoken
 
 
 def slack_network(command: str, request: Any) -> bool:
@@ -7656,6 +7669,11 @@ class Gated(str):
     # The reason itself, as the code that holds it names it (a constant, or a template filled in:
     # Worded's base past the words around it), which CARD_KINDS reads (0.1.80).
     base: str = ""
+    # A push's: the parts of its line that point a remote elsewhere first (repointing_parts), which
+    # its card names beside it (0.1.81, page QA's HC30-L1).
+    repointed: tuple[str, ...] = ()
+    # Ask first's (asked_first), not the floor's.
+    ask_first: bool = False
 
 
 class Worded(str):
@@ -7683,6 +7701,12 @@ OWNERS_ONLY: contextvars.ContextVar[bool] = contextvars.ContextVar("OWNERS_ONLY"
 # server, which the floor lets any worker make at once (Dec 15), is the owner's (MERGING_ASKS), as
 # Ask first holds it (0.1.80 RC2, QA's B-1: it lands on the PR's base, the default branch maybe).
 MERGES_HELD: contextvars.ContextVar[bool] = contextvars.ContextVar("MERGES_HELD", default=False)
+# The reasons a card names already, by their base (0.1.81, page QA's HC28-L1 and HC30-L1: a card
+# named its line's first reason alone): read so, the checks that hold for them let the line
+# through, and what else it holds is found (Approvals.held).
+SPOKEN_FOR: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "SPOKEN_FOR", default=frozenset()
+)
 # The repositories the worker's tasks created ("owner/repo", lowercase: TaskActions.record_repo)
 # that GitHub confirmed (Events.confirm_claims), and the new ones its first pushes made its own
 # (GitHub's word), its own as its branches are; GitHub's word on others the floor asked of
@@ -7753,7 +7777,7 @@ def gated(reason: str) -> str | None:
     found = Gated(reason)
     found.reason = card_words(reason)
     found.base = getattr(reason, "base", "") or str(reason)
-    return None if autopilot_lifts(found.base) else found
+    return None if autopilot_lifts(found.base) or found.base in SPOKEN_FOR.get() else found
 
 
 def autopilot_lifts(base: str) -> bool:
@@ -12662,6 +12686,12 @@ def floor_denial(
             if isinstance(reason, Gated):
                 LIFTED.set(False)
                 reason.parts = gated_parts(command, folder, frozenset(own), request, folders)
+                if card_kind(reason.base) == KIND_PUSH and (
+                    repointed := repointing_parts(command, folder)
+                ):
+                    reason.repointed = repointed
+                    if reason.parts != (command.strip(),):
+                        reason.parts = tuple(sorted({*reason.parts, *repointed}, key=command.find))
                 reason.says = posted_words(command, folder)
                 reason.fills = posted_fills(command)
                 reason.visibility = card_visibility(
@@ -12673,6 +12703,31 @@ def floor_denial(
         for var, token in reversed(tokens):
             var.reset(token)  # type: ignore[attr-defined]
     return floor_said(reason, wanted) if reason else None
+
+
+# What a push's card says of the parts of its line that point a remote elsewhere first (0.1.81,
+# page QA's HC30-L1: `git config remote.origin.url <addr> && git push origin HEAD` named the push
+# to the default branch alone, not where it goes).
+REMOTE_REPOINTED = "a remote pointed elsewhere in the same line ({parts})"
+
+
+def repointing_parts(command: str, cwd: str) -> tuple[str, ...]:
+    """The parts of a line (line_parts; the whole of one of a part) that add a remote or point
+    one elsewhere, as line_remotes reads each, where a `git push` of the line may go (pushes:
+    to that remote; one naming none, or a URL's rewrite, `*`: any): what a push's card names
+    beside it; none where it can't be read (what the card says, never whether it waits)."""
+    if not REMOTE_CHANGES.search(command) and not REMOTE_CHANGES.search(squashed(command)):
+        return ()
+    found: list[str] = []
+    try:
+        pushed: set[str | None] = {push.remote for push in pushes(command, cwd)}
+        for text, _ in (line_parts(command) or [(command.strip(), "")]) if pushed else ():
+            names: set[str | None] = set(line_remotes(text, cwd))
+            if names and ("*" in names or names & pushed or pushed & {"", None}):
+                found.append(text)
+    except Exception:  # (Not read: the card names the push alone.)
+        return ()
+    return tuple(found)
 
 
 def card_visibility(
@@ -13184,6 +13239,7 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         said.reason, said.wanted, said.parts = reason.reason, frozenset(wanted), reason.parts
         said.says, said.fills = reason.says, reason.fills
         said.visibility, said.base = reason.visibility, reason.base
+        said.repointed = reason.repointed
         return said
     if reason == CREDENTIALS_DELETED:
         return f"Denied: {reason}. {FLOOR_NEVER_DELETED}"

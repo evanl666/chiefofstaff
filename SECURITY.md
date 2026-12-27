@@ -281,10 +281,11 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   you, saying why: a push to a default branch or a force push (and a merge, when the worker asks
   first); anything posted as you; deleting a repository; your tokens and credentials; your own
   files; publishing or making something public; deleting your home folder or harming this
-  computer (any `sudo` too); and what Chief of Staff can't read. Its OK lets through only what
-  it may allow, however the command reads when it runs, and what the floor refuses outright
-  stays refused. **Stop**, and the end of its run, take back an OK it gave that wasn't used yet:
-  its card is yours again.
+  computer (any `sudo` too); and what Chief of Staff can't read (each of these a card's line
+  holds is named, on the card and in *While you were away*, since 0.1.81). Its OK lets through
+  only what it may allow, however the command reads when it runs, and what the floor refuses
+  outright stays refused. **Stop**, and the end of its run, take back an OK it gave that wasn't
+  used yet: its card is yours again.
 - **It accepts a result only after Chief of Staff runs its checks itself,** at the exact commit,
   in a private copy, offline (no network, no credentials, no keychain).
 - **Nothing goes out in your name.** Every turn Autopilot continued carries its origin, and what

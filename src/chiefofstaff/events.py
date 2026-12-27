@@ -2384,7 +2384,7 @@ class Events:
                 reason = await self.runtime.own_copy(row, request) or reason
             elif isinstance(reason, Gated) and row["role"] == WORKER and not stepping:
                 # What waits for the owner's OK: on its card for them, made now (0.1.73).
-                reason = await self.runtime.approvals.ask(row, request, reason)
+                reason = await self.runtime.approvals.ask(row, request, reason, owners)
             elif row["role"] == WORKER and not stepping and getattr(request, "kind", "") == "shell":
                 # A merge it asks first: on its Ready to merge card for the owner.
                 reason = await self.merge_card(row, request, reason)

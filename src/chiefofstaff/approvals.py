@@ -40,11 +40,15 @@ from .policy import (
     FLOOR_WAIT,
     KIND_PUBLIC,
     KIND_UNKNOWN,
+    MERGING_ASKS,
     MOST_WRITE_SHOWN,
+    REMOTE_REPOINTED,
     SAYS_FILLED,
+    SPOKEN_FOR,
     Gated,
     TooComplexError,
     card_kind,
+    card_words,
     checks_only,
     gh_later,
     gh_repoint,
@@ -69,6 +73,8 @@ if TYPE_CHECKING:
     from .runtime import Runtime
 
 logger = logging.getLogger(__name__)
+# The reasons a card names at most (Approvals.held): a line holding more shows them all whole.
+MOST_HELD = 6
 
 KIND = "command"
 LABEL = "Allow once?"
@@ -224,6 +230,76 @@ def named(target: dict) -> str:
     if parts := target.get("parts"):
         return "; ".join(first_line(part) for part in parts)
     return first_line(target.get("shown") or target["command"])
+
+
+class RestOfLine:
+    """A shell request with another line in it (Approvals.held: what Ask first holds besides the
+    parts the floor holds): that line, the request's all else."""
+
+    def __init__(self, request: Any, line: str):
+        self.request = request
+        self.full_command_text = line
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.request, name)
+
+
+def base_of(found: str) -> str:
+    """A reason's base (Gated.base, Worded's), else its words."""
+    return getattr(found, "base", "") or str(found)
+
+
+def rest_of_line(line: str, held: Iterable[str]) -> str | None:
+    """A line with the parts the floor's reasons hold (Gated.parts) made `true`, as gated_parts
+    reads one: the line itself where the floor holds none; None where one holds it whole (no
+    parts) or its parts can't be told apart."""
+    floor = [each for each in held if not getattr(each, "ask_first", False)]
+    if not floor:
+        return line
+    taken = {part.strip() for each in floor for part in getattr(each, "parts", ())}
+    try:
+        parts = line_parts(line)
+    except (ValueError, TooComplexError):
+        return None
+    texts = {text.strip() for text, _ in parts or ()}
+    if not parts or not taken or line.strip() in taken or not taken <= texts:
+        return None
+    return "".join(("true" if text.strip() in taken else text) + joiner for text, joiner in parts)
+
+
+def held_reason(found: str) -> str:
+    """A reason a card's line holds (Approvals.held), in the owner's words: a Gated refusal's, or
+    a merge Ask first holds (Worded: its base)."""
+    return getattr(found, "reason", "") or card_words(getattr(found, "base", "") or str(found))
+
+
+def held_said(found: str) -> list[str]:
+    """What a card says of a reason its line holds (held_reason), and of a push's, the parts of
+    the line that point a remote elsewhere first (Gated.repointed: HC30-L1)."""
+    said = [held_reason(found)]
+    if repointed := getattr(found, "repointed", ()):
+        parts = "; ".join(f"`{first_line(part)[:120]}`" for part in repointed)
+        said.append(REMOTE_REPOINTED.format(parts=parts))
+    return said
+
+
+def held_parts(held: Iterable[str], whole: str) -> list[str]:
+    """The parts of a line its reasons name (Gated.parts), in the line's order: none (the card
+    shows it whole) where one of them is held for the whole of it."""
+    found: list[str] = []
+    for each in held:
+        parts = [part for part in getattr(each, "parts", ()) if part.strip() != whole.strip()]
+        if not parts:
+            return []
+        found += [part for part in parts if part not in found]
+    return sorted(found, key=whole.find)
+
+
+def said_together(kinds: list[str]) -> str:
+    """Kinds of the owner's named in one phrase: "A", "A, and B", "A, B, and C"."""
+    if len(kinds) < 2:
+        return "".join(kinds)
+    return f"{', '.join(kinds[:-1])}, and {kinds[-1]}"
 
 
 def first_line(command: str) -> str:
@@ -691,10 +767,11 @@ class Approvals:
 
     # The card.
 
-    async def ask(self, row: dict, request: Any, refusal: Gated) -> str:
+    async def ask(self, row: dict, request: Any, refusal: Gated, by_autopilot: bool = False) -> str:
         """A request held for the owner's OK (the floor's, or Ask first's): its card, made now
-        (one already waiting for the same command is it), what the worker is told. One they
-        said no to within half an hour gets none."""
+        (one already waiting for the same command is it), naming every reason its line holds
+        (held: read as the refusal was, with Autopilot's OK too, `by_autopilot`), what the worker
+        is told. One they said no to within half an hour gets none."""
         key = self.key(row, request)
         if key is None:
             return str(refusal)
@@ -712,23 +789,97 @@ class Approvals:
         )
         autopilot = self.runtime.autopilot
         if draft is None:
+            held = await self.held(row, request, refusal, by_autopilot)
             # What of it only the owner may allow, read once Autopilot's line is ticked.
-            owners = await self.owners_part(row, request, refusal) if autopilot.ticked else None
-            draft = self.card(row, request, refusal, *key, owners=owners)
+            owners = (
+                await self.owners_part(row, request, refusal, held) if autopilot.ticked else None
+            )
+            draft = self.card(row, request, refusal, *key, owners=owners, held=held)
         else:
             autopilot.command_card(row, draft)  # (One from before its run: it may allow it now.)
         return str(refusal).replace(
             FLOOR_WAIT.format(card=""), FLOOR_WAIT.format(card=f" (card {draft['id']})"), 1
         )
 
-    async def owners_part(self, row: dict, request: Any, refusal: Gated) -> str:
+    async def held(
+        self, row: dict, request: Any, refusal: Gated, by_autopilot: bool = False
+    ) -> list[str]:
+        """Every reason a card's line holds (0.1.81, page QA's HC28-L1 and HC30-L1: a card named
+        the first alone), read as the refusal was (`by_autopilot`: with Autopilot's OK), each
+        with those found before it spoken for (policy.SPOKEN_FOR): the refusal, then the floor's
+        others; for a worker that asks first, what Ask first holds of the rest of the line (the
+        parts the floor holds made `true`: rest_of_line), then of all of it a merge
+        (MERGING_ASKS) or a kind of the owner's not named yet (`sudo` on a push), not its own
+        words for what the floor holds already (a comment, an issue's deletion). Up to
+        MOST_HELD."""
+        found: list[str] = [refusal]
+        if getattr(request, "kind", "") != "shell":
+            return found
+        events = self.runtime.events
+        spoken = {base_of(refusal)}
+
+        async def next_held(asks: bool, given: Any) -> str | None:
+            token = SPOKEN_FOR.set(frozenset(spoken))
+            try:
+                if asks:
+                    more = await events.denial(row, given, owners=by_autopilot)
+                else:
+                    more = await events.floor(row, given, owners=by_autopilot, record=False)
+            finally:
+                SPOKEN_FOR.reset(token)
+            base = getattr(more, "base", "")
+            if (
+                more is None
+                or base in spoken
+                or not (isinstance(more, Gated) or base == MERGING_ASKS)
+            ):
+                return None
+            spoken.add(base)
+            return more
+
+        try:
+            while len(found) < MOST_HELD and (more := await next_held(False, request)):
+                found.append(more)
+            if self.runtime.yolo(row):
+                return found
+            line = str(getattr(request, "full_command_text", "") or "")
+            if (rest := rest_of_line(line, found)) is not None:
+                given = request if rest == line else RestOfLine(request, rest)
+                while len(found) < MOST_HELD and (more := await next_held(True, given)):
+                    found.append(more)
+            kinds = {card_kind(base_of(each)) for each in found}
+            while len(found) < MOST_HELD and (more := await next_held(True, request)):
+                kind = card_kind(base_of(more))
+                if base_of(more) == MERGING_ASKS or (kind != "" and kind not in kinds):
+                    found.append(more)
+                    kinds.add(kind)
+        except Exception:  # (Not read: the card names what it found.)
+            logger.warning("Couldn't read all of %s's line.", row["id"], exc_info=True)
+        return found
+
+    async def owners_part(
+        self, row: dict, request: Any, refusal: Gated, held: Iterable[str] = ()
+    ) -> str:
         """What of a command only the owner may allow, as Autopilot reads it as its card is made
-        (0.1.80): "" for nothing, a policy.KIND_ phrase else. Its reason (Gated.base:
+        (0.1.80): "" for nothing, policy.KIND_ phrases else, each kind of the owner's its line
+        holds (`held`, 0.1.81) after the first: the first by its reason (Gated.base:
         policy.card_kind); then all of it read again by the floor and, as the worker asks
         first, by Ask first, with only what Autopilot may allow let through (policy.OWNERS_ONLY):
         anything they hold then is the owner's (another part of the line, a field after the one
         its card names), as is a card whose OK may change a repository's visibility, or a line
         that changes one (visibility_read), or anything not read."""
+        first = await self.owners_first(row, request, refusal)
+        if not first:
+            return first
+        kinds = [first]
+        for found in held:
+            kind = card_kind(getattr(found, "base", ""))
+            if kind != "" and (kind or KIND_UNKNOWN) not in kinds:
+                kinds.append(kind or KIND_UNKNOWN)
+        return said_together(kinds)
+
+    async def owners_first(self, row: dict, request: Any, refusal: Gated) -> str:
+        """The first of the owner's kinds a card holds, as owners_part reads it."""
         kind = card_kind(refusal.base)
         if kind != "":
             return kind or KIND_UNKNOWN
@@ -757,18 +908,21 @@ class Approvals:
         command: str,
         cwd: str,
         owners: str | None = None,
+        held: Iterable[str] = (),
     ) -> dict:
-        """A card for the owner: the command, what it does, in the worker's chat and under Needs
-        you, with its notification. `owners`: what of it only they may allow (owners_part; None
-        where Autopilot's line isn't ticked): Autopilot allows the card at once where nothing
-        is, while it is on (its notification then none)."""
+        """A card for the owner: the command, what it does (every reason its line holds, `held`),
+        in the worker's chat and under Needs you, with its notification. `owners`: what of it
+        only they may allow (owners_part; None where Autopilot's line isn't ticked): Autopilot
+        allows the card at once where nothing is, while it is on (its notification then
+        none)."""
+        held = list(held) or [refusal]
         task = self.runtime.turn_task(row["id"]) or (
             (self.runtime.tasks.current(row["id"]) or {}).get("id") or ""
         )
         target = {
             "command": command,
             "cwd": cwd,
-            "what": refusal.reason,
+            "what": "; ".join(dict.fromkeys(reason for each in held for reason in held_said(each))),
             "kind": getattr(request, "kind", ""),
             "task_id": task,
             "title": self.runtime.display_title(row),
@@ -791,7 +945,7 @@ class Approvals:
             if len(written) > MOST_WRITE_SHOWN:
                 target["cut"] = {"shown": MOST_WRITE_SHOWN, "total": len(written)}
         target["shown"] = visible(whole)
-        if parts := [visible(part) for part in refusal.parts if part.strip() != whole.strip()]:
+        if parts := [visible(part) for part in held_parts(held, whole)]:
             target["parts"] = parts
         # The words each comment, review or approval in it posts, as posted, what draws nothing as
         # an escape: the card marks where they start and end (Gated.says, RC6-1).
@@ -800,14 +954,14 @@ class Approvals:
             target["words"] = words_digest(refusal.says)
             if refusal.fills:  # (What gh fills in as it runs, shown as written: RC1-5.)
                 target["says_note"] = SAYS_FILLED
-        if refusal.visibility:  # (Its OK may make a repository public: made_public, R2-1.)
-            target["visibility"] = True
+        if any(getattr(found, "visibility", False) for found in held):
+            target["visibility"] = True  # (Its OK may make a repository public: made_public, R2-1.)
         if owners is not None:
             target["owners"] = owners
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
         said = "\n".join(parts) if parts else target["shown"]
         said = said if len(said) <= MOST_SHOWN else said[:MOST_SHOWN] + "…"
-        draft = self.store.create_draft(row["id"], KIND, target, said, note=refusal.reason)
+        draft = self.store.create_draft(row["id"], KIND, target, said, note=target["what"])
         self.runtime.add_message(
             row["id"], "draft", said, {"draft_id": draft["id"], "label": LABEL}
         )

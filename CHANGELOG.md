@@ -36,6 +36,15 @@
   allow, as what goes out in your voice. A comment the worker's task posted itself, as the gh that
   posted it printed it (`gh pr comment`'s link, gh api's answer), it still deletes at once.
   Reactions and Actions variables run as before.
+- **A card names everything its line waits for.** A card named only the first thing its command
+  waited for: a worker that asks first and ran `gh label delete … && gh pr merge 7 …` got a card
+  for the label alone, and *While you were away* named the label's command, set aside for the
+  merge's kind; a Slack reader's `git config remote.origin.url … && git push origin HEAD` on its
+  default branch named the push alone, not the remote it pointed elsewhere first. A card now
+  names each thing its line waits for, from the floor and from *Ask first*, and the parts that
+  hold them (the whole line where *Ask first* holds more of it), and a push's card names a remote
+  the line points elsewhere first. *While you were away* names the same command and each kind of
+  yours it holds. What runs on your OK is unchanged.
 
 ## 0.1.80 (2026-12-26)
 

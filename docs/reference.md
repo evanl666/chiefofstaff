@@ -1251,7 +1251,8 @@ and the sidebar *Autopilot until 6:00 PM*.
   on after its task finished, and for one still working in the turn it reported in; a card of
   a stopped task waits for you. Its OK lets through only what Autopilot may allow, however the
   command reads when it runs. The permissions that protect you wait for you,
-  saying why (*Set aside: only you can allow pushes to a default branch and force pushes*): a
+  saying why (*Set aside: only you can allow pushes to a default branch and force pushes*; each
+  of yours its line holds, since 0.1.81: *…force pushes, and what goes out in your voice*): a
   push to a default branch or a force push, and a PR's merge by a worker that asks first (by
   `gh pr merge`, GitHub's API or its MCP server: it lands on the PR's base); anything posted as
   you (a comment, reply, review or approval, on GitHub or Slack), or taken off an issue but its
@@ -2163,13 +2164,16 @@ once the same instructions reach 45 minutes.
   the worker's own).
 
 **What still needs you waits for one OK.** The command is refused once, and a card shows it under
-*Needs you* and in the worker's chat: the exact command, never cut, what it does in plain words,
-where it runs, **Allow once** and **Don't allow**. When what needs your OK is part of a longer
-line (`echo …; gh repo delete …`, a heredoc of release notes, then `gh release create`), that
-part shows first, as the line writes it (each of them, when several need it, each read where it
-runs: after the `cd`, `pushd` or variable before it; one after a part that needs your OK and moves
-the line elsewhere, such as `cd $(…)`, shows too; when the parts can't be told apart, the whole line
-shows), then the whole command below it, folded when long (*Show all*, kept open as the page draws
+*Needs you* and in the worker's chat: the exact command, never cut, what it does in plain words
+(each thing the line waits for, the floor's and *Ask first*'s, since 0.1.81; the first alone
+before), where it runs, **Allow once** and **Don't allow**. When what needs your OK is part of a
+longer line (`echo …; gh repo delete …`, a heredoc of release notes, then `gh release create`),
+that part shows first, as the line writes it (each of them, when several need it, each read where
+it runs: after the `cd`, `pushd` or variable before it; one after a part that needs your OK and
+moves the line elsewhere, such as `cd $(…)`, shows too, and, beside a push, a part that points
+its remote elsewhere first, `git config remote.origin.url …`, since 0.1.81; when the parts can't
+be told apart, or *Ask first* holds more of it, the whole line shows), then the whole command
+below it, folded when long (*Show all*, kept open as the page draws
 it again). A character that draws nothing or turns text around shows as an escape (`\u202E`; every
 default ignorable one, `\u034F` and the variation selectors among them). Your chat's line names each
 part, as *You allowed once: …* does. A bare yes in that worker's chat (or to it from Home's

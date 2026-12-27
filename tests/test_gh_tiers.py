@@ -2966,8 +2966,10 @@ async def test_an_ok_holds_with_a_check_for_a_worker_that_asks_first(tmp_path):
     assert asks and RUN_ALONE in asks, asks
     [merging] = cards(harness, worker)
     assert await asked(runtime, worker, f"{K1_LINE}; {K1_CHECK}") is None
-    assert cards(harness, worker) == [], "the merge line's card, held for that command, withdrawn"
-    assert harness.store.draft(merging["id"])["outcome"].startswith("Withdrawn")
+    # (0.1.81: its card names the merge Ask first holds too, HC28-L1: a card for more than the
+    # command allowed, it stays, as one does in the test below.)
+    assert "merging a PR while this worker asks first" in merging["target"]["what"], merging
+    assert cards(harness, worker) == [harness.store.draft(merging["id"])]
 
 
 async def test_once_the_allowed_command_ran_its_other_cards_are_withdrawn(tmp_path):
