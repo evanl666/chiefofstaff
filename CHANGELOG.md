@@ -16,6 +16,11 @@
   trap '…push…' EXIT`). What a trap runs is now read as commands the line runs, by the floor and
   every check, as `eval` and `sh -c` are, wherever the shell may be as it exits. Traps of
   ordinary work (`trap 'rm -f tmp' EXIT`) run as before.
+- **With Ask first, a quoted gh command waits as a plain one does.** A worker that asks first ran
+  `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no card (and so `gh issue
+  'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted
+  too, as the floor does, so a merge waits on the PR's *Ready to merge* card and a close, comment
+  or edit on a card, however the line quotes them, in `sh -c` too.
 
 ## 0.1.80 (2026-12-26)
 

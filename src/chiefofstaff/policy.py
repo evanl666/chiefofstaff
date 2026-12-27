@@ -5422,8 +5422,18 @@ def gh_reached(
 
 
 def gh_says(group: str, commands: frozenset[str]) -> Callable[[str, str], bool]:
-    """Whether a line says one of gh's `commands` of `group` (gh_spoken), as DANGEROUS asks."""
-    return lambda command, cwd="": bool(gh_spoken(command, group, commands, first=True))
+    """Whether a line says one of gh's `commands` of `group` (gh_spoken), as DANGEROUS asks: in
+    its words as written, and unquoted (squashed), as the shell runs them and the floor reads
+    them (0.1.81: `gh pr "merge" 7`, `g\\h pr close 7` ran with no card)."""
+    return lambda command, cwd="": said_by_gh(command, group, commands)
+
+
+def said_by_gh(text: str, group: str, commands: frozenset[str]) -> bool:
+    """Whether a line's words say one of gh's `commands` of `group`, as written or unquoted."""
+    if gh_spoken(text, group, commands, first=True):
+        return True
+    unquoted = squashed(text)
+    return unquoted != text.lower() and bool(gh_spoken(unquoted, group, commands, first=True))
 
 
 PR_WRITES = "merging, closing or commenting on PRs as the owner"
@@ -5441,8 +5451,9 @@ ASK_FIRST_MERGE = (
 
 def merges_pr(command: str) -> bool:
     """Whether a line merges a PR with `gh pr merge`, as its words say (spoken: not words a
-    command only prints), which Ask first holds for the owner (MERGING_ASKS)."""
-    return bool(gh_spoken(spoken(command), "pr", PR_MERGES, first=True))
+    command only prints; unquoted too: `sh -c 'gh pr "merge" 7'`), which Ask first holds for the
+    owner (MERGING_ASKS)."""
+    return said_by_gh(spoken(command), "pr", PR_MERGES)
 
 
 def ask_first_lifts(reason: str, command: str) -> bool:
@@ -6964,8 +6975,12 @@ class OwnWork:
         found = plain_gh(command, group, held)
         if found is None or other_host(command):
             return False  # (Another host's repository of that name: not the task's, QA's I7-1.)
-        if len(gh_spoken(spoken(command), group, held)) > len(found):
-            return False  # (One run otherwise: through `uv run`, `npx`, `find -exec`, a script.)
+        said = spoken(command)
+        counted = max(len(gh_spoken(text, group, held)) for text in (said, squashed(said)))
+        if counted > len(found):
+            # (One run otherwise: through `uv run`, `npx`, `find -exec`, a script; quoted there
+            # too, 0.1.81: `sh -c 'gh pr "merge" 9'`.)
+            return False
         here = line_folder(command, cwd)  # (Where its `cd`s take it, as the floor reads gh.)
         for verb, words in found:
             if verb != "close":

@@ -2439,7 +2439,8 @@ one the line points elsewhere, or a URL, is judged where it goes. The same tiers
 card: a force push or a push to the default branch, `sudo`, system-level destructive commands,
 closing or reviewing PRs, changing issues, any write through `gh api` (its card shows the method and
 endpoint, `POST repos/<owner>/<repo>/labels`) or GitHub's MCP server; any merge waits for you on the
-PR's *Ready to merge* card. A worker's own work runs as the floor lets it (since 0.1.77): a force
+PR's *Ready to merge* card. gh's words are read as the shell runs them, quoted or not (`gh pr "merge"
+7`, since 0.1.81). A worker's own work runs as the floor lets it (since 0.1.77): a force
 push of its own branch, a push to the default branch of a repository its tasks created, and closing
 a PR its tasks opened, or a PR or an issue of a repository they created, named plainly (its URL, its
 number with `--repo`, or its number alone in the line's folder; one run through another program,

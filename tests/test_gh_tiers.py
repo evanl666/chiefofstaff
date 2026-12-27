@@ -5554,6 +5554,36 @@ def test_ghs_command_after_its_options_is_never_the_workers_own_unread(line, rep
     assert answered(line, repointed.ws / "owner", True) != "free", line
 
 
+# 0.1.81: Ask first read gh's words as written, so a command quoted (`gh pr "merge" 7`, which the
+# shell runs as `gh pr merge 7`) ran with no card for a worker that asks first. It reads them
+# unquoted too, as the floor does (its `"g"h` and `g\h`): each spelling asks as the plain one.
+@pytest.mark.parametrize(("group", "rest", "after"), ASKED_AS_WRITTEN)
+def test_ghs_command_quoted_asks_first_as_written_plainly(group, rest, after, repointed):
+    expected = ask_first_said(after, repointed.task)
+    assert expected[0], after
+    verb, _, tail = rest.partition(" ")
+    for line in (
+        f'gh {group} "{verb}" {tail} -R acme/api',
+        f"gh {group} '{verb}' {tail} -R acme/api",
+        f'gh "{group}" {verb} {tail} -R acme/api',
+        f'"gh" {group} {verb} {tail} -R acme/api',
+        f"g\\h {group} {verb} {tail} -R acme/api",
+        f'gh {group} -R acme/api "{verb}" {tail}',
+    ):
+        assert ask_first_said(line, repointed.task) == expected, line
+        assert answered(line, repointed.task) == answered(after, repointed.task), line
+    nested, plain = f"sh -c 'gh {group} \"{verb}\" {tail} -R acme/api'", f"sh -c '{after}'"
+    assert ask_first_said(nested, repointed.task) == ask_first_said(plain, repointed.task)
+    assert ask_first_said(nested, repointed.task)[0], nested
+
+
+def test_a_quoted_gh_read_runs_as_before(repointed):
+    for line in ('gh pr "view" 9 -R acme/api', "gh 'pr' list -R acme/api", 'gh "issue" view 3'):
+        assert answered(line, repointed.task, True) == "free", line
+    # A worker on its own merges any PR at once (Dec 15), quoted or not.
+    assert answered('gh pr "merge" 9 --squash -R acme/api', repointed.task) == "free"
+
+
 # 0.1.78 (QA's G-3 on 0.1.77 RC3): `gh repo set-default <repo>; gh …` may run gh on the repository
 # it names, or on the folder's where it failed; it answers as the `&&` form where both would, and
 # waits where either may be another's.
