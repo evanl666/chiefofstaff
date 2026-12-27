@@ -314,6 +314,43 @@ async def test_a_card_that_protects_the_owner_waits_for_them(tmp_path, yolo, com
     assert left == entry["title"].removeprefix("Set aside ")
 
 
+# QA's ap7 on 0.1.80 RC4 (B-7): RC4's shared launcher lists made the floor read the command in
+# `flock -c '…'`, util-linux's `script -c '…'` and `arch -arm64e …` as an operand, and Autopilot
+# allowed a comment's card. 0.1.81 reads past them for a Slack reader with lists of its own: for
+# a worker asking first, Autopilot's answer through each is 0.1.80's, a refusal, the owner's card
+# or a card it allows (no protected kind); a push or a publish through them it never allows.
+B7_FORMS = ["flock -c '{X}' /tmp/l", "script -q -c '{X}' /dev/null", "arch -arm64e {X}"]
+B7_ANSWERS = {
+    "gh pr comment 7 -R acme/api -b hi": "refused",
+    "gh repo delete acme/web --yes": "the owner's card",
+    "gh secret set X -b y -R acme/api": "the owner's card",
+    ISSUE_CLOSED: "allowed",
+    "git push origin HEAD:main": "",
+    "npm publish": "",
+}
+
+
+@pytest.mark.parametrize("form", B7_FORMS)
+@pytest.mark.parametrize(("command", "answer"), B7_ANSWERS.items())
+async def test_autopilot_through_rc4s_misread_launchers_answers_as_0180(
+    tmp_path, form, command, answer
+):
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    refused = await asked(runtime, worker, form.format(X=command))
+    await settle(runtime)
+    made = command_cards(harness, worker)
+    allowed, parked = entries(runtime, "allowed"), entries(runtime, "parked")
+    if answer == "refused":
+        assert refused and not made and not allowed and not parked, refused
+    elif answer == "the owner's card":
+        assert refused and WAITING in refused and len(parked) == 1 and not allowed, refused
+        assert [card["status"] for card in made] == ["pending"]
+    elif answer == "allowed":
+        assert refused and len(allowed) == 1 and not parked, refused
+    else:
+        assert not allowed, "Autopilot never allows a push or a publish"
+
+
 HIDDEN = [
     # A push after what Autopilot may allow, in one line: the card names the first.
     ("gh label delete triage --yes -R acme/api && git push origin HEAD:main", "deleting a label",

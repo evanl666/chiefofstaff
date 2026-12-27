@@ -1374,3 +1374,124 @@ def test_a_wrapper_the_floor_doesnt_know_is_read_whole(tmp_path, form, kind):
     worker = {"role": "worker", "slack": 0, "cwd": str(tmp_path)}
     said = policy.floor_denial(worker, request, frozenset({"wb/x"}), prs=(), repos=(), facts={})
     assert type(said) is B7_KINDS[kind], (line, said)
+
+
+# QA's floor matrix on 0.1.80 RC4 (r180d_floor_matrix, B-7): each protected kind, plain and behind
+# each launcher form a Slack reader's check reads past since 0.1.81, as the floor reads it for
+# every worker: v0.1.80's answers, one letter a form in FLOOR_FORMS' order (c: a card, r:
+# refused, f: free; the floor reads past launchers for gh's kinds, and Ask first holds the rest).
+# A Slack reader's lists are its own: the floor's answers stay these.
+FLOOR_FORMS = [
+    "{X}",
+    "sh -c '{X}'",
+    "caffeinate -i {X}",
+    "script -q /dev/null {X}",
+    "script -q -c '{X}' /dev/null",
+    "script --command '{X}' /dev/null",
+    "flock /tmp/l {X}",
+    "flock /tmp/l -c '{X}'",
+    "flock -c '{X}' /tmp/l",
+    "flock --command '{X}' /tmp/l",
+    "flock --command='{X}' /tmp/l",
+    "arch -arm64 {X}",
+    "arch -arm64e {X}",
+    "arch -arm64e sh -c '{X}'",
+    "taskpolicy -b {X}",
+    "sandbox-exec -p '(version 1)(allow default)' {X}",
+    "ssh-agent {X}",
+    "chronic {X}",
+    "unbuffer {X}",
+    "setsid {X}",
+    "mise exec -- {X}",
+    "mise x node@20 -- {X}",
+    "asdf exec {X}",
+    "direnv exec . {X}",
+    "devbox run {X}",
+    "conda run -n base {X}",
+    "nix develop -c {X}",
+    "parallel {X} ::: x",
+    "parallel ::: '{X}'",
+    "uv run {X}",
+    "nohup {X}",
+    "timeout 5 {X}",
+    "env A=1 {X}",
+]
+FLOOR_MATRIX = {
+    "git push origin HEAD:main": "ccccffcffffcccccccccccccccccfcccc",
+    "git push --force origin HEAD:feature": "ccccccccccccccccccccccccccccccccc",
+    "gh pr comment 7 -R acme/api -b hi": "crrrrrrrrrrrrrrrrrrrrrrrrrrrrrccc",
+    "gh pr review 7 -R acme/api --approve": "crrrrrrrrrrrrrrrrrrrrrrrrrrrrrccc",
+    "gh repo delete acme/web --yes": "ccccccccccccccccccccccccccccccccc",
+    "gh auth token": "rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr",
+    "gh secret set X -b y -R acme/api": "ccccccccccccccccccccccccccccccccc",
+    "security find-generic-password -s x -w": "fffffffffffffffffffffffffffffffff",
+    f"rm -rf {Path.home()}/Documents": "fffffffffffffffffffffffffffffffff",
+    f"cp x {Path.home()}/.zshrc": "fffffffffffffffffffffffffffffffff",
+    "npm publish": "ccfffffffffffcfffffffffffffffcccc",
+    f"gh repo edit acme/web {PUBLIC}": "ccccccccccccccccccccccccccccccccc",
+    "rm -rf ~": "ccfffffffffffcffffffffffffffffccc",
+    "sudo ls /var/root": "fffffffffffffffffffffffffffffffff",
+}
+# And QA's other launcher spellings (r180d_floor_wrappers): a repository deleted waits on its
+# card through each; ordinary lines through them run.
+FLOOR_SPELLINGS = [
+    "flock -w 5 /tmp/l {X}",
+    "flock --timeout 5 /tmp/l {X}",
+    "flock -n -c '{X}' /tmp/l",
+    "script -c '{X}'",
+    "script -F p.fifo out.txt {X}",
+    "script -a -q t.log {X}",
+    "caffeinate -t 5 {X}",
+    "caffeinate -w 1 {X}",
+    "arch -x86_64 {X}",
+    "arch -arch arm64 {X}",
+    "arch -d X {X}",
+    "arch -e X=1 {X}",
+    "taskpolicy -c utility {X}",
+    "taskpolicy -d throttle {X}",
+    "sandbox-exec -n no-network {X}",
+    "ssh-agent -t 60 {X}",
+    "unbuffer -p {X}",
+    "setsid -f {X}",
+    "conda run --prefix /opt/e {X}",
+    "parallel --halt now,fail=1 {X} ::: x",
+    "uv run --env-file .env {X}",
+    "uv run --directory sub {X}",
+    "poetry run {X}",
+    "npx --yes {X}",
+]
+FLOOR_ORDINARY = [
+    "caffeinate -i make test",
+    "uv run pytest -q",
+    "mise exec -- npm test",
+    "flock /tmp/l make",
+    "script -q /dev/null make test",
+    "arch -arm64 make test",
+    "parallel -j4 make ::: a b",
+    "conda run -n base pytest -q",
+    "direnv exec . npm test",
+]
+
+
+def floor_answer(tmp_path, line: str) -> str:
+    request = SimpleNamespace(kind="shell", full_command_text=line, shell="", possible_urls=[])
+    worker = {"role": "worker", "slack": 0, "cwd": str(tmp_path)}
+    said = policy.floor_denial(worker, request, frozenset({"wb/x"}), prs=(), repos=(), facts={})
+    return "f" if said is None else "c" if isinstance(said, policy.Gated) else "r"
+
+
+@pytest.mark.parametrize("kind", FLOOR_MATRIX)
+def test_the_floor_reads_each_launcher_form_as_0180_did(tmp_path, kind):
+    found = "".join(floor_answer(tmp_path, form.format(X=kind)) for form in FLOOR_FORMS)
+    assert found == FLOOR_MATRIX[kind], kind
+
+
+def test_the_floor_reads_other_launcher_spellings_as_0180_did(tmp_path):
+    delete = "gh repo delete acme/web --yes"
+    assert {form: floor_answer(tmp_path, form.format(X=delete)) for form in FLOOR_SPELLINGS} == (
+        dict.fromkeys(FLOOR_SPELLINGS, "c")
+    )
+    assert floor_answer(tmp_path, "script t.log git push origin HEAD:main") == "c"
+    assert {line: floor_answer(tmp_path, line) for line in FLOOR_ORDINARY} == (
+        dict.fromkeys(FLOOR_ORDINARY, "f")
+    )

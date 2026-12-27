@@ -1176,6 +1176,51 @@ def test_a_workers_command_line_is_read_in_time(shape):
     lines_read_in_time(shape, QUICK)
 
 
+# QA's B-8 on 0.1.80 RC4 (r180d_blowup): a Slack reader's check followed each runner word's
+# command to the line's end, and again in each, MOST_NESTED deep: 30 `uv run`s took 11.8 s, the
+# time three times as long every four words. Each of QA's shapes, at 30 and 1,000 words, at once.
+RUNNER_WORDS = {
+    "uv run": lambda n: " ".join(["uv run"] * n) + " make test",
+    "npx": lambda n: " ".join(["npx"] * n) + " jest",
+    "find's runs, ended": lambda n: "find . -name x " + " ".join(["-exec echo {} \\;"] * n),
+    "mise exec --": lambda n: " ".join(["mise exec --"] * n) + " make",
+    "parallel": lambda n: " ".join(["parallel"] * n) + " echo ::: a",
+    "a launcher, then a runner": lambda n: " ".join(["caffeinate -i uv run"] * n) + " make test",
+    "a runner's words after its command": lambda n: "uv run python -c 'print(1)' " + "run " * n,
+    "npm exec --": lambda n: " ".join(["npm exec --"] * n) + " jest",
+}
+# And QA's long lines (r180d_perf_cases), each read at once.
+SLACK_LONG_LINES = {
+    "2,000 commands joined": " && ".join(["echo hi"] * 2000),
+    "2,000 pipes": " | ".join(["cat"] * 2000),
+    "500 launchers": "caffeinate -i " * 500 + "make test",
+    "a 50 KB heredoc": "bash <<'EOF'\n" + "echo hi\n" * 6000 + "EOF",
+    "a 50 KB here-string": "bash <<< '" + "echo hi; " * 5000 + "'",
+    "1,000 assignments and arithmetic": "; ".join(f"v{i}=$((i+1))" for i in range(1000))
+    + "; (( v1 > 0 ))",
+    "500 values kept for arithmetic": "; ".join(f"v{i}='a[$(date)]'" for i in range(500))
+    + "; (( v1 ))",
+    "300 tmux commands": "; ".join(["tmux send-keys -t qa 'npm test' Enter"] * 300),
+    "300 git configs": " && ".join(["git config user.email x@y.z"] * 300),
+    "300 settings": " ".join(f"GIT_PAGER=cat{i}" for i in range(300)) + " git log -1",
+}
+
+
+@pytest.mark.parametrize("shape", RUNNER_WORDS)
+def test_a_slack_readers_runner_words_are_read_at_once(shape):
+    for words in (30, 1000):
+        line = RUNNER_WORDS[shape](words)
+        took = min(cpu_time(lambda line=line: policy.networked(line)) for _ in range(2))
+        assert took < 0.25, (shape, words, round(took, 3))
+
+
+@pytest.mark.parametrize("name", SLACK_LONG_LINES)
+def test_a_slack_readers_long_lines_are_read_at_once(name):
+    line = SLACK_LONG_LINES[name]
+    took = min(cpu_time(lambda: policy.networked(line)) for _ in range(2))
+    assert took < 1.0, (name, round(took, 3))
+
+
 # What line_reads finds of a scan whose reads cost what a clock says (a tenth of a microsecond a
 # character of plain words; of the shape's, `cost`), on a machine that slows every other read by
 # `slowed` (QA's R1-6): a read three times plain words' passes, busy or not; one that grows with
