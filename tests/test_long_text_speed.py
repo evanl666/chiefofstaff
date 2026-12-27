@@ -998,6 +998,16 @@ LINE_SHAPES = {
         "cat " + repeated("{a,b}{c,d}{e,f}{g,h}{i,j}{k,l}{m,n} ", n - 4)
     ),
     "a cd ever deeper": lambda n: "cd ~; " + repeated("cd a; ", n - 6),
+    # (0.1.81 RC1, QA's E-1: code a line feeds a shell, read for Ask first's sudo check, as for a
+    # Slack reader's, in a line naming one: fed_code, each process substitution's code found in
+    # place, not in a copy of the rest of the line.)
+    "process substitutions, then a name of su": lambda n: (
+        "bash <(echo ls); " * ((n - 9) // 17) + "; type su"
+    ),
+    "pipes into a shell, then which sudo": lambda n: (
+        "echo ls | sh; " * ((n - 10) // 14) + "which sudo"
+    ),
+    "here-strings, then a name of doas": lambda n: "sh <<< ls; " * ((n - 8) // 11) + "man doas",
     # (HC7-1's: the parts of a line that wait for the owner's OK, read for its card.)
     "words, then what waits for the OK": lambda n: (
         "echo " + repeated("ab ", n - 37) + "; gh repo delete acme/prod --yes"

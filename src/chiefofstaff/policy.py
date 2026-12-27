@@ -5465,39 +5465,52 @@ def ask_first_lifts(reason: str, command: str) -> bool:
 
 # What runs a command as root or as another user (Ask first's SUDO_REFUSED; QA's M-5 on 0.1.80
 # RC2: a text match let `sh -c 'sudo …'`, `/usr/bin/sudo`, `doas` run with no card): sudo and its
-# sudoedit, doas, pkexec, su, systemd's run0; osascript's `with administrator privileges`. Its
-# words read as the shell runs them (the floor's parser: line_commands, `sh -c`, `eval`, a trap,
-# substitutions), and v0.1.80's text rule, never less (SUDO_SAID).
-ELEVATORS = frozenset({"sudo", "sudoedit", "doas", "pkexec", "su", "run0"})
-ELEVATOR_WORD = re.compile(r"(?<![\w.-])(?:sudo|sudoedit|doas|pkexec|su|run0)(?![\w.-])")
-ADMIN_SCRIPT = re.compile(r"with\s+administrator\s+privileges", re.IGNORECASE)
+# sudoedit, doas, pkexec, su, systemd's run0, dzdo and please (0.1.81 RC1, QA's E-1), and
+# systemd-run but in the user's own manager (`--user`); osascript asked for administrator
+# privileges (AppleScript's `with administrator privileges` and `administrator privileges true`,
+# JXA's `administratorPrivileges`). Its words read as the shell runs them (the floor's parser:
+# line_commands, `sh -c`, `eval`, a trap, substitutions; code fed to a shell, as fed_code reads
+# it), and v0.1.80's text rule, never less (SUDO_SAID).
+ELEVATORS = frozenset({"sudo", "sudoedit", "doas", "pkexec", "su", "run0", "dzdo", "please"})
+ELEVATOR_WORD = re.compile(
+    r"(?<![\w.-])(?:sudo|sudoedit|doas|pkexec|su|run0|dzdo|please|systemd-run)(?![\w.-])"
+)
+ADMIN_SCRIPT = re.compile(r"administrator\s+privileges|administratorPrivileges", re.IGNORECASE)
 SUDO_SAID = re.compile(r"(^|[\s;&|(])sudo\s")
 # A runner's word after which its command stands (find's `-exec`, `uv run`, `pnpm exec`…).
 RUNS_NEXT = frozenset({"-exec", "-execdir", "-ok", "-okdir", "run", "exec", "x", "dlx"})
 
 
-def runs_elevated(command: str, cwd: str = "") -> bool:
+def runs_elevated(command: str, cwd: str = "", depth: int = 0) -> bool:
     """Whether a line runs a command as root or as another user (ELEVATORS), as Ask first holds
     it: one standing as a command (past `env`, `nice`, `xargs`, `timeout`…, or after a runner's
     word: `find -exec`, `uv run`), in the line or in what it runs (`sh -c`, `eval`, a trap,
-    `$(…)`), however its name is written (a path, quotes, a backslash); a command whose name the
-    line makes (`S=sudo; $S …`, `$(echo sudo) …`) in a line that names one; osascript asked for
-    administrator privileges. Only naming one (`which sudo`, `man sudo`) runs nothing as root."""
+    `$(…)`; code it feeds a shell, read as a line of its own: a pipe, a here-string, `<(…)`, at's
+    and batch's input, fed_code; a heredoc a shell reads), however its name is written (a path,
+    quotes, a backslash); a command whose name the line makes (`S=sudo; $S …`, `$(echo sudo) …`)
+    in a line that names one; systemd-run of the system's manager; osascript asked for
+    administrator privileges. Only naming one (`which sudo`, `man sudo`) runs nothing as root;
+    code a shell reads that can't be read so (a file, a variable) isn't read here."""
     if SUDO_SAID.search(command):
         return True
     unquoted = squashed(command)
     admin = "osascript" in unquoted and bool(ADMIN_SCRIPT.search(unquoted))
     if not admin and not ELEVATOR_WORD.search(unquoted):
         return False
+    if depth > MOST_NESTED:
+        return True  # (Fed so deep, naming one: maybe it.)
     try:
         commands = line_commands(command)
     except TooComplexError:
         return True  # (Nested too deep to read, naming one.)
+    shell = False
     for words, rest in commands:
         if looked_up(words):
             continue  # (`command -v sudo`: nothing it names runs.)
         standing = [*words[: max(0, len(words) - len(rest))], *rest[:1]]
         if any(program_of(word) in ELEVATORS for word in standing):
+            return True
+        if rest and program_of(rest[0]) == "systemd-run" and system_unit(rest):
             return True
         if rest and UNSETTLED.search(rest[0]):
             return True  # (A name the line makes, in a line naming one: maybe it.)
@@ -5506,7 +5519,25 @@ def runs_elevated(command: str, cwd: str = "") -> bool:
         for before, word in itertools.pairwise(rest):
             if before in RUNS_NEXT and program_of(word) in ELEVATORS:
                 return True
-    return False
+        shell = shell or (bool(rest) and program_of(rest[0]) in FED_SHELLS | FED_LATER)
+    try:
+        texts = fed_code(command) or []
+    except TooComplexError:
+        return True  # (Too long to read whole, naming one.)
+    if shell and "<<" in command:
+        texts += [body for body, _ in heredocs(command)[1]]
+    return any(runs_elevated(text, cwd, depth + 1) for text in texts)
+
+
+def system_unit(rest: Sequence[str]) -> bool:
+    """Whether `systemd-run` (rest[0]) runs its command in the system's manager, as root or as
+    the user it is given: unless its options before the command say `--user`."""
+    for word in rest[1:]:
+        if word == "--user":
+            return False
+        if not word.startswith("-"):
+            break
+    return True
 
 
 # Commands a worker may not run on its own; it must ask the owner through the Router. Each
@@ -8255,7 +8286,9 @@ def fed_code(command: str) -> list[str] | None:
         )
         if process and (name in {"source", "."} or name in FED_SHELLS):
             inner = []
-            for later_joiner, later in commands[index + 1 :]:
+            # (Read in place, not copied: a copy of the rest at each made a line of them square.)
+            for at in range(index + 1, len(commands)):
+                later_joiner, later = commands[at]
                 if later_joiner.startswith(")"):
                     break
                 inner.append(later)

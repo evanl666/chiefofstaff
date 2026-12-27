@@ -3151,6 +3151,56 @@ def test_sudo_n_true_asks_first_as_before(feature):
     assert floor("sudo -n true", feature) is None, "the floor, as before: Ask first's alone"
 
 
+# 0.1.81 RC1 (server QA's E-1): with Ask first, code fed to a shell (a pipe, a here-string,
+# `<(…)`, a heredoc; at's and batch's input), osascript's other spellings of administrator
+# privileges and the elevators it didn't list ran with no card. Fed code is read as the floor
+# reads it (fed_code, printed), nested too.
+ELEVATED_FED = [
+    "echo 'sudo ls /var/root' | sh",
+    "printf 'doas ls /var/root\\n' | bash",
+    "sh <<< 'sudo ls /var/root'",
+    "bash <(echo 'sudo ls /var/root')",
+    "source <(echo 'pkexec ls /var/root')",
+    "bash <<EOF\ndoas ls /var/root\nEOF",
+    "at now <<< 'sudo ls /var/root'",
+    "echo 'sudo ls /var/root' | at now",
+    "echo \"echo 'sudo ls /var/root' | sh\" | bash",
+    "osascript -e 'do shell script \"ls /var/root\" administrator privileges true'",
+    'osascript -l JavaScript -e \'Application.currentApplication().doShellScript("ls /var/root", '
+    "{administratorPrivileges: true})'",
+    "echo 'do shell script \"ls /var/root\" with administrator privileges' | osascript",
+    "dzdo ls /var/root",
+    "please ls /var/root",
+    "systemd-run --uid=0 ls /var/root",
+    "systemd-run ls /var/root",
+]
+# Fed code, osascript and systemd-run that run nothing as root, and what only names one: as before.
+FED_PLAIN = [
+    "echo hi | sh",
+    "printf 'ls -la\\n' | bash",
+    "sh <<< 'ls /var/root'",
+    "bash <(echo 'make test')",
+    "bash <<EOF\nmake test\nEOF",
+    "at now <<< 'make test'",
+    "echo 'sudo is not needed' | cat",
+    "echo please | cat",
+    "git commit -m 'please review'",
+    "systemd-run --user ls",
+    "osascript -e 'tell app \"Finder\" to activate'",
+]
+
+
+@pytest.mark.parametrize("command", ELEVATED_FED)
+def test_ask_first_holds_code_fed_to_a_shell_that_runs_as_root(command, feature):
+    said = denial(command, feature)
+    assert said and policy.SUDO_REFUSED in said, (command, said)
+
+
+@pytest.mark.parametrize("command", FED_PLAIN)
+def test_fed_code_and_osascript_that_run_nothing_as_root_run_as_before(command, feature):
+    assert denial(command, feature) is None, command
+
+
 # 0.1.81 (the owner's call): a comment deleted as the owner's account (an issue's or a PR's, a
 # review's, a commit's; by gh api, GraphQL, or gh's `--delete-last`: the account's last) ran at
 # once, whoever wrote it. It waits for their OK on a card, theirs alone to allow (their voice),
