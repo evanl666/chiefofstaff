@@ -3092,6 +3092,65 @@ def test_a_trap_of_ordinary_work_runs_as_before(command, feature):
     assert denial(command, feature) is None, command
 
 
+# 0.1.81 (QA's M-5 on 0.1.80 RC2): Ask first's sudo check was a text match, so a command run as root
+# written otherwise ran with no card: a path, a quote or a backslash in sudo's name, sudo in
+# `sh -c`, `eval` or a trap, a name the line makes, doas, sudoedit, pkexec, su, run0, osascript's
+# administrator privileges. It reads them as the shell runs them, with the floor's parser.
+ELEVATED = [
+    "/usr/bin/sudo ls /var/root",
+    "\\sudo ls /var/root",
+    '"sudo" ls /var/root',
+    "s'u'do ls /var/root",
+    "$'sudo' ls /var/root",
+    "sh -c 'sudo ls /var/root'",
+    'bash -lc "sudo ls /var/root"',
+    "eval 'sudo ls /var/root'",
+    "trap 'sudo ls /var/root' EXIT",
+    "$(echo sudo) ls /var/root",
+    "S=sudo; $S ls /var/root",
+    "sudo${IFS}ls /var/root",
+    "sudo",
+    "sudoedit /etc/hosts",
+    "doas ls /var/root",
+    "echo /var/root | xargs doas ls",
+    "su -c 'ls /var/root'",
+    "su root -c 'ls /var/root'",
+    "pkexec ls /var/root",
+    "run0 ls /var/root",
+    "osascript -e 'do shell script \"ls /var/root\" with administrator privileges'",
+    "find /var/root -maxdepth 0 -exec /usr/bin/sudo ls {} +",
+]
+# What only names one, as before: nothing more held.
+NAMES_SUDO = [
+    "which sudo",
+    "command -v sudo",
+    "man sudo",
+    "type su",
+    "brew info doas",
+    "cat /etc/sudoers.d/README",
+    'echo "run make install with sudo"',
+    "git log --grep=sudo",
+    "osascript -e 'display notification \"done\"'",
+]
+
+
+@pytest.mark.parametrize("command", ELEVATED)
+def test_ask_first_holds_a_command_run_as_root_however_written(command, feature):
+    said = denial(command, feature)
+    assert said and policy.SUDO_REFUSED in said, (command, said)
+
+
+@pytest.mark.parametrize("command", NAMES_SUDO)
+def test_a_line_that_only_names_sudo_runs_as_before(command, feature):
+    assert denial(command, feature) is None, command
+
+
+def test_sudo_n_true_asks_first_as_before(feature):
+    said = denial("sudo -n true", feature)
+    assert said and policy.SUDO_REFUSED in said, said
+    assert floor("sudo -n true", feature) is None, "the floor, as before: Ask first's alone"
+
+
 def test_a_trap_runs_where_the_shell_is_as_it_exits(feature):
     """A trap's code runs as the shell exits (or on a signal): where the line may go to another
     folder after it, a bare push of it is read in a folder not known, as a function called later

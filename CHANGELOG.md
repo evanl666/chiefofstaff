@@ -21,6 +21,13 @@
   'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted
   too, as the floor does, so a merge waits on the PR's *Ready to merge* card and a close, comment
   or edit on a card, however the line quotes them, in `sh -c` too.
+- **With Ask first, `sudo` waits however the line runs it.** Ask first matched `sudo` in a line's
+  text, so `sh -c 'sudo …'`, `/usr/bin/sudo …` and `doas …` ran with no card. It now reads the
+  line as the floor does: a command run as root or as another user (`sudo`, `sudoedit`, `doas`,
+  `pkexec`, `su`, `run0`), by its path or quoted, inside `sh -c`, `eval`, a trap or a
+  substitution, behind `env`, `nice` or `xargs`, or after `find -exec`, and `osascript` asked for
+  administrator privileges, waits for your OK on a card. Naming one only (`which sudo`, `man
+  sudo`) runs as before, and `sudo -n true` still waits as it did.
 
 ## 0.1.80 (2026-12-26)
 

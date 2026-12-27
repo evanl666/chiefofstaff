@@ -279,6 +279,9 @@ THE_OWNERS = [
      "deleting your home folder and harming this computer"),
     (False, "sudo tee -a /Users/evan/.zshrc <<< 'export X=1'",
      "deleting your home folder and harming this computer"),
+    # However it is run (QA's M-5 on 0.1.80 RC2: no card at all).
+    (False, "sh -c 'sudo ls /var/root'", "deleting your home folder and harming this computer"),
+    (False, "doas ls /var/root", "deleting your home folder and harming this computer"),
 ]  # fmt: skip
 
 
