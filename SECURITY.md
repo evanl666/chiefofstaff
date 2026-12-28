@@ -53,7 +53,7 @@ git](docs/reference.md#your-checkouts-and-git).
 
 | Boundary | Enforced by | Holds when |
 |---|---|---|
-| **The floor:** ordinary GitHub work as you runs at once (PRs, issues, labels, a private repository and anything of one its tasks created, forks, CI (runs, workflows and caches, all of it), releases in a private repository, `gh api` writes of those kinds, and merging any PR, `--auto` and `--admin` too). Editing a PR its tasks didn't open, approving a PR, a comment, reply or review posted as you by any route (the card marks the words it will post, written out in a gh command of its own or read from a file it names plainly, the OK holding for the words shown: words from standard input or an editor, given gh through a pipe, a redirection, a function, an alias or another program, in a line with any other command than a `cd … &&` before it, or holding what the shell expands are refused), deleting a comment its tasks didn't post (since 0.1.81: by gh api, GraphQL or `--delete-last`; one they posted, as the gh that posted it printed it, runs), anything public for the first time, deleting or rewriting (a repository, release, tag, a branch that isn't its own, but a branch or tag deleted in a repository its tasks created, closing another's PR with its branch, a push to `main`/`master` of a repository it didn't create, and any push to a default branch or force push in a line that may point a remote elsewhere in a way the floor doesn't read, or whose own words may point git elsewhere first: `PATH`, `HOME` or `GIT_…` set, an upstream set, git beyond its ordinary work; what a test, build or other program before it writes is not read), publishing a package or an image as you (`npm publish`, `docker push` and the like; a dry run runs), deleting your home folder (`rm -rf ~` and the like), and account and security settings wait for your OK: one card, *Allow once* or *Don't allow*, or a bare yes in that worker's chat (the whole message; never an answer to one of its questions), for that exact command once. The known ways of printing or handing on your credentials (`gh auth token`, gh's and git's credential helpers, the keychain, the files that keep them where a line names them, a folder that holds one read whole by the tools it knows, the environment, though not variables named whole, `env | grep '^PATH='`, nor a token only tested for being set) are refused, with no card: a best-effort check on text, since a worker runs as your account and can read what you can (a path a line makes as it runs, or a program that finds the file itself, isn't caught); a line it can't read is refused as written (one too long, or a shell fed code it can't read, only where it names gh, a push, git's configuration, the environment printed, a credential, a publish by its plain words (`publish`, `upload`, a release tool's name) or a deletion naming the home folder: otherwise it runs, as a script does, the new cards' other forms unread in it), and a function's body or alias's value a line defines is read as the commands it runs, as is a trap's code (`trap '…' EXIT`, wherever the shell may be as it exits) | **Chief of Staff** (a check on each command, read in the folder its agent runs it in, and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch and important branches on GitHub (required reviews and checks): a merge it runs still goes through them, unless `--admin` overrides them for an account allowed to |
+| **The floor:** ordinary GitHub work as you runs at once (PRs, issues, labels, a private repository and anything of one its tasks created, forks, CI (runs, workflows and caches, all of it), releases in a private repository, `gh api` writes of those kinds, and merging any PR, `--auto` and `--admin` too). Editing a PR its tasks didn't open, approving a PR, a comment, reply or review posted as you by any route (the card marks the words it will post, written out in a gh command of its own or read from a file it names plainly, the OK holding for the words shown: words from standard input or an editor, given gh through a pipe, a redirection, a function, an alias or another program, in a line with any other command than a `cd … &&` before it, or holding what the shell expands are refused), deleting a comment its tasks didn't post (since 0.1.81: by gh api, GraphQL or `--delete-last`; one they posted, as the gh that posted it printed it, runs), anything public for the first time, deleting or rewriting (a repository, release, tag, a branch that isn't its own, but a branch or tag deleted in a repository its tasks created, closing another's PR with its branch, a push to `main`/`master` of a repository it didn't create, and any push to a default branch or force push in a line that may point a remote elsewhere in a way the floor doesn't read, or whose own words may point git elsewhere first: `PATH`, `HOME` or `GIT_…` set, an upstream set, git beyond its ordinary work; what a test, build or other program before it writes is not read), publishing a package or an image as you (`npm publish`, `docker push` and the like; a dry run runs), deleting your home folder (`rm -rf ~` and the like), and account and security settings wait for your OK: one card, *Allow once* or *Don't allow*, or a bare yes in that worker's chat (the whole message; never an answer to one of its questions), for that exact command once. The known ways of printing or handing on your credentials (`gh auth token`, gh's and git's credential helpers, the keychain, the files that keep them where a line names them, a folder that holds one read whole by the tools it knows, the environment, though not variables named whole, `env \| grep '^PATH='`, nor a token only tested for being set) are refused, with no card: a best-effort check on text, since a worker runs as your account and can read what you can (a path a line makes as it runs, or a program that finds the file itself, isn't caught); a line it can't read is refused as written (one too long, or a shell fed code it can't read, only where it names gh, a push, git's configuration, the environment printed, a credential, a publish by its plain words (`publish`, `upload`, a release tool's name) or a deletion naming the home folder: otherwise it runs, as a script does, the new cards' other forms unread in it), and a function's body or alias's value a line defines is read as the commands it runs, as is a trap's code (`trap '…' EXIT`, wherever the shell may be as it exits) | **Chief of Staff** (a check on each command, read in the folder its agent runs it in, and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch and important branches on GitHub (required reviews and checks): a merge it runs still goes through them, unless `--admin` overrides them for an account allowed to |
 | A sandboxed worker's commands write only to its own folders (workspace, checkouts, temporary folders, its own package caches) and folders you add under *Also writable in the sandbox*. Toolchains and the caches builds need are read-only | **OS sandbox** | Sandbox is on. Workers on your own tasks share their package caches |
 | A worker given your own checkout to read never writes there: edits and writing commands are refused, and it runs builds and tests in a copy of its own | **Chief of Staff** (permission check, before the sandbox) | Always, as far as a command line can be read |
 | No worker command can change Chief of Staff's own code, environment or Python | **OS sandbox** | Sandbox is on |
@@ -355,39 +355,44 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   branch on GitHub too. Your *Allow once* lets that exact command run once: approve the command the
   card shows, not what the worker says it does.
 - *Ask first*'s check of what runs as root or as another user reads the line as the shell runs it,
-  a program's name in any case, as macOS's file system finds it (`SUDO`, `BASH`; since 0.1.81), for
-  these commands: `sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`,
-  `systemd-run` (but `--user`), and `osascript` asked for administrator privileges
-  (`with administrator privileges`, `administrator privileges true`, JXA's
-  `administratorPrivileges`, also put together as `"administrator" + "Privileges"`, AppleScript's
-  raw `«class badm»`). It reads them in these places: standing as a command (by its path, quoted,
-  or a name the line makes in a line that names one); behind `env`, `nice`, `nohup`, `time`,
-  `timeout`, `stdbuf`, `command` or `xargs`; as the word right after `find -exec`, `uv run` or
-  `pnpm exec`; in the script a shell it knows is given with `-c` (`bash -lc '…'`, past
-  `--rcfile FILE` too), and in what `eval` (`eval -- '…'` too), a trap or a substitution runs; and
-  in code a shell is fed that it reads as a line of its own: a here-string, a heredoc (the shell's
-  own, or `cat`'s piped into it), what one `echo` or `printf` pipes into it (their `\n` and `\t`
-  made), `<(…)` or zsh's `=(…)` of one `echo` or `printf`, and `at`'s or `batch`'s input. Code fed
-  to a shell that it can't read waits for your OK too, in these forms, its card saying so, as it
-  may run `sudo`, and what it can read of the rest of the line is read all the same: code from a
-  file or another program (`cat s.sh | sh`, a pipe through `cat`, `tee` or a group,
-  `source <(npm completion)`, `at now < job.sh`), from a variable (`bash <<< "$CMD"`,
-  `echo "$CMD" | sh`), what `echo` or `printf` would make of other escapes or of a format (`\x73`,
-  `%s`), what the line writes into `>(sh)` or to a coprocess shell (`coproc sh`), a shell's input
-  from a descriptor (`bash <&3`), and code given to a shell's `-c` or to `eval` whose command a
-  variable or a substitution makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). Code
-  a line decodes for a shell (`… | base64 -d | sh`) the floor refuses outright, for every worker,
-  with no card. Other ways a line may run these commands or feed a shell code are known limits, an
-  open class, and may run with no card: what a launcher or runner starts, now, later or elsewhere
-  (`script -c`, `tmux`, `screen`, `watch`, `parallel :::`, `flock -c`, `npx`, `nix-shell --run`,
-  `sg … -c`, `launchctl`, `crontab`, `at -f`, Terminal's `do script`), a script a shell runs from a
-  file (`sh s.sh`, `source s.sh`, `bash -s < s.sh`), other ways a line feeds a shell or gives it
-  code (`sh -c sh`, xargs given a file, `parallel < s.txt`, `BASH_ENV`, fish's `-C`), a shell it
-  doesn't know by that name (`ksh93`, `pwsh`, `nu`, a copy under another name), what an interpreter
-  or an app does (`python3 -c`, `perl -e`, `node -e`), code the line makes as it runs outside what
-  a shell is fed (a command named by `$(… | base64 -d)` in a line that names none of these
-  programs, a JXA key computed otherwise), and other programs that run commands as root (such as
-  `runuser`, `gosu` or `machinectl shell`). Without *Ask first* (yolo on) none of it asks.
+  a program's name as macOS's file system finds it, in any case and with the letters it folds
+  (`SUDO`, `BASH`, `ſudo` with a long s; since 0.1.81), for these commands: `sudo`, `sudoedit`,
+  `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`, `systemd-run` (but `--user`), and `osascript`
+  asked for administrator privileges (`with administrator privileges`,
+  `administrator privileges true`, JXA's `administratorPrivileges`, also put together as
+  `"administrator" + "Privileges"`, AppleScript's raw `«class badm»`). It reads them in these
+  places: standing as a command (by its path, quoted, or a name the line makes in a line that names
+  one); behind `env`, `nice`, `nohup`, `time`, `timeout`, `stdbuf`, `command` or `xargs`; as the
+  word right after `find -exec`, `uv run` or `pnpm exec`; in the script a shell it knows is given
+  with `-c` (`bash -lc '…'`, past `--rcfile FILE` too), and in what `eval` (`eval -- '…'` too), a
+  trap or a substitution runs; and in code a shell is fed that it reads as a line of its own: a
+  here-string, a heredoc (the shell's own, or `cat`'s piped into it), what one `echo` or `printf`
+  pipes into it (their `\n` and `\t` made), `<(…)` or zsh's `=(…)` of one `echo` or `printf`, and
+  `at`'s or `batch`'s input. Code fed to a shell that it can't read waits for your OK too, in these
+  forms, its card saying so, as it may run `sudo`, and what it can read of the rest of the line is
+  read all the same: code from a file or another program (`cat s.sh | sh`, a pipe through `cat`,
+  `tee` or a group, `source <(npm completion)`, `at now < job.sh`), from a variable
+  (`bash <<< "$CMD"`, `echo "$CMD" | sh`), what `echo` or `printf` would make of other escapes or
+  of a format (`\x73`, `%s`), what the line writes into `>(…)` or to a coprocess (`> >(sh)`,
+  `> >(true; sh)`, `coproc sh`, `coproc ( sh )`, `coproc $SHELL`), what a pipe into a subshell, a
+  group, a compound command or a function gives a shell further in (`| (cd /; sh)`,
+  `| { cd /; sh; }`, `| if …; then sh; fi`, `f() { sh; }; … | f`) or `exec` gives a shell after it
+  (`exec 0< <(…); sh`), a shell's input or script from a descriptor (`bash <&3`,
+  `bash < /dev/fd/3`, `bash /dev/fd/3`), and code given to a shell's `-c` or to `eval` whose
+  command a variable or a substitution makes (`sh -c "$(…)"`, `eval "$CMD"`,
+  `eval "$(ssh-agent -s)"`). Code a line decodes for a shell (`… | base64 -d | sh`) the floor
+  refuses outright, for every worker, with no card. Other ways a line may run these commands or
+  feed a shell code are known limits, an open class, and may run with no card: what a launcher or
+  runner starts, now, later or elsewhere (`script -c`, `tmux`, `screen`, `watch`, `parallel :::`,
+  `flock -c`, `npx`, `nix-shell --run`, `sg … -c`, `launchctl`, `crontab`, `at -f`, Terminal's
+  `do script`), a script a shell runs from a file (`sh s.sh`, `source s.sh`, `bash -s < s.sh`),
+  other ways a line feeds a shell or gives it code (`sh -c sh`, xargs given a file,
+  `parallel < s.txt`, `BASH_ENV`, fish's `-C`), a shell it doesn't know by that name (`ksh93`,
+  `pwsh`, `nu`, a copy under another name), what an interpreter or an app does (`python3 -c`,
+  `perl -e`, `node -e`), code the line makes as it runs outside what a shell is fed (a command
+  named by `$(… | base64 -d)` in a line that names none of these programs, a JXA key computed
+  otherwise), and other programs that run commands as root (such as `runuser`, `gosu` or
+  `machinectl shell`). Without *Ask first* (yolo on) none of it asks.
 - *Ask first* reads the words of gh's `pr` and `issue` commands as the shell runs them (quoted, in
   `sh -c`, in any case), but a `gh api` write as it is written: one whose `api` is quoted or
   escaped (`gh "api" …`, `g\h api …`) or whose field is attached to its option (`-fname=x`) may run

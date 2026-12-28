@@ -2458,27 +2458,30 @@ system-level destructive commands, closing or reviewing PRs, changing issues, a 
 quoted `api` or an attached field is a known limit) or GitHub's MCP server; a merge by `gh pr merge`
 waits for you on the PR's *Ready to merge* card. The words of gh's `pr` and `issue` commands are
 read as the shell runs them, quoted or not (`gh pr "merge" 7`, since 0.1.81), and a program's name
-in any case, as macOS runs it (`GH pr merge 7`, `BASH <<< '…'`, since 0.1.81), and so is `sudo`:
-these commands, which run one as root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`,
-`su`, `run0`, `dzdo`, `please`, `systemd-run` but `--user`), and `osascript` asked for administrator
-privileges (`with administrator privileges`, `administrator privileges true`, JXA's
-`administratorPrivileges`, `«class badm»`), wait too (since 0.1.81; `which sudo` only names it), in
-the places [Known limits](../SECURITY.md#known-limits) lists: by its path or quoted, behind `env`,
-`nice` or `xargs`, as the word right after `find -exec`, in the script a shell it knows is given
-with `-c` (`bash -lc '…'`), in what `eval`, a trap or a substitution runs, or in code a shell is fed
-that it reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into
-it, `<(…)` of one, `at`'s input). So does code fed to a shell that it can't read, in the forms
-listed there, which may run `sudo`, its card saying so: from a file, a variable or another program
-(`cat s.sh | sh`, `bash <<< "$CMD"`, `source <(npm completion)`), what the line writes into `>(sh)`
-or to a coprocess shell, other escapes or a format `echo` or `printf` would make (`\x73`, `%s`), and
-code given to a shell's `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`,
-`eval "$CMD"`, `eval "$(ssh-agent -s)"`); `… | base64 -d | sh` the floor refuses outright. Other
-ways a line may run these commands or feed a shell code are known limits, an open class, and may run
-with no card: what a launcher or runner starts, now, later or elsewhere (`script -c`, `tmux`,
-`watch`, `flock -c`, `npx`, `at -f`), a script a shell runs from a file (`sh s.sh`,
-`bash -s < s.sh`), `sh -c sh`, xargs given a file, a shell it doesn't know by that name (`ksh93`),
-what an interpreter does, code the line makes as it runs outside what a shell is fed, and other
-programs that run commands as root (`runuser`, `gosu`)
+as macOS runs it, in any case and with the letters its file system folds (`GH pr merge 7`,
+`BASH <<< '…'`, `ſh -c '…'`, since 0.1.81), and so is `sudo`: these commands, which run one as root
+or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`,
+`systemd-run` but `--user`), and `osascript` asked for administrator privileges
+(`with administrator privileges`, `administrator privileges true`, JXA's `administratorPrivileges`,
+`«class badm»`), wait too (since 0.1.81; `which sudo` only names it), in the places
+[Known limits](../SECURITY.md#known-limits) lists: by its path or quoted, behind `env`, `nice` or
+`xargs`, as the word right after `find -exec`, in the script a shell it knows is given with `-c`
+(`bash -lc '…'`), in what `eval`, a trap or a substitution runs, or in code a shell is fed that it
+reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into it,
+`<(…)` of one, `at`'s input). So does code fed to a shell that it can't read, in the forms listed
+there, which may run `sudo`, its card saying so: from a file, a variable or another program
+(`cat s.sh | sh`, `bash <<< "$CMD"`, `source <(npm completion)`), what the line writes into `>(…)`
+or to a coprocess (`> >(true; sh)`, `coproc ( sh )`), what a pipe into a subshell, a group, a
+compound command or a function gives a shell further in (`| (cd /; sh)`, `| if …; then sh; fi`) or
+`exec` gives a shell after it, a descriptor (`bash <&3`, `bash /dev/fd/3`), other escapes or a
+format `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell's `-c` or to `eval`
+whose command the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`);
+`… | base64 -d | sh` the floor refuses outright. Other ways a line may run these commands or feed a
+shell code are known limits, an open class, and may run with no card: what a launcher or runner
+starts, now, later or elsewhere (`script -c`, `tmux`, `watch`, `flock -c`, `npx`, `at -f`), a script
+a shell runs from a file (`sh s.sh`, `bash -s < s.sh`), `sh -c sh`, xargs given a file, a shell it
+doesn't know by that name (`ksh93`), what an interpreter does, code the line makes as it runs
+outside what a shell is fed, and other programs that run commands as root (`runuser`, `gosu`)
 ([Known limits](../SECURITY.md#known-limits)).
 A worker's own work runs as the floor lets it (since 0.1.77): a force push of its own branch, a
 push to the default branch of a repository its tasks created, and closing a PR its tasks opened,
@@ -3092,12 +3095,15 @@ the model.
   the line's own text is read so, its `eval`, `sh -c`, a trap's code (`trap '…' EXIT`, wherever
   the shell may be as it exits) and substitutions too: a file it sources
   (`source .venv/bin/activate`), as a script it runs, is not. Quotes and backslashes in a command's
-  name are read through, and names in any case (macOS runs `GIT` as git). On Codex, ChatGPT's apps
-  are off and GitHub's MCP servers are made to ask. Its tiers (at once, one OK, never) are in [What
-  runs without asking](#what-runs-without-asking). It reads commands as text: a line it can't read
-  is refused as it is written where it names gh, a push, git's configuration or a credential (others
-  run, as a script does), but it is a best effort, not a sandbox, and an agent determined to evade
-  it can. What a command does through another program (`curl` to GitHub's API with a token, a
+  name are read through, and names as macOS finds them, in any case and with the letters its file
+  system folds (it runs `GIT` as git and `ſh` as sh; since 0.1.81 for the letters), so too the
+  program git runs for a command not its own (`git SUBTREE push` runs git-subtree) and your home
+  folder named by its path (`/USERS/…`). On Codex, ChatGPT's apps are off and GitHub's MCP servers
+  are made to ask. Its tiers (at once, one OK, never) are in
+  [What runs without asking](#what-runs-without-asking). It reads commands as text: a line it can't
+  read is refused as it is written where it names gh, a push, git's configuration or a credential
+  (others run, as a script does), but it is a best effort, not a sandbox, and an agent determined to
+  evade it can. What a command does through another program (`curl` to GitHub's API with a token, a
   script), or a Codex rule of yours that lets a command run unasked, is not read.
 - **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
   next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)

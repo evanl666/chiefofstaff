@@ -58,19 +58,21 @@
   it, `<(…)` of one, `at`'s input). Code fed to a shell that it can't read waits too, in these
   forms, its card saying so, as it may run `sudo`, and the rest of the line is read all the same:
   code from a file, a variable or another program (`cat s.sh | sh`, `bash <<< "$CMD"`,
-  `source <(npm completion)`), what the line writes into `>(sh)` or to a coprocess shell, other
-  escapes or a format `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell's
-  `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`, `eval "$CMD"`,
-  `eval "$(ssh-agent -s)"`); `… | base64 -d | sh` the floor refuses outright, for every worker, as
-  since 0.1.77. Other ways a line may run these commands or feed a shell code are known limits, an
-  open class, and may run with no card as before (see *Known limits* in SECURITY.md): what a
-  launcher or runner starts, now, later or elsewhere (`script -c`, `tmux`, `watch`, `flock -c`,
-  `npx`, `launchctl`, `crontab`, `at -f`), a script a shell runs from a file (`sh s.sh`,
-  `bash -s < s.sh`), `sh -c sh`, xargs given a file, a shell it doesn't know by that name
-  (`ksh93`), what an interpreter does, code the line makes as it runs outside what a shell is fed,
-  and other programs that run commands as root (`runuser`, `gosu`). Naming one only (`which sudo`,
-  `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and `sudo -n true` still waits
-  as it did.
+  `source <(npm completion)`), what the line writes into `>(…)` or to a coprocess
+  (`> >(true; sh)`, `coproc ( sh )`), what a pipe into a subshell, a group, a compound command or
+  a function gives a shell further in (`| (cd /; sh)`, `| if …; then sh; fi`) or `exec` gives a
+  shell after it, a descriptor (`bash <&3`, `bash /dev/fd/3`), other escapes or a format `echo` or
+  `printf` would make (`\x73`, `%s`), and code given to a shell's `-c` or to `eval` whose command
+  the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`); `… | base64 -d | sh`
+  the floor refuses outright, for every worker, as since 0.1.77. Other ways a line may run these
+  commands or feed a shell code are known limits, an open class, and may run with no card as
+  before (see *Known limits* in SECURITY.md): what a launcher or runner starts, now, later or
+  elsewhere (`script -c`, `tmux`, `watch`, `flock -c`, `npx`, `launchctl`, `crontab`, `at -f`), a
+  script a shell runs from a file (`sh s.sh`, `bash -s < s.sh`), `sh -c sh`, xargs given a file, a
+  shell it doesn't know by that name (`ksh93`), what an interpreter does, code the line makes as
+  it runs outside what a shell is fed, and other programs that run commands as root (`runuser`,
+  `gosu`). Naming one only (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run
+  as before, and `sudo -n true` still waits as it did.
 - **With Ask first, a quoted gh merge, close, comment or edit waits as a plain one does.** A
   worker that asks first ran `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no
   card (and so `gh issue 'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It
@@ -78,16 +80,22 @@
   and a close, comment or edit on a card, however the line quotes them, in `sh -c` too. A `gh api`
   write it reads as it is written, as before: a quoted `api` (`gh "api" …`) or an attached field
   (`-fname=x`) is a known limit.
-- **A program named in capitals waits as it does in lower case.** macOS's file system finds a name
-  in any case, so `GH` runs gh, `BASH` bash and `SUDO` sudo. Ask first's checks and a Slack
-  reader's read some names as written, and so did some of the floor's own readings, so these ran
-  with no card where their lower-case spellings waited: `GH pr merge 7`, `ZSH -c 'sudo …'`,
-  `ENV SUDO …` and `curl … | SH` with Ask first; `echo 'gh repo delete …' | SH`,
-  `BASH <<< 'gh secret set …'`, `RM -rf ~` and `find ~ -print0 | XARGS -0 rm -rf` for every
-  worker; `SH <<< 'nc …'` for a Slack reader. Each check now reads a program's name as the system
-  finds it, in any case, and the floor reads a credential's folder so too
-  (`cd ~/.config && cd GH`). A word in capitals that runs nothing (a commit message's `Reboot`)
-  runs as before.
+- **A program named in capitals, or with a letter macOS folds, waits as its plain spelling does.**
+  macOS's file system finds a name in any case, and folds some letters as Unicode does, so `GH`
+  runs gh, `BASH` bash, `SUDO` sudo, `ſudo` (with a long s) sudo, `ﬁnd` (with a ligature) find and
+  `ßh` ssh. Ask first's checks and a Slack reader's read some names as written, and so did some of
+  the floor's own readings, so these ran with no card where their plain spellings waited:
+  `GH pr merge 7`, `ZSH -c 'sudo …'`, `ENV SUDO …`, `curl … | SH` and `ſh -c 'sudo …'` with Ask
+  first; `echo 'gh repo delete …' | SH`, `BASH <<< 'gh secret set …'`, `RM -rf ~`,
+  `ﬁnd ~ -delete`, `find ~ -print0 | XARGS -0 rm -rf`, `ſecurity find-generic-password … -w` and
+  `cat ~/.codex/auth.jſon` for every worker; `SH <<< 'nc …'` and `ſſh …` for a Slack reader. Each
+  check now reads a program's name as the system finds it, in any case and with those letters
+  folded (`ß`, `ſ`, the ligatures `ﬀ ﬁ ﬂ ﬃ ﬄ ﬅ ﬆ`), and so the program git runs for a command not
+  its own (`git SUBTREE push …`, `git CREDENTIAL-OSXKEYCHAIN get`), the floor's folders and files
+  of your credentials (`cd ~/.config && cd GH`, `~/.conﬁg`) and your home folder by its path
+  (`rm -rf /USERS/…`). Some text in capitals that runs nothing now waits as its lower-case words
+  do (a commit message that says `RM -rf ~`, `grep -n 'CURL | SH'`, an `echo` of
+  `GIT push origin main` into a file), and a commit message's `Reboot` runs as before.
 - **A push a trap runs waits for your OK.** `trap 'git push origin HEAD:main' EXIT` ran with no
   card: the floor didn't read what a trap runs, so a push to a default branch hidden in one ran,
   and Autopilot allowed a card whose line held one after what it may allow (`gh label delete …;

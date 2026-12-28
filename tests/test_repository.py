@@ -91,6 +91,20 @@ def test_the_docs_links_land_where_they_point():
     assert not broken, broken
 
 
+def test_a_tables_code_keeps_its_bars_escaped():
+    """A `|` in a table's code span ends the cell on GitHub, which then draws the row shifted and
+    drops its last cell: SECURITY.md's floor row lost its "Holds when" to `env | grep '^PATH='`
+    (page QA's HC37-L1 on 0.1.81 RC4). Each is written `\\|`."""
+    bare = []
+    for doc in [*ROOT.glob("*.md"), *ROOT.glob("docs/*.md")]:
+        for number, line in enumerate(doc.read_text(encoding="utf-8").splitlines(), 1):
+            if line.lstrip().startswith("|"):
+                spans = re.findall(r"(`+)(.+?)\1", line)
+                if any(re.search(r"(?<!\\)\|", code) for _, code in spans):
+                    bare.append(f"{doc.name}:{number}")
+    assert not bare, bare
+
+
 def test_the_project_urls_are_https_as_pypi_takes_them():
     """0.1.78's upload was refused: PyPI takes only http(s) project URLs (a `Contact =
     "mailto:…"` got 400 "not a valid url"). The maintainer's email is in `maintainers`, shown on

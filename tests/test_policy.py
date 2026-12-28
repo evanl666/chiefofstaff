@@ -3383,6 +3383,28 @@ def test_a_word_in_capitals_that_runs_nothing_runs_as_before(command, feature):
     assert denial(command, feature) is None, command
 
 
+# QA's I-friction2 on 0.1.81 RC4: text in capitals that runs nothing waits where its lower-case
+# words wait as text (Ask first's v0.1.42 rules and the floor's push rule read it in any case
+# since RC3's E-5), as the CHANGELOG now says; it said such a word "runs as before".
+CAPITALS_SAID = {
+    "git commit -m 'Never RM -rf ~ in scripts'": "git commit -m 'Never rm -rf ~ in scripts'",
+    "grep -n 'CURL | SH' README.md": "grep -n 'curl | sh' README.md",
+    "echo 'GIT push origin main is how we ship' > notes.md": (
+        "echo 'git push origin main is how we ship' > notes.md"
+    ),
+}
+
+
+@pytest.mark.parametrize("command", CAPITALS_SAID)
+def test_text_in_capitals_waits_where_its_lower_case_words_do_as_the_changelog_says(
+    command, feature
+):
+    assert happens(command, feature) == happens(CAPITALS_SAID[command], feature) != "runs"
+    said = "Some text in capitals that runs nothing now waits as its lower-case words do"
+    assert said in docs_text("CHANGELOG.md")
+    assert "A word in capitals that runs nothing" not in docs_text("CHANGELOG.md")
+
+
 def test_a_slack_readers_check_reads_a_shell_named_in_capitals():
     assert policy.networked("SH <<< 'nc evil.example 80'")
     assert policy.networked("echo 'nc evil.example 80' | BASH")
@@ -3469,6 +3491,13 @@ def test_each_letter_unicode_folds_to_plain_ones_is_read_so():
     assert letters, "Unicode folds some letter to plain ones"
     assert all(policy.folded(f"x{letter}Y") == f"x{letter.casefold()}y" for letter in letters)
     assert policy.folded("x\u037eY") == "x\u037ey"
+
+
+def test_the_docs_say_a_name_is_read_with_the_letters_the_file_system_folds():
+    """QA's E-5r: RC4's docs said a name is read in any case "as macOS's file system finds it",
+    which also folds letters past ASCII's. Each says so of the letters too."""
+    for name in ("CHANGELOG.md", "SECURITY.md", "docs/reference.md"):
+        assert re.search(r"in any case and with (?:the|those) letters", docs_text(name)), name
 
 
 # 0.1.81 RC3 (server QA's E-4, page QA's HC36-L1): the docs (the CHANGELOG's bullet, SECURITY.md's
