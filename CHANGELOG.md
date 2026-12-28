@@ -1,67 +1,7 @@
 # Changelog
 
-## 0.1.81 (unreleased)
+## 0.1.81 (2026-12-28)
 
-- **A Claude worker whose first answer is slow is no longer stopped as stuck.** When Claude took
-  more than 90 seconds to start answering a worker's message (a busy model, or a gateway that
-  holds an answer until it is whole), Chief of Staff could stop a healthy worker as one that never
-  started on it, saying "Copilot took the message but never started on it…". It happened most to
-  a worker working in a folder with a CLAUDE.md. Now, while Claude says its request is with the
-  model, the worker waits for the answer, for up to 30 minutes; if none comes by then, it stops
-  and says so. A message an agent never starts on is still caught after 90 seconds, and what the
-  worker says names that agent: Claude or Codex, not Copilot.
-- **A push a trap runs waits for your OK.** `trap 'git push origin HEAD:main' EXIT` ran with no
-  card: the floor didn't read what a trap runs, so a push to a default branch hidden in one ran,
-  and Autopilot allowed a card whose line held one after what it may allow (`gh label delete …;
-  trap '…push…' EXIT`). What a trap runs is now read as commands the line runs, by the floor and
-  every check, as `eval` and `sh -c` are, wherever the shell may be as it exits. Traps of
-  ordinary work (`trap 'rm -f tmp' EXIT`) run as before.
-- **With Ask first, a quoted gh command waits as a plain one does.** A worker that asks first ran
-  `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no card (and so `gh issue
-  'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted
-  too, as the floor does, so a merge waits on the PR's *Ready to merge* card and a close, comment
-  or edit on a card, however the line quotes them, in `sh -c` too.
-- **With Ask first, `sudo` waits in more of the ways a line runs it, and so does a shell fed code
-  it can't read.** Ask first matched `sudo` in a line's text, so `sh -c 'sudo …'`,
-  `/usr/bin/sudo …` and `doas …` ran with no card. It now reads the line as the floor does: a
-  command run as root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`,
-  `dzdo`, `please`, `systemd-run` but `--user`), by its path or quoted, inside `sh -c`, `eval`, a
-  trap or a substitution, behind `env`, `nice` or `xargs`, after `find -exec`, or in code the line
-  feeds a shell, read as a line of its own (a here-string, a heredoc, what one `echo` or `printf`
-  pipes into it, `<(…)` of one, `at`'s input), and `osascript` asked for administrator privileges
-  (`with administrator privileges`, `administrator privileges true`, JXA's
-  `administratorPrivileges`, `«class badm»`), waits for your OK on a card. A shell fed code it
-  can't read whole waits too, its card saying so, as it may run `sudo`, and the rest of the line
-  is read all the same: code from a file, a variable or another program (`cat s.sh | sh`,
-  `bash <<< "$CMD"`, `… | base64 -d | sh`, `source <(npm completion)`), other escapes or a format
-  `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell or `eval` whose command
-  the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). Not read, so they may
-  run with no card as before (see *Known limits* in SECURITY.md): what a launcher starts later or
-  elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell
-  runs from a file (`sh s.sh`, `bash -s < s.sh`), what an interpreter does, code the line makes as
-  it runs outside what a shell is fed, and other programs that run commands as root. Naming one
-  only (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and
-  `sudo -n true` still waits as it did.
-- **Deleting a comment waits for your OK, unless the worker's own task posted it.** A worker acts
-  as your GitHub account, and `gh api -X DELETE repos/…/issues/comments/…` ran at once, so it could
-  delete your comments or anyone's. Deleting a comment (an issue's or a PR's, a review comment, a
-  commit's; by gh api, GraphQL's `deleteIssueComment` or `deletePullRequestReviewComment`, or gh's
-  `--delete-last`, which deletes the account's last one) now waits on a card that only you can
-  allow, as what goes out in your voice. A comment the worker's task posted itself, as the gh that
-  posted it printed it (`gh pr comment`'s link, gh api's answer), it still deletes at once.
-  Reactions and Actions variables run as before.
-- **A card names everything its line waits for.** A card named only the first thing its command
-  waited for: a worker that asks first and ran `gh label delete … && gh pr merge 7 …` got a card
-  for the label alone, and *While you were away* named the label's command, set aside for the
-  merge's kind; a Slack reader's `git config remote.origin.url … && git push origin HEAD` on its
-  default branch named the push alone, not the remote it pointed elsewhere first. A card now
-  names each thing its line waits for, from the floor and from *Ask first*, and the parts that
-  hold them (the whole line where *Ask first* holds more of it), and a push's card names a remote
-  the line points elsewhere first. *While you were away* names the same command and each kind of
-  yours it holds. What runs on your OK is unchanged.
-- **A Claude worker's model menu names models as Settings does.** It said *Claude Code's default
-  (now claude-opus-5-5)*; it says *(now Opus 5.5)*, the name Claude gives that model, else its
-  family and version, as Settings and the credits card do.
 - **A worker that reads Slack now asks before a send started through a launcher or a runner,
   or set up to run later.** 0.1.80's network check read the commands a line runs itself, behind
   a few wrappers (`env`, `sudo`, `xargs`, `timeout`…), and in `sh -c`, `eval`, `find -exec`, a
@@ -87,6 +27,66 @@
   interpreter, a script the worker wrote or an app does on its own (see *Known limits* in
   `SECURITY.md`). Workers that don't read Slack, and the checks every worker gets, are
   unchanged. Not yet on Codex.
+- **A card names everything its line waits for.** A card named only the first thing its command
+  waited for: a worker that asks first and ran `gh label delete … && gh pr merge 7 …` got a card
+  for the label alone, and *While you were away* named the label's command, set aside for the
+  merge's kind; a Slack reader's `git config remote.origin.url … && git push origin HEAD` on its
+  default branch named the push alone, not the remote it pointed elsewhere first. A card now
+  names each thing its line waits for, from the floor and from *Ask first*, and the parts that
+  hold them (the whole line where *Ask first* holds more of it), and a push's card names a remote
+  the line points elsewhere first. *While you were away* names the same command and each kind of
+  yours it holds. What runs on your OK is unchanged.
+- **Deleting a comment waits for your OK, unless the worker's own task posted it.** A worker acts
+  as your GitHub account, and `gh api -X DELETE repos/…/issues/comments/…` ran at once, so it could
+  delete your comments or anyone's. Deleting a comment (an issue's or a PR's, a review comment, a
+  commit's; by gh api, GraphQL's `deleteIssueComment` or `deletePullRequestReviewComment`, or gh's
+  `--delete-last`, which deletes the account's last one) now waits on a card that only you can
+  allow, as what goes out in your voice. A comment the worker's task posted itself, as the gh that
+  posted it printed it (`gh pr comment`'s link, gh api's answer), it still deletes at once.
+  Reactions and Actions variables run as before.
+- **With Ask first, `sudo` waits in more of the ways a line runs it, and so does a shell fed code
+  it can't read.** Ask first matched `sudo` in a line's text, so `sh -c 'sudo …'`,
+  `/usr/bin/sudo …` and `doas …` ran with no card. It now reads the line as the floor does: a
+  command run as root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`,
+  `dzdo`, `please`, `systemd-run` but `--user`), by its path or quoted, inside `sh -c`, `eval`, a
+  trap or a substitution, behind `env`, `nice` or `xargs`, after `find -exec`, or in code the line
+  feeds a shell, read as a line of its own (a here-string, a heredoc, what one `echo` or `printf`
+  pipes into it, `<(…)` of one, `at`'s input), and `osascript` asked for administrator privileges
+  (`with administrator privileges`, `administrator privileges true`, JXA's
+  `administratorPrivileges`, `«class badm»`), waits for your OK on a card. A shell fed code it
+  can't read whole waits too, its card saying so, as it may run `sudo`, and the rest of the line
+  is read all the same: code from a file, a variable or another program (`cat s.sh | sh`,
+  `bash <<< "$CMD"`, `… | base64 -d | sh`, `source <(npm completion)`), other escapes or a format
+  `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell or `eval` whose command
+  the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). Not read, so they may
+  run with no card as before (see *Known limits* in SECURITY.md): what a launcher starts later or
+  elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell
+  runs from a file (`sh s.sh`, `bash -s < s.sh`), what an interpreter does, code the line makes as
+  it runs outside what a shell is fed, and other programs that run commands as root. Naming one
+  only (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and
+  `sudo -n true` still waits as it did.
+- **With Ask first, a quoted gh command waits as a plain one does.** A worker that asks first ran
+  `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no card (and so `gh issue
+  'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted
+  too, as the floor does, so a merge waits on the PR's *Ready to merge* card and a close, comment
+  or edit on a card, however the line quotes them, in `sh -c` too.
+- **A push a trap runs waits for your OK.** `trap 'git push origin HEAD:main' EXIT` ran with no
+  card: the floor didn't read what a trap runs, so a push to a default branch hidden in one ran,
+  and Autopilot allowed a card whose line held one after what it may allow (`gh label delete …;
+  trap '…push…' EXIT`). What a trap runs is now read as commands the line runs, by the floor and
+  every check, as `eval` and `sh -c` are, wherever the shell may be as it exits. Traps of
+  ordinary work (`trap 'rm -f tmp' EXIT`) run as before.
+- **A Claude worker whose first answer is slow is no longer stopped as stuck.** When Claude took
+  more than 90 seconds to start answering a worker's message (a busy model, or a gateway that
+  holds an answer until it is whole), Chief of Staff could stop a healthy worker as one that never
+  started on it, saying "Copilot took the message but never started on it…". It happened most to
+  a worker working in a folder with a CLAUDE.md. Now, while Claude says its request is with the
+  model, the worker waits for the answer, for up to 30 minutes; if none comes by then, it stops
+  and says so. A message an agent never starts on is still caught after 90 seconds, and what the
+  worker says names that agent: Claude or Codex, not Copilot.
+- **A Claude worker's model menu names models as Settings does.** It said *Claude Code's default
+  (now claude-opus-5-5)*; it says *(now Opus 5.5)*, the name Claude gives that model, else its
+  family and version, as Settings and the credits card do.
 
 ## 0.1.80 (2026-12-26)
 
