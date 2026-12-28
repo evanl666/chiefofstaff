@@ -8551,10 +8551,12 @@ def codes_fed(command: str) -> Fed | None:
         process = opens and following is not None and following[0].startswith("(")
         if process and (name in {"source", "."} or name in FED_SHELLS):
             inner = []
-            # (Read in place, not copied: a copy of the rest at each made a line of them square.)
+            # (Read in place, not copied: a copy of the rest at each made a line of them square.
+            # Only to its second command, all that's asked (one command's, or more): read on to
+            # the innermost `)` at each of a nest of them, it was square again, QA's P-1 on RC3.)
             for at in range(index + 1, len(commands)):
                 later_joiner, later = commands[at]
-                if later_joiner.startswith(")"):
+                if later_joiner.startswith(")") or len(inner) == 2:
                     break
                 inner.append(later)
             text = printed(inner[0]) if len(inner) == 1 else None

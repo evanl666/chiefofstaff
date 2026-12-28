@@ -1014,6 +1014,14 @@ LINE_SHAPES = {
     "an option of c's, then a dot, in a line naming a variable": lambda n: (
         "$X -" + "c" * (n - 5) + "."
     ),
+    # (0.1.81 RC3, QA's P-1: a process substitution a shell runs or sources, one in another, each
+    # read for its commands on to the innermost one's `)`, again at each: the nest's square.)
+    "process substitutions sourced, one in another": lambda n: (
+        ". <(" * ((n - 7) // 5) + "echo ls" + ")" * ((n - 7) // 5)
+    ),
+    "process substitutions a shell runs, one in another": lambda n: (
+        "sh <(" * ((n - 7) // 6) + "echo ls" + ")" * ((n - 7) // 6)
+    ),
     # (HC7-1's: the parts of a line that wait for the owner's OK, read for its card.)
     "words, then what waits for the OK": lambda n: (
         "echo " + repeated("ab ", n - 37) + "; gh repo delete acme/prod --yes"
