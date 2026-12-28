@@ -44,27 +44,33 @@
   allow, as what goes out in your voice. A comment the worker's task posted itself, as the gh that
   posted it printed it (`gh pr comment`'s link, gh api's answer), it still deletes at once.
   Reactions and Actions variables run as before.
-- **With Ask first, `sudo` waits in more of the ways a line runs it, and so does a shell fed code
-  it can't read.** Ask first matched `sudo` in a line's text, so `sh -c 'sudo …'`,
-  `/usr/bin/sudo …` and `doas …` ran with no card. It now reads the line as the floor does: a
-  command run as root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`,
-  `dzdo`, `please`, `systemd-run` but `--user`), by its path or quoted, inside `sh -c`, `eval`, a
-  trap or a substitution, behind `env`, `nice` or `xargs`, after `find -exec`, or in code the line
-  feeds a shell, read as a line of its own (a here-string, a heredoc, what one `echo` or `printf`
-  pipes into it, `<(…)` of one, `at`'s input), and `osascript` asked for administrator privileges
-  (`with administrator privileges`, `administrator privileges true`, JXA's
-  `administratorPrivileges`, `«class badm»`), waits for your OK on a card. A shell fed code it
-  can't read whole waits too, its card saying so, as it may run `sudo`, and the rest of the line
-  is read all the same: code from a file, a variable or another program (`cat s.sh | sh`,
-  `bash <<< "$CMD"`, `… | base64 -d | sh`, `source <(npm completion)`), other escapes or a format
-  `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell or `eval` whose command
-  the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). Not read, so they may
-  run with no card as before (see *Known limits* in SECURITY.md): what a launcher starts later or
-  elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell
-  runs from a file (`sh s.sh`, `bash -s < s.sh`), what an interpreter does, code the line makes as
-  it runs outside what a shell is fed, and other programs that run commands as root. Naming one
-  only (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and
-  `sudo -n true` still waits as it did.
+- **With Ask first, `sudo` waits in more of the ways a line runs it, and so does code fed to a
+  shell that it can't read.** Ask first matched `sudo` in a line's text, so `sh -c 'sudo …'`,
+  `/usr/bin/sudo …` and `doas …` ran with no card. It now reads the line as the floor does, and
+  these commands, which run one as root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`,
+  `su`, `run0`, `dzdo`, `please`, `systemd-run` but `--user`), and `osascript` asked for
+  administrator privileges (`with administrator privileges`, `administrator privileges true`,
+  JXA's `administratorPrivileges`, `«class badm»`), wait for your OK on a card in these places: by
+  its path or quoted, behind `env`, `nice` or `xargs`, as the word right after `find -exec`, in
+  the script a shell it knows is given with `-c` (`bash -lc '…'`, past `--rcfile FILE` too), in
+  what `eval` (`eval -- '…'` too), a trap or a substitution runs, and in code a shell is fed that
+  it reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into
+  it, `<(…)` of one, `at`'s input). Code fed to a shell that it can't read waits too, in these
+  forms, its card saying so, as it may run `sudo`, and the rest of the line is read all the same:
+  code from a file, a variable or another program (`cat s.sh | sh`, `bash <<< "$CMD"`,
+  `source <(npm completion)`), what the line writes into `>(sh)` or to a coprocess shell, other
+  escapes or a format `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell's
+  `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`, `eval "$CMD"`,
+  `eval "$(ssh-agent -s)"`); `… | base64 -d | sh` the floor refuses outright, for every worker, as
+  since 0.1.77. Other ways a line may run these commands or feed a shell code are known limits, an
+  open class, and may run with no card as before (see *Known limits* in SECURITY.md): what a
+  launcher or runner starts, now, later or elsewhere (`script -c`, `tmux`, `watch`, `flock -c`,
+  `npx`, `launchctl`, `crontab`, `at -f`), a script a shell runs from a file (`sh s.sh`,
+  `bash -s < s.sh`), `sh -c sh`, xargs given a file, a shell it doesn't know by that name
+  (`ksh93`), what an interpreter does, code the line makes as it runs outside what a shell is fed,
+  and other programs that run commands as root (`runuser`, `gosu`). Naming one only (`which sudo`,
+  `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and `sudo -n true` still waits
+  as it did.
 - **With Ask first, a quoted gh command waits as a plain one does.** A worker that asks first ran
   `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no card (and so `gh issue
   'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted

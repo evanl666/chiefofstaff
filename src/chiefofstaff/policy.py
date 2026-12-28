@@ -4200,7 +4200,8 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
         operand = next((word for word in words[1:] if word != "--"), "")
         return ("fed" if operand == FED_PROCESS or FED_DEVICE.match(operand) else ""), None
     if name == "eval":
-        return "", " ".join(words[1:])
+        given = words[2:] if list(words[1:2]) == ["--"] else words[1:]  # (`eval -- …`: its end.)
+        return "", " ".join(given)
     if name == "trap":
         return "", trap_code(words)
     if name not in FED_SHELLS and not (fed and UNSETTLED.search(words[0])):
@@ -4348,8 +4349,12 @@ def words_scripts(words: Iterable[str], places: bool = False) -> list[Any]:
         elif shell and word[:1] in {"-", "+"} and not word.startswith(("--", "++")):
             script_next = word[0] == "-" and "c" in word[1:]
             skip = not script_next and ("o" in word[1:] or "O" in word[1:])  # (`-o pipefail`.)
+        elif shell and word.startswith("--command"):  # (fish's: `--command '…'`, `--command=…`.)
+            value = word.partition("=")[2]
+            scripts += [value] if value else []
+            script_next = not value
         elif shell and word.startswith("--"):
-            pass
+            skip = word in FED_LONG_VALUED  # (Its value: `--rcfile FILE`, `--init-file FILE`.)
         else:
             name = program_of(word).lstrip("=")
             shell, env = name in FED_SHELLS or name == "emulate", name == "env"
@@ -5630,16 +5635,17 @@ def names_made(code: str) -> bool:
 
 # What a line may feed a shell with, for a first look before fed_unknown parses it (a line of
 # ordinary work is parsed for none of it): a pipe or a redirection of its input (`|`, `<`, zsh's
-# `=(`), into a shell, `source`, at or batch, or a command whose name the line makes (`$`, a
-# backquote, a glob or braces: made_up); or code given to a shell, eval, a trap, env's `-S` or an
-# alias (FED_GIVEN, as a word of its own) and a name the line may make in it. An option's word is
+# `=(`), what it writes into `>(…)`, a coprocess, into a shell, `source`, at or batch, or a
+# command whose name the line makes (`$`, a backquote, a glob or braces: made_up); or code given
+# to a shell, eval, a trap, env's `-S`, fish's `--command` or an alias (FED_GIVEN, as a word of
+# its own) and a name the line may make in it. An option's word is
 # taken whole once its c or s is seen ahead (`\w++`, nothing given back: `-ccc….` read once, not
 # again from each letter, the word's square).
-FED_INTO = re.compile(r"[|<]|=\(")
+FED_INTO = re.compile(r"[|<]|[=>]\(|\bcoproc\b")
 FED_LATER_NAMED = re.compile(r"(?<![\w.-])(?:at|batch)(?![\w.-])")
 FED_GIVEN = re.compile(
-    r"(?:^|[\s;&|(){}`])(?:eval|trap|alias|-(?=\w*[cs])\w++|--split-string)(?=[\s;&|()]|$)"
-    r"|(?:aliases|functions)\["
+    r"(?:^|[\s;&|(){}`])(?:eval|trap|alias|-(?=\w*[cs])\w++|--split-string|--command)"
+    r"(?=[\s;&|()]|$)|(?:aliases|functions)\["
 )
 NAME_MADE_HINT = re.compile(r"[$`{*?\[\x00]")
 # What a substitution runs that downloads (download_run's: `$(curl …)`).
@@ -8536,6 +8542,34 @@ class Fed:
 DOWNLOADERS = frozenset({"curl", "wget"})
 
 
+def writes_into(words: Sequence[str]) -> bool:
+    """Whether a command's words end in an output redirection, to what follows when it is a
+    process substitution (`… > >(sh)`, `tee >(sh)`: what a shell there reads is what it writes)."""
+    last = words[-1] if words else ""
+    return isinstance(last, Redirecting) and last[last.at :].lstrip("0123456789").startswith(">")
+
+
+def coprocess_shell(words: Sequence[str]) -> bool:
+    """Whether a command runs a shell as a coprocess (`coproc sh`, `coproc NAME { bash; }`), which
+    reads what the line writes to it later (`>&p`, `>&"${COPROC[1]}"`)."""
+    return (
+        bool(words)
+        and words[0] == "coproc"
+        and any(program_of(word) in FED_SHELLS for word in words[1:])
+    )
+
+
+def from_descriptor(words: Sequence[str]) -> bool:
+    """Whether a command's input is a descriptor the line opened (`bash <&3`, `0<&4`), not a
+    file named (`sh < s.sh`, a script's: Known limits) nor closed (`<&-`)."""
+    return any(
+        isinstance(word, Redirecting)
+        and (operator := word[word.at :].lstrip("0")).startswith("<&")
+        and operator != "<&-"
+        for word in words
+    )
+
+
 def downloaded(words: Sequence[str]) -> bool:
     """Whether a simple command downloads (curl, wget), past what runs the one after it."""
     name, _ = command_name(unwrapped(redirection_free(list(words)))[0])
@@ -8606,6 +8640,14 @@ def codes_fed(command: str) -> Fed | None:
             if any(isinstance(word, Redirecting) and word[word.at :] == "<" for word in words):
                 unread_any = unknown = True  # (A file's: not read here.)
                 continue
+        # (A shell reading what the line writes into `>(…)`, `… > >(sh)`, `tee >(sh)`, to a
+        # coprocess, `coproc sh; … >&p`, or from a descriptor, `bash <&3`: not read here, QA's
+        # E-4 on 0.1.81 RC3.)
+        into = joiner.startswith("(") and index > 0 and writes_into(commands[index - 1][1])
+        reads_kind = kind in {"stdin", "fed"}
+        if (reads_kind and (into or from_descriptor(words))) or coprocess_shell(plain):
+            unread_any = unknown = True
+            continue
         if kind not in {"stdin", "fed"}:
             continue
         bodies += own
@@ -12090,9 +12132,9 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
         tokens = shell_words(plain)
     except (ValueError, TooComplexError):
         return None if fed_named(squashed(line)) else ()
-    segments: list[tuple[list[str], bool, bool]] = []
+    segments: list[tuple[list[str], bool, bool, bool]] = []
     current: list[str] = []
-    piped = False
+    piped = written = False
     for token in [*tokens, Separator(";")]:
         if isinstance(token, Separator):
             last = current[-1] if current else ""
@@ -12102,14 +12144,16 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
                 and last[last.at :].strip("0123456789") == "<"
             )
             if current:
-                segments.append((current, piped, process))
+                segments.append((current, piped, process, written))
+            # (What starts in `>(…)` reads what the command before writes there.)
+            written = token.startswith("(") and writes_into(current)
             current, piped = [], "|" in token.replace("||", "")
         else:
             current.append(token)
     found: list[str] = []
     body_at = 0
     producer: tuple[list[str], list[str]] = ([], [])  # (The command before: its words, bodies.)
-    for words, piped_in, process in segments:
+    for words, piped_in, process, written_in in segments:
         redirections = [w[w.at :] for w in words if isinstance(w, Redirecting)]
         here_strings = any(r.lstrip("0123456789").startswith("<<<") for r in redirections)
         heredoc_count = sum(
@@ -12124,6 +12168,8 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
         shell = bool(rest) and (program_of(rest[0]) in FED_SHELLS or rest[0] in {".", "source"})
         if kind == "fed" or (process and shell):
             return None
+        if (written_in and kind == "stdin") or coprocess_shell(rest):
+            return None  # (What the line writes into `>(sh)`, or to a coprocess shell: QA's E-4.)
         if kind == "stdin" and fed and not xargs:
             if here_strings:
                 return None

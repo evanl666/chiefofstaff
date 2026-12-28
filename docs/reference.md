@@ -2456,21 +2456,28 @@ closing or reviewing PRs, changing issues, any write through `gh api` (its card 
 endpoint, `POST repos/<owner>/<repo>/labels`) or GitHub's MCP server; any merge waits for you on the
 PR's *Ready to merge* card. gh's words are read as the shell runs them, quoted or not
 (`gh pr "merge" 7`, since 0.1.81), and a program's name in any case, as macOS runs it
-(`GH pr merge 7`, `BASH <<< '…'`, since 0.1.81), and so is `sudo`: a command run as root or as
-another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`, `systemd-run`
-but `--user`; by its path, inside `sh -c`, `eval`, a trap or a substitution, behind a wrapper such
-as `env` or `xargs`, after `find -exec`, or in code the line feeds a shell, read as a line of its
-own: a here-string, a heredoc, what one `echo` or `printf` pipes into it, `<(…)` of one, `at`'s
-input) and `osascript` asked for administrator privileges (`with administrator privileges`,
-`administrator privileges true`, JXA's `administratorPrivileges`, `«class badm»`) wait too (since
-0.1.81; `which sudo` only names it). So does a shell fed code it can't read whole, which may run
-`sudo`, its card saying so: code from a file, a variable or another program (`cat s.sh | sh`,
-`bash <<< "$CMD"`, `… | base64 -d | sh`, `source <(npm completion)`), other escapes or a format
-`echo` or `printf` would make (`\x73`, `%s`), and code given to a shell or `eval` whose command the
-line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). What a launcher starts later
-or elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell runs
-from a file (`sh s.sh`, `bash -s < s.sh`) and what an interpreter does aren't read, and may run with
-no card ([Known limits](../SECURITY.md#known-limits)).
+(`GH pr merge 7`, `BASH <<< '…'`, since 0.1.81), and so is `sudo`: these commands, which run one as
+root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`,
+`systemd-run` but `--user`), and `osascript` asked for administrator privileges
+(`with administrator privileges`, `administrator privileges true`, JXA's `administratorPrivileges`,
+`«class badm»`), wait too (since 0.1.81; `which sudo` only names it), in the places
+[Known limits](../SECURITY.md#known-limits) lists: by its path or quoted, behind `env`, `nice` or
+`xargs`, as the word right after `find -exec`, in the script a shell it knows is given with `-c`
+(`bash -lc '…'`), in what `eval`, a trap or a substitution runs, or in code a shell is fed that it
+reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into it,
+`<(…)` of one, `at`'s input). So does code fed to a shell that it can't read, in the forms listed
+there, which may run `sudo`, its card saying so: from a file, a variable or another program
+(`cat s.sh | sh`, `bash <<< "$CMD"`, `source <(npm completion)`), what the line writes into `>(sh)`
+or to a coprocess shell, other escapes or a format `echo` or `printf` would make (`\x73`, `%s`), and
+code given to a shell's `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`,
+`eval "$CMD"`, `eval "$(ssh-agent -s)"`); `… | base64 -d | sh` the floor refuses outright. Other
+ways a line may run these commands or feed a shell code are known limits, an open class, and may run
+with no card: what a launcher or runner starts, now, later or elsewhere (`script -c`, `tmux`,
+`watch`, `flock -c`, `npx`, `at -f`), a script a shell runs from a file (`sh s.sh`,
+`bash -s < s.sh`), `sh -c sh`, xargs given a file, a shell it doesn't know by that name (`ksh93`),
+what an interpreter does, code the line makes as it runs outside what a shell is fed, and other
+programs that run commands as root (`runuser`, `gosu`)
+([Known limits](../SECURITY.md#known-limits)).
 A worker's own work runs as the floor lets it (since 0.1.77): a force push of its own branch, a
 push to the default branch of a repository its tasks created, and closing a PR its tasks opened,
 or a PR or an issue of a repository they created, named plainly (its URL, its number with
@@ -3145,14 +3152,17 @@ the model.
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for workers
   that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
   the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
-  `sudo` and its kin where the line runs them itself (`sh -c 'sudo …'`, `/usr/bin/sudo`,
-  `echo 'sudo …' | sh`, `doas`, `su`, `pkexec`; and a shell fed code it can't read, which may run
-  `sudo`, such as `cat s.sh | sh` or `sh -c "$(…)"`; not yet what a launcher such as `script -c` or
-  `tmux` starts later, or a script a shell runs from a file), a download a shell runs (`curl | sh`,
-  `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes but closing its own PRs and issues for
-  your OK on a card, file edits outside a worker's folders through its agent's edit tool too (that
-  very write, once: Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by
-  default since 0.1.18, as your own agent sessions usually run.
+  `sudo` and its kin where the line runs them in the ways
+  [Known limits](../SECURITY.md#known-limits) lists (`sh -c 'sudo …'`, `/usr/bin/sudo`, `SUDO`,
+  `echo 'sudo …' | sh`, `doas`, `su`, `pkexec`; and code fed to a shell that it can't read, in the
+  forms listed there, which may run `sudo`: `cat s.sh | sh`, `sh -c "$(…)"`; `… | base64 -d | sh`
+  the floor refuses outright; other ways, an open class, such as what a launcher or runner starts, a
+  script a shell runs from a file, `sh -c sh` or a shell it doesn't know, may run with no card), a
+  download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes but
+  closing its own PRs and issues for your OK on a card, file edits outside a worker's folders
+  through its agent's edit tool too (that very write, once: Chief of Staff's check, plus Copilot's
+  own, a best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually
+  run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or
