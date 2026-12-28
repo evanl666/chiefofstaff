@@ -355,7 +355,8 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   branch on GitHub too. Your *Allow once* lets that exact command run once: approve the command the
   card shows, not what the worker says it does.
 - *Ask first*'s check of what runs as root or as another user reads the line as the shell runs it,
-  for `sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`, `systemd-run` (but
+  a program's name in any case, as macOS's file system finds it (`SUDO`, `BASH`; since 0.1.81), for
+  `sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`, `systemd-run` (but
   `--user`) and `osascript` asked for administrator privileges (`with administrator privileges`,
   `administrator privileges true`, JXA's `administratorPrivileges`, also put together as
   `"administrator" + "Privileges"`, AppleScript's raw `«class badm»`). It reads the code a line

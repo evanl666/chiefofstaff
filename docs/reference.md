@@ -2455,12 +2455,13 @@ card: a force push or a push to the default branch, `sudo`, system-level destruc
 closing or reviewing PRs, changing issues, any write through `gh api` (its card shows the method and
 endpoint, `POST repos/<owner>/<repo>/labels`) or GitHub's MCP server; any merge waits for you on the
 PR's *Ready to merge* card. gh's words are read as the shell runs them, quoted or not
-(`gh pr "merge" 7`, since 0.1.81), and so is `sudo`: a command run as root or as another user
-(`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`, `systemd-run` but `--user`;
-by its path, inside `sh -c`, `eval`, a trap or a substitution, behind a wrapper such as `env` or
-`xargs`, after `find -exec`, or in code the line feeds a shell, read as a line of its own: a
-here-string, a heredoc, what one `echo` or `printf` pipes into it, `<(…)` of one, `at`'s input) and
-`osascript` asked for administrator privileges (`with administrator privileges`,
+(`gh pr "merge" 7`, since 0.1.81), and a program's name in any case, as macOS runs it
+(`GH pr merge 7`, `BASH <<< '…'`, since 0.1.81), and so is `sudo`: a command run as root or as
+another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`, `systemd-run`
+but `--user`; by its path, inside `sh -c`, `eval`, a trap or a substitution, behind a wrapper such
+as `env` or `xargs`, after `find -exec`, or in code the line feeds a shell, read as a line of its
+own: a here-string, a heredoc, what one `echo` or `printf` pipes into it, `<(…)` of one, `at`'s
+input) and `osascript` asked for administrator privileges (`with administrator privileges`,
 `administrator privileges true`, JXA's `administratorPrivileges`, `«class badm»`) wait too (since
 0.1.81; `which sudo` only names it). So does a shell fed code it can't read whole, which may run
 `sudo`, its card saying so: code from a file, a variable or another program (`cat s.sh | sh`,

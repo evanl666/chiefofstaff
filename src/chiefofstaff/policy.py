@@ -91,18 +91,20 @@ KEYWORDS = frozenset(
 SEPARATORS = ";&|()`\n"
 # The rule v0.1.42 shipped, kept as a floor: a push it saw forcing, or naming main or master,
 # is refused whatever the reading below makes of the line (it never refuses less). Each is
-# tried once for each stretch of a line up to a separator (floor_force, floor_default).
-FLOOR_FORCE = re.compile(r"\bgit\s+push\b[^;&|\n]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)")
-FLOOR_DEFAULT = re.compile(r"\bgit\s+push\b[^;&|\n]*[\s:](main|master)(\s|$)")
+# tried once for each stretch of a line up to a separator (floor_force, floor_default). git's
+# name in any case, as macOS's file system finds it (`GIT push -f …`, a launcher's `flock -c 'GIT
+# push …'`: QA's E-5 on 0.1.81 RC3); its command and options as git reads them.
+FLOOR_FORCE = re.compile(r"\b(?i:git)\s+push\b[^;&|\n]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)")
+FLOOR_DEFAULT = re.compile(r"\b(?i:git)\s+push\b[^;&|\n]*[\s:](main|master)(\s|$)")
 # A push's words that delete or prune branches, mirror, or hand push options (Push.rewrites).
 FLOOR_REWRITE = re.compile(
-    r"\bgit\s+push\b[^;&|\n]*(\s--delete\b|\s-[a-z]*d[a-z]*\b|\s\+?:[^\s:]|\s--prune\b"
+    r"\b(?i:git)\s+push\b[^;&|\n]*(\s--delete\b|\s-[a-z]*d[a-z]*\b|\s\+?:[^\s:]|\s--prune\b"
     r"|\s--mirror\b|\s-[a-z]*o|\s--push-option)"
 )
-GIT_PUSH_WORDS = re.compile(r"\bgit\s+push\b")
+GIT_PUSH_WORDS = re.compile(r"\b(?i:git)\s+push\b")
 FLOOR_ENDS = re.compile(r"[;&|\n]")
 # A loose `git … push`, for text the shell would not parse (an unclosed quote): its words.
-GIT_WORD = re.compile(r"\bgit\b")
+GIT_WORD = re.compile(r"\bgit\b", re.IGNORECASE)
 PUSH_WORD = re.compile(r"\b(?:push|send-pack)\b")
 # How long a command line may be to be checked at all: a longer one is refused, saying so,
 # before any rule reads it (under Ask first, where these rules apply). Every rule reads a line
@@ -2280,7 +2282,10 @@ def loose_pushes(command: str, cwd: str) -> list[Push]:
             gits = gits or bool(git)
             continue
         gits, rest = True, stretch[push.end() :].split()
-        runs_it = set(re.findall(r"[\w.+-]+", stretch[: git.start()] if git else ""))
+        # (Their names in any case, as the system finds them: `XARGS git push`.)
+        runs_it = {
+            word.lower() for word in re.findall(r"[\w.+-]+", stretch[: git.start()] if git else "")
+        }
         if (
             not git
             or stretch[git.end() : push.start()].strip()
@@ -3118,12 +3123,13 @@ def read_command(words: list[str], index: int, line: Line) -> str:
     local: dict[str, str] = {}
     folder, feeds, found = line.folder, "", False
     first = words[0] if words else ""
-    plain = PLAIN_NAME.fullmatch(first) and first not in FED_WRAPPERS and first not in KEYWORDS
+    first_name = program_of(first)  # (In any case, as the system finds it: `FIND`, `ENV`.)
+    plain = PLAIN_NAME.fullmatch(first) and first_name not in FED_WRAPPERS and first not in KEYWORDS
     named = [] if plain else unwrapped(words)[0][:1]  # (The command, past `env`, `if`… only.)
     if named and UNSETTLED.search(named[0]) and line.says_push():
         line.tally.pushes.append(Push(unknown=True, anonymous=True))  # (Its name: not known.)
     elif (named and UNSETTLED.search(named[0])) or (
-        first.rsplit("/", 1)[-1] in RUNNERS and any(UNSETTLED.search(word) for word in words)
+        first_name in RUNNERS and any(UNSETTLED.search(word) for word in words)
     ):  # (A git it names may run an alias that pushes: `$G p`, `find … -exec $G p`.)
         via = Git(line.folder, {}, words, False)
         line.tally.pushes.append(Push(nested=bool(line.depth), alias="$", via=via))
@@ -3989,12 +3995,14 @@ def floor_default(command: str) -> bool:
 
 # v0.1.42's other rules, read in one pass: the same words refused (tests/test_policy.py).
 # `rm`, then flags (`-` and letters, then spaces) one of which has an `r`, then home or root,
-# exactly as v0.1.42's rule read it (an `rm` inside a flag, `-rm`, counts too).
-RM_START = re.compile(r"\brm\s+")
+# exactly as v0.1.42's rule read it (an `rm` inside a flag, `-rm`, counts too). Programs' names
+# in them are read in any case, as macOS's file system finds them (`RM`, `CURL … | SH`: QA's E-5
+# on 0.1.81 RC3), as the floor reads names (program_of).
+RM_START = re.compile(r"\brm\s+", re.IGNORECASE)
 FLAG = re.compile(r"-([a-zA-Z]+)\s+")
 HOME_OR_ROOT = re.compile(r"(/|~|\$HOME)/?(\s|$)")
-DOWNLOAD = re.compile(r"\b(curl|wget)\b")
-DOWNLOAD_PIPED = re.compile(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(sh|bash|zsh)\b")
+DOWNLOAD = re.compile(r"\b(curl|wget)\b", re.IGNORECASE)
+DOWNLOAD_PIPED = re.compile(r"\b(curl|wget)\b[^|\n]*\|\s*(sudo\s+)?(sh|bash|zsh)\b", re.IGNORECASE)
 PIPE_ENDS = re.compile(r"[|\n]")
 
 
@@ -4028,9 +4036,10 @@ def piped_download(command: str, cwd: str = "") -> bool:
 # (piped_download), or given as a file or `-c` code (`bash <(curl …)`, `sh -c "$(curl …)"`:
 # download_run).
 DOWNLOAD_RUN = re.compile(
-    r"\b(?:sh|bash|zsh|dash|ksh|source)\b[^;&|\n]*(?:<\(|\$\()\s*(?:sudo\s+)?(?:curl|wget)\b"
+    r"\b(?:sh|bash|zsh|dash|ksh|source)\b[^;&|\n]*(?:<\(|\$\()\s*(?:sudo\s+)?(?:curl|wget)\b",
+    re.IGNORECASE,
 )
-SHELL_RUNS = re.compile(r"\b(?:sh|bash|zsh|dash|ksh|source)\b")
+SHELL_RUNS = re.compile(r"\b(?:sh|bash|zsh|dash|ksh|source)\b", re.IGNORECASE)
 DECODES = re.compile(
     r"(?<![\w.-])(?:base64|base32|basenc|xxd|openssl|gpg|gunzip|gzip|zcat|bzcat|bzip2|xz|unxz|"
     r"xzcat|zstd|unzstd|uudecode|rev|tr)(?![\w.-])"
@@ -4143,7 +4152,8 @@ def unwrapped(words: list[str]) -> tuple[list[str], bool]:
     rest, xargs, splits = collections.deque(words), False, 0
     while rest and (rest[0] in KEYWORDS or isinstance(rest[0], Assignment)):
         rest.popleft()
-    while rest and (name := rest[0].rsplit("/", 1)[-1]) in FED_WRAPPERS:
+    # (Its name as the system finds it, in any case: macOS runs `ENV`, `XARGS` as env, xargs.)
+    while rest and (name := program_of(rest[0])) in FED_WRAPPERS:
         valued = FED_WRAPPERS[name]
         rest.popleft()
         while rest and rest[0][:1] == "-" and rest[0] != "-":
@@ -4184,7 +4194,7 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
     heredoc)."""
     if not words:
         return "", None
-    name = words[0].rsplit("/", 1)[-1]
+    name = program_of(words[0])  # (In any case, as the system finds it: `BASH`, `/BIN/SH`.)
     name = name[1:] if name.startswith("=") and len(name) > 1 else name  # (zsh's `=bash`.)
     if name in {".", "source"}:
         operand = next((word for word in words[1:] if word != "--"), "")
@@ -4341,7 +4351,7 @@ def words_scripts(words: Iterable[str], places: bool = False) -> list[Any]:
         elif shell and word.startswith("--"):
             pass
         else:
-            name = word.rsplit("/", 1)[-1].lstrip("=")
+            name = program_of(word).lstrip("=")
             shell, env = name in FED_SHELLS or name == "emulate", name == "env"
     return scripts
 
@@ -4370,10 +4380,7 @@ def shell_fed(command: str, depth: int, given: bool) -> bool:
     except ValueError:
         return any(
             (words := segment.split())
-            and (
-                words[0] in {".", "source"}
-                or any(w.rsplit("/", 1)[-1] in FED_SHELLS for w in words)
-            )
+            and (words[0] in {".", "source"} or any(program_of(w) in FED_SHELLS for w in words))
             for segment in FED_SEGMENTS.split(plain)
         )
     except TooComplexError:
@@ -5362,8 +5369,10 @@ def matches(pattern: str) -> Callable[[str, str], bool]:
 # expression finds `\bgh\s+pr\s+close\b`, and past gh's options before its command too, as
 # gh_path reads them: `gh pr -R acme/api close 9` and `gh -R acme/api pr close 9`, which gh runs
 # as `gh pr close 9 -R acme/api`, ran unasked. An option takes the word after it as its value
-# but `-h`, `--help`, `--version` (GH_FLAGS) and one written with `=`; `--` ends them.
-GH_SAID = re.compile(r"\bgh\Z")
+# but `-h`, `--help`, `--version` (GH_FLAGS) and one written with `=`; `--` ends them. gh's name
+# in any case, as macOS's file system finds it (`GH pr merge 7`: QA's E-5 on 0.1.81 RC3); its
+# groups and commands as gh reads them, in lower case (`gh PR merge` is no command of gh's).
+GH_SAID = re.compile(r"\bgh\Z", re.IGNORECASE)
 GH_SAID_FLAGS = frozenset({"-h", "--help", "--version"})
 
 
@@ -5376,7 +5385,7 @@ def gh_spoken(text: str, group: str, commands: frozenset[str], first: bool = Fal
     """Each `gh <group> <command>` of `commands` a line's words say (GH_SAID: a word that ends
     in `gh`, its group's word whole, a word its command starts), none inside another, in order:
     the commands; `first`, the first only. In time linear in the line (gh_reached)."""
-    if "gh" not in text or group not in text:
+    if group not in text or "gh" not in text.lower():
         return []
     words, said = text.split(), gh_said_command(commands)
     reached: dict[tuple[int, bool], int] = {}
@@ -5472,13 +5481,13 @@ def ask_first_lifts(reason: str, command: str) -> bool:
 # "Privileges"`, and AppleScript's raw `«class badm»`: QA's E-3 on 0.1.81 RC2). Its words read as
 # the shell runs them (the floor's parser: line_commands, `sh -c`, `eval`, a trap, substitutions;
 # code fed to a shell, as codes_fed reads it, in them too), and v0.1.80's text rule, never less
-# (SUDO_SAID).
+# (SUDO_SAID; sudo's name in any case, as macOS runs it: `npx SUDO …`, QA's E-5 on 0.1.81 RC3).
 ELEVATORS = frozenset({"sudo", "sudoedit", "doas", "pkexec", "su", "run0", "dzdo", "please"})
 ELEVATOR_WORD = re.compile(
     r"(?<![\w.-])(?:sudo|sudoedit|doas|pkexec|su|run0|dzdo|please|systemd-run)(?![\w.-])"
 )
 ADMIN_SCRIPT = re.compile(r"administrator\W*privileges|\bbadm\b", re.IGNORECASE)
-SUDO_SAID = re.compile(r"(^|[\s;&|(])sudo\s")
+SUDO_SAID = re.compile(r"(^|[\s;&|(])(?i:sudo)\s")
 # Where printf or echo break what they print into lines (`\n`, `\t`; printed makes them): a word
 # after one is a word of its own (`printf 'ls\nsudo …' | sh`, QA's E-1r on 0.1.81 RC2).
 PRINTED_BREAKS = re.compile(r"\\[nt]")
@@ -5655,6 +5664,31 @@ def may_feed(text: str) -> bool:
     return made and FED_GIVEN.search(unquoted) is not None
 
 
+# v0.1.42's rule for what harms the system, a text match (`\bshutdown\b`…); and a command so
+# named in another case, which macOS's file system runs as it (`SHUTDOWN -h now`: QA's E-5 on
+# 0.1.81 RC3), read only where the line's text says one in some case, and as a command: a word
+# of a message in capitals (`git commit -m "Reboot …"`) runs as before.
+SYSTEM_HARM = re.compile(r"\b(mkfs|diskutil\s+erase|shutdown|reboot)\b")
+SYSTEM_HARMS = "system-level destructive command"
+
+
+def harms_system(command: str, cwd: str = "") -> bool:
+    """Whether a line says what harms the system (SYSTEM_HARM) in its text, or runs a command so
+    named in another case (its name as the system finds it, program_of, and its first word)."""
+    if SYSTEM_HARM.search(command):
+        return True
+    if not SYSTEM_HARM.search(command.lower()):
+        return False
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True  # (Nested too deep to read, saying one.)
+    return any(
+        rest and SYSTEM_HARM.match(" ".join([program_of(rest[0]), *rest[1:2]]))
+        for _, rest in commands
+    )
+
+
 # Commands a worker may not run on its own; it must ask the owner through the Router. Each
 # check is given the command line and the folder it runs in.
 DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
@@ -5672,14 +5706,14 @@ DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
     ),
     (piped_download, "piping a download into a shell"),
     (download_run, "running a download in a shell"),
-    (matches(r"\b(mkfs|diskutil\s+erase|shutdown|reboot)\b"), "system-level destructive command"),
+    (harms_system, SYSTEM_HARMS),
     # (Last: a line v0.1.80 held for another reason, or refused outright, is said as before.)
     (runs_elevated, SUDO_REFUSED),
     (fed_unknown, FED_UNKNOWN),
 ]
 
 
-GH_API = re.compile(r"\bgh\s+api\b([^;&|\n]*)")
+GH_API = re.compile(r"\b(?i:gh)\s+api\b([^;&|\n]*)")  # (gh's name in any case: GH_SAID.)
 
 
 GH_METHOD = re.compile(r"(?:^|\s)(?:-X|--method)[\s=]*([A-Za-z]+)")
@@ -8956,7 +8990,7 @@ GH_STANDING: contextvars.ContextVar[Callable[[], str]] = contextvars.ContextVar(
 )
 # An approval (`gh pr review --approve`, `-a`; GitHub's API for one): a person's own, so the
 # owner's OK first, whatever the worker opened (approves).
-GH_REVIEW = re.compile(r"\bgh\s+pr\s+review\b")
+GH_REVIEW = re.compile(r"\b(?i:gh)\s+pr\s+review\b")  # (gh's name in any case: GH_SAID.)
 API_REVIEWS = re.compile(r"pulls/\d+/reviews|addPullRequestReview|submitPullRequestReview")
 API_APPROVE = re.compile(r"\bAPPROVE\b")
 LINE_PARTS = re.compile(r"[;&|\n]")
@@ -12615,8 +12649,9 @@ def credential_paths(
     if "${" in line and any(INDIRECT.search(text) and SECRET_WORD.search(text) for text in texts):
         return ENV_PRINTED  # (`v=GH_TOKEN; echo ${!v}`: R76-2.)
     here: tuple[str, ...] | None = None
-    handed = "xargs" in line or "cpio" in line or "pax" in line
-    room, xargs = [LINE_FORMS], handed and bool(XARGS.search(line))
+    # (As written and unquoted, in lower case: xargs in any case, as the system finds it, `XARGS`.)
+    handed = any(name in text for text in texts for name in ("xargs", "cpio", "pax"))
+    room, xargs = [LINE_FORMS], handed and any(XARGS.search(text) for text in texts)
     # (A word that turns git's redaction off says so in the line, unquoted: read only then.)
     traced = "git_trace_redact=" in unquoted
     before = None  # (The command before, when it only set variables: read already.)
@@ -12713,24 +12748,26 @@ def home_parts() -> tuple[str, ...]:
 
 
 def credential_place(path: tuple[str, ...]) -> bool:
-    """Whether a path (path_reached) is one of CREDENTIAL_PLACES, its patterns as the shell's."""
+    """Whether a path (path_reached) is one of CREDENTIAL_PLACES, its patterns as the shell's, in
+    any case (macOS's file system ignores it: `cd ~/.config && cd GH && cat hosts.yml`)."""
     tail = path[1:]
     return path[0] == "~" and any(
         len(tail) == len(place)
-        and all(matches_one((name,), part) for name, part in zip(place, tail, strict=True))
+        and all(matches_one((name,), part.lower()) for name, part in zip(place, tail, strict=True))
         for place in CREDENTIAL_PLACES
     )
 
 
 def holds_one(path: tuple[str, ...]) -> bool:
     """Whether a folder (a path reached) holds one of CREDENTIAL_PLACES, or the dotfiles of the
-    home folder (CREDENTIAL_FILES): the home folder, and those above it, among them."""
+    home folder (CREDENTIAL_FILES): the home folder, and those above it, among them; in any case,
+    as credential_place reads it."""
     if path[0] == "/":
         return tuple(path[1:]) == Path.home().parts[1 : len(path)]
     tail = path[1:]
     return any(
         len(tail) <= len(place)
-        and all(matches_one((name,), part) for name, part in zip(place, tail, strict=False))
+        and all(matches_one((name,), part.lower()) for name, part in zip(place, tail, strict=False))
         for place in CREDENTIAL_PLACES
     )
 
@@ -13434,7 +13471,9 @@ HOME_DELETED = "deleting the home folder or everything in it (`{what}`)"
 # What a word needs to reach above the folder it is read from (home_deleted): a path's separator,
 # the home folder by name, a word the shell makes.
 HOME_REACH = re.compile(r"[/~$\x00\x01\x02]")
-HOME_DELETES = re.compile(r"(?<![\w.-])(?:rm|find)(?![\w.-])|rmtree")
+# (Their names in any case, as macOS runs them and home_deleted reads them, program_of: `RM -rf ~`
+# ran unasked, QA's E-5 on 0.1.81 RC3.)
+HOME_DELETES = re.compile(r"(?<![\w.-])(?:rm|find)(?![\w.-])|rmtree", re.IGNORECASE)
 HOME_SPELLED = re.compile(r"\$\{HOME(?::?[-?=][^}]{0,256}|%%?/)?\}")
 FIND_LEADING = frozenset({"-H", "-L", "-P", "-E", "-X", "-d", "-s", "-x"})
 # Everything at the top of a folder: a pattern of nothing but wildcards and dots (`*`, `.*`,

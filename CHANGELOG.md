@@ -70,6 +70,16 @@
   'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted
   too, as the floor does, so a merge waits on the PR's *Ready to merge* card and a close, comment
   or edit on a card, however the line quotes them, in `sh -c` too.
+- **A program named in capitals waits as it does in lower case.** macOS's file system finds a name
+  in any case, so `GH` runs gh, `BASH` bash and `SUDO` sudo. Ask first's checks and a Slack
+  reader's read some names as written, and so did some of the floor's own readings, so these ran
+  with no card where their lower-case spellings waited: `GH pr merge 7`, `ZSH -c 'sudo …'`,
+  `ENV SUDO …` and `curl … | SH` with Ask first; `echo 'gh repo delete …' | SH`,
+  `BASH <<< 'gh secret set …'`, `RM -rf ~` and `find ~ -print0 | XARGS -0 rm -rf` for every
+  worker; `SH <<< 'nc …'` for a Slack reader. Each check now reads a program's name as the system
+  finds it, in any case, and the floor reads a credential's folder so too
+  (`cd ~/.config && cd GH`). A word in capitals that runs nothing (a commit message's `Reboot`)
+  runs as before.
 - **A push a trap runs waits for your OK.** `trap 'git push origin HEAD:main' EXIT` ran with no
   card: the floor didn't read what a trap runs, so a push to a default branch hidden in one ran,
   and Autopilot allowed a card whose line held one after what it may allow (`gh label delete …;
