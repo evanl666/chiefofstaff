@@ -8584,24 +8584,63 @@ def writes_into(words: Sequence[str]) -> bool:
     return isinstance(last, Redirecting) and last[last.at :].lstrip("0123456789").startswith(">")
 
 
-def coprocess_shell(words: Sequence[str]) -> bool:
-    """Whether a command runs a shell as a coprocess (`coproc sh`, `coproc NAME { bash; }`), which
-    reads what the line writes to it later (`>&p`, `>&"${COPROC[1]}"`)."""
-    return (
-        bool(words)
-        and words[0] == "coproc"
-        and any(program_of(word) in FED_SHELLS for word in words[1:])
-    )
+def coprocess(words: Sequence[str]) -> bool:
+    """Whether a command runs a coprocess (`coproc sh`, `coproc NAME { bash; }`; and any, QA's
+    E-4r on 0.1.81 RC4: `coproc ( sh )`, `coproc $SHELL`), which may be a shell reading what the
+    line writes to it later (`>&p`, `>&"${COPROC[1]}"`): not read here."""
+    return bool(words) and words[0] == "coproc"
 
 
 def from_descriptor(words: Sequence[str]) -> bool:
-    """Whether a command's input is a descriptor the line opened (`bash <&3`, `0<&4`), not a
+    """Whether a command's input is a descriptor the line opened (`bash <&3`, `0<&4`), or one by
+    its path (`bash < /dev/fd/3`, `/proc/self/fd/3`: FED_DEVICE; QA's E-4r on 0.1.81 RC4), not a
     file named (`sh < s.sh`, a script's: Known limits) nor closed (`<&-`)."""
-    return any(
-        isinstance(word, Redirecting)
-        and (operator := word[word.at :].lstrip("0")).startswith("<&")
-        and operator != "<&-"
-        for word in words
+    for at, word in enumerate(words):
+        if not isinstance(word, Redirecting):
+            continue
+        operator = word[word.at :].lstrip("0")
+        if operator.startswith("<&") and operator != "<&-":
+            return True
+        if operator[:1] == "<" and operator[1:2] not in {"<", ">", "("}:
+            target = operator[1:] or (str(words[at + 1]) if at + 1 < len(words) else "")
+            if FED_DEVICE.match(target):
+                return True
+    return False
+
+
+# What gives a shell later in a line an input codes_fed and scripts_fed don't follow (QA's E-4r
+# on 0.1.81 RC4): a pipe into a group or a compound command (`| { cd /; sh; }`, `| if …; then
+# sh; fi`, `| while …`), past the shell first in it, which is read; a subshell's, a process
+# substitution's written into and a function's are each read by their parentheses.
+COMPOUND_STARTS = frozenset({"{", "if", "while", "until", "for", "case", "select"})
+
+
+def stdin_replaced(words: Sequence[str]) -> bool:
+    """Whether a command is `exec` giving the line's own input from elsewhere (`exec < <(…)`,
+    `exec 0<&3`, `exec <<< '…'`), which a shell after it reads."""
+    return bool(words) and words[0] == "exec" and own_input(words[1:], False)
+
+
+def feeds_later(joiner: str, words: Sequence[str], before: Sequence[str] | None) -> bool:
+    """Whether a command (what joins it to the one before, its words, that one's) starts what
+    may give a shell past it its input, not read: what the line writes into `>(…)`, a pipe into
+    a subshell, a group or a compound command (COMPOUND_STARTS), a function's body, `exec`'s
+    input (stdin_replaced)."""
+    if joiner.startswith("(") and before is not None and writes_into(before):
+        return True
+    piped = "|" in joiner.replace("||", "")
+    return (
+        "()" in joiner
+        or (piped and ("(" in joiner or words[0] in COMPOUND_STARTS))
+        or stdin_replaced(words)
+    )
+
+
+def own_input(words: Sequence[str], piped: bool) -> bool:
+    """Whether a command is given its input itself: a pipe, a heredoc, a here-string, a file or a
+    descriptor (`<`, `<<`, `<<<`, `<&`; `0<`), not the input of what it runs in."""
+    return piped or any(
+        isinstance(word, Redirecting) and word[word.at :].lstrip("0")[:1] == "<" for word in words
     )
 
 
@@ -8628,9 +8667,11 @@ def codes_fed(command: str) -> Fed | None:
     body_at = 0
     bodies: list[str] = []
     own: list[str] = []  # (The heredocs' bodies of the command before: `cat <<'EOF' | sh`.)
+    later = False  # (What gives a shell after it its input, not read here: feeds_later.)
     for index, (joiner, words) in enumerate(commands):
         if not words:
             continue
+        later = later or feeds_later(joiner, words, commands[index - 1][1] if index else None)
         if heredoc_bodies:
             count = sum(1 for word in words if heredoc_word(word))
             before, own = own, heredoc_bodies[body_at : body_at + count]
@@ -8677,10 +8718,17 @@ def codes_fed(command: str) -> Fed | None:
                 continue
         # (A shell reading what the line writes into `>(…)`, `… > >(sh)`, `tee >(sh)`, to a
         # coprocess, `coproc sh; … >&p`, or from a descriptor, `bash <&3`: not read here, QA's
-        # E-4 on 0.1.81 RC3.)
+        # E-4 on 0.1.81 RC3. And, its E-4r on RC4, what a shell later in one of those, in a
+        # piped group or compound command or a function, is given (`> >(true; sh)`, `| (cd /;
+        # sh)`), but its own input; a descriptor by its path, `bash /dev/fd/3`, `< /dev/fd/3`.)
         into = joiner.startswith("(") and index > 0 and writes_into(commands[index - 1][1])
         reads_kind = kind in {"stdin", "fed"}
-        if (reads_kind and (into or from_descriptor(words))) or coprocess_shell(plain):
+        given = own_input(words, piped)
+        if (
+            (reads_kind and (into or from_descriptor(words) or (later and not given)))
+            or (kind == "fed" and not given)
+            or coprocess(plain)
+        ):
             unread_any = unknown = True
             continue
         if kind not in {"stdin", "fed"}:
@@ -11544,12 +11592,14 @@ GH_LOOKUP = re.compile(
     r"(?:\bcommand\s+-[vV]|\bwhich|\btype\s+-[a-zA-Z]+|\bwhereis|\bwhere|\brealpath|\breadlink"
     r"(?:\s+-\w+)?|\bbrew\s+--prefix)\s+(?:-\S+\s+)*(?:gh|git)\b"
 )
-# A shell's names, for a first look before feeds_shell reads a line.
+# A shell's names, for a first look before feeds_shell reads a line; and a coprocess, which may be
+# one whatever names it (`coproc $SHELL`: QA's E-4r on 0.1.81 RC4).
 FED_NAMED = re.compile(
-    r"\b(?:" + "|".join(sorted(FED_SHELLS)) + r"|source)\b|<\(|=\(|/dev/(?:stdin|fd)"
+    r"\b(?:" + "|".join(sorted(FED_SHELLS)) + r"|source|coproc)\b|<\(|=\(|/dev/(?:stdin|fd)"
 )
 # (What FED_NAMED needs one of: a shell's name holds "sh", but these.)
-FED_PIECES = ("sh", *sorted(n for n in FED_SHELLS if "sh" not in n), "source", "<(", "=(", "/dev/")
+FED_PIECES = ("sh", *sorted(n for n in FED_SHELLS if "sh" not in n), "source", "coproc", "<(",
+              "=(", "/dev/")  # fmt: skip
 
 
 def fed_named(text: str) -> bool:
@@ -12169,28 +12219,35 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
         tokens = shell_words(plain)
     except (ValueError, TooComplexError):
         return None if fed_named(squashed(line)) else ()
-    segments: list[tuple[list[str], bool, bool, bool]] = []
+    segments: list[tuple[list[str], bool, bool, bool, bool, bool]] = []
     current: list[str] = []
-    piped = written = False
+    piped = written = later = False
     for token in [*tokens, Separator(";")]:
         if isinstance(token, Separator):
             last = current[-1] if current else ""
-            process = (  # (`<(…)`: a process substitution.)
-                token.startswith("(")
-                and isinstance(last, Redirecting)
-                and last[last.at :].strip("0123456789") == "<"
+            redirected = (
+                last[last.at :].strip("0123456789") if isinstance(last, Redirecting) else ""
             )
+            process = token.startswith("(") and redirected == "<"  # (`<(…)`: a process's.)
+            descriptor = token.startswith("&") and redirected == "<"  # (`<&3`, so split.)
             if current:
-                segments.append((current, piped, process, written))
-            # (What starts in `>(…)` reads what the command before writes there.)
+                segments.append((current, piped, process, written, later, descriptor))
+                later = (  # (feeds_later's.)
+                    later or (piped and current[0] in COMPOUND_STARTS) or stdin_replaced(current)
+                )
+            # (What starts in `>(…)` reads what the command before writes there; what starts in
+            # a subshell piped into, `| (…)`, that pipe; a shell after it there, or in `>(…)` or
+            # a function's body, what it inherits: QA's E-4r on 0.1.81 RC4.)
             written = token.startswith("(") and writes_into(current)
-            current, piped = [], "|" in token.replace("||", "")
+            subshell = token.startswith("(") and not current and piped
+            later = later or written or subshell or "()" in token
+            current, piped = [], subshell or "|" in token.replace("||", "")
         else:
             current.append(token)
     found: list[str] = []
     body_at = 0
     producer: tuple[list[str], list[str]] = ([], [])  # (The command before: its words, bodies.)
-    for words, piped_in, process, written_in in segments:
+    for words, piped_in, process, written_in, later_in, descriptor in segments:
         redirections = [w[w.at :] for w in words if isinstance(w, Redirecting)]
         here_strings = any(r.lstrip("0123456789").startswith("<<<") for r in redirections)
         heredoc_count = sum(
@@ -12205,8 +12262,16 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
         shell = bool(rest) and (program_of(rest[0]) in FED_SHELLS or rest[0] in {".", "source"})
         if kind == "fed" or (process and shell):
             return None
-        if (written_in and kind == "stdin") or coprocess_shell(rest):
-            return None  # (What the line writes into `>(sh)`, or to a coprocess shell: QA's E-4.)
+        if (
+            kind == "stdin"
+            and (
+                written_in
+                or descriptor
+                or from_descriptor(words)
+                or (later_in and not own_input(words, piped_in))
+            )
+        ) or coprocess(rest or plain_words):
+            return None  # (What the line writes into `>(sh)`, to a coprocess: QA's E-4, E-4r.)
         if kind == "stdin" and fed and not xargs:
             if here_strings:
                 return None

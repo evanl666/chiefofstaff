@@ -3531,6 +3531,34 @@ UNREAD_READ = [
     'eval -- "$CMD"',
     'eval -- "$(cat s.sh)"',
     'eval "$(ssh-agent -s)"',
+    # (QA's E-4r on 0.1.81 RC4: a coprocess however it is written, a shell after the first command
+    # of what the line writes into or pipes into, a function's, a descriptor by its path.)
+    "coproc ( sh ); echo 'sudo ls /var/root' >&p",
+    "coproc $SHELL; echo 'sudo ls /var/root' >&p",
+    "echo 'sudo ls /var/root' > >(true; sh)",
+    "echo 'sudo ls /var/root' | (cd /; sh)",
+    "echo 'sudo ls /var/root' | { cd /; sh; }",
+    "echo 'sudo ls /var/root' | if true; then sh; fi",
+    "echo 'sudo ls /var/root' | while read -r line; do sh; done",
+    "f() { sh; }; echo 'sudo ls /var/root' | f",
+    "exec 0< <(echo 'sudo ls /var/root'); sh",
+    "exec 3< <(echo 'sudo ls /var/root'); bash < /dev/fd/3",
+    "exec 3< <(echo 'sudo ls /var/root'); bash /dev/fd/3",
+    "exec 3< <(echo 'sudo ls /var/root'); bash /proc/self/fd/3",
+]
+# The floor holds what it holds fed so too, for every worker (QA's E-4r: these ran, as on 0.1.80).
+FED_UNREAD_HELD = [
+    "echo 'gh repo delete acme/prod --yes' > >(true; sh)",
+    "coproc ( sh ); echo 'gh repo delete acme/prod --yes' >&p",
+    "coproc $SHELL; echo 'npm publish' >&p",
+    "echo 'git push origin HEAD:main' > >(true; sh)",
+    "echo 'npm publish' | (sh)",
+    "echo 'npm publish' | (cd /; sh)",
+    "echo 'rm -rf ~' | if true; then sh; fi",
+    "f() { sh; }; echo 'npm publish' | f",
+    "exec 3< <(echo 'npm publish'); bash <&3",
+    "exec 3< <(echo 'npm publish'); bash < /dev/fd/3",
+    "exec 0< <(echo 'npm publish'); sh",
 ]
 # Not read (Known limits, an open class): each runs with no card, and each doc names it.
 LIMITS = {
@@ -3572,6 +3600,22 @@ def test_what_the_docs_say_ask_first_reads_of_sudo_waits_on_its_card(command, fe
 @pytest.mark.parametrize("command", UNREAD_READ)
 def test_what_the_docs_say_of_code_a_shell_is_fed_unread_waits_on_its_card(command, feature):
     assert happens(command, feature) == policy.FED_UNKNOWN, command
+
+
+@pytest.mark.parametrize("command", FED_UNREAD_HELD)
+def test_the_floor_holds_what_a_shell_it_cant_follow_is_fed(command, feature):
+    assert floor(command, feature) is not None, command
+
+
+@pytest.mark.parametrize("command", [
+    "exec > >(tee build.log) 2>&1; make test",
+    "f() { ls; }; f",
+    "echo x | { read -r y; echo \"$y\"; }",
+    "cat notes.md | while read -r line; do echo \"$line\"; done",
+    "exec 3< notes.md; cat <&3",
+])  # fmt: skip
+def test_what_feeds_no_shell_runs_as_before(command, feature):
+    assert denial(command, feature) is None, command
 
 
 def test_a_decoded_line_fed_to_a_shell_is_refused_by_the_floor_as_the_docs_say(feature):
