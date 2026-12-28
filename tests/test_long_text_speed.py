@@ -1008,6 +1008,12 @@ LINE_SHAPES = {
         "echo ls | sh; " * ((n - 10) // 14) + "which sudo"
     ),
     "here-strings, then a name of doas": lambda n: "sh <<< ls; " * ((n - 8) // 11) + "man doas",
+    # (0.1.81 RC2's fix-0181-rc2-fed: Ask first's first look at a line naming a variable, for code
+    # it gives a shell (may_feed, FED_GIVEN), read an option's word of c's back from each letter
+    # when what ends it isn't a word's end: the word's square.)
+    "an option of c's, then a dot, in a line naming a variable": lambda n: (
+        "$X -" + "c" * (n - 5) + "."
+    ),
     # (HC7-1's: the parts of a line that wait for the owner's OK, read for its card.)
     "words, then what waits for the OK": lambda n: (
         "echo " + repeated("ab ", n - 37) + "; gh repo delete acme/prod --yes"

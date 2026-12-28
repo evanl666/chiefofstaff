@@ -368,14 +368,14 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   `source <(npm completion)`, `at now < job.sh`), from a variable (`bash <<< "$CMD"`,
   `echo "$CMD" | sh`), what `echo` or `printf` would make of other escapes or of a format (`\x73`,
   `%s`), and code given to a shell or `eval` whose command a variable or a substitution makes
-  (`sh -c "$(…)"`, `eval "$CMD"`). It doesn't read (an open class): what a launcher starts later or
-  elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`, Terminal's
-  `do script`), a script a shell runs from a file (`sh s.sh`, `source s.sh`, `bash -s < s.sh`),
-  what an interpreter or an app does (`python3 -c`, `perl -e`, `node -e`), code the line makes as
-  it runs outside what a shell is fed (a command named by `$(… | base64 -d)` in a line that names
-  none of these programs, a JXA key computed otherwise), and other programs that run commands as
-  root (such as `runuser`, `gosu` or `machinectl shell`): those may run with no card. Without *Ask
-  first* (yolo on) none of it asks.
+  (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). It doesn't read (an open class): what
+  a launcher starts later or elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`,
+  `at -f`, Terminal's `do script`), a script a shell runs from a file (`sh s.sh`, `source s.sh`,
+  `bash -s < s.sh`), what an interpreter or an app does (`python3 -c`, `perl -e`, `node -e`), code
+  the line makes as it runs outside what a shell is fed (a command named by `$(… | base64 -d)` in a
+  line that names none of these programs, a JXA key computed otherwise), and other programs that
+  run commands as root (such as `runuser`, `gosu` or `machinectl shell`): those may run with no
+  card. Without *Ask first* (yolo on) none of it asks.
 - Ordinary GitHub work runs as you at once (since 0.1.73): a worker opens, edits, closes and
   merges PRs, any PR its task needs merged, and opens and closes issues, as your account. GitHub's
   own branch protection (required reviews and checks) is what stops an important PR from merging

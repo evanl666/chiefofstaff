@@ -35,12 +35,12 @@
   is read all the same: code from a file, a variable or another program (`cat s.sh | sh`,
   `bash <<< "$CMD"`, `… | base64 -d | sh`, `source <(npm completion)`), other escapes or a format
   `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell or `eval` whose command
-  the line makes (`sh -c "$(…)"`, `eval "$CMD"`). Not read, so they may run with no card as before
-  (see *Known limits* in SECURITY.md): what a launcher starts later or elsewhere (`script -c`,
-  `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell runs from a file
-  (`sh s.sh`, `bash -s < s.sh`), what an interpreter does, code the line makes as it runs outside
-  what a shell is fed, and other programs that run commands as root. Naming one only
-  (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and
+  the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). Not read, so they may
+  run with no card as before (see *Known limits* in SECURITY.md): what a launcher starts later or
+  elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell
+  runs from a file (`sh s.sh`, `bash -s < s.sh`), what an interpreter does, code the line makes as
+  it runs outside what a shell is fed, and other programs that run commands as root. Naming one
+  only (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and
   `sudo -n true` still waits as it did.
 - **Deleting a comment waits for your OK, unless the worker's own task posted it.** A worker acts
   as your GitHub account, and `gh api -X DELETE repos/…/issues/comments/…` ran at once, so it could

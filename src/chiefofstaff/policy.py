@@ -5623,11 +5623,13 @@ def names_made(code: str) -> bool:
 # ordinary work is parsed for none of it): a pipe or a redirection of its input (`|`, `<`, zsh's
 # `=(`), into a shell, `source`, at or batch, or a command whose name the line makes (`$`, a
 # backquote, a glob or braces: made_up); or code given to a shell, eval, a trap, env's `-S` or an
-# alias (FED_GIVEN, as a word of its own) and a name the line may make in it.
+# alias (FED_GIVEN, as a word of its own) and a name the line may make in it. An option's word is
+# taken whole once its c or s is seen ahead (`\w++`, nothing given back: `-ccc….` read once, not
+# again from each letter, the word's square).
 FED_INTO = re.compile(r"[|<]|=\(")
 FED_LATER_NAMED = re.compile(r"(?<![\w.-])(?:at|batch)(?![\w.-])")
 FED_GIVEN = re.compile(
-    r"(?:^|[\s;&|(){}`])(?:eval|trap|alias|-\w*[cs]\w*|--split-string)(?=[\s;&|()]|$)"
+    r"(?:^|[\s;&|(){}`])(?:eval|trap|alias|-(?=\w*[cs])\w++|--split-string)(?=[\s;&|()]|$)"
     r"|(?:aliases|functions)\["
 )
 NAME_MADE_HINT = re.compile(r"[$`{*?\[\x00]")

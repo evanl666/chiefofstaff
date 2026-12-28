@@ -2466,10 +2466,10 @@ here-string, a heredoc, what one `echo` or `printf` pipes into it, `<(…)` of o
 `sudo`, its card saying so: code from a file, a variable or another program (`cat s.sh | sh`,
 `bash <<< "$CMD"`, `… | base64 -d | sh`, `source <(npm completion)`), other escapes or a format
 `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell or `eval` whose command the
-line makes (`sh -c "$(…)"`, `eval "$CMD"`). What a launcher starts later or elsewhere (`script -c`,
-`tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell runs from a file (`sh s.sh`,
-`bash -s < s.sh`) and what an interpreter does aren't read, and may run with no card
-([Known limits](../SECURITY.md#known-limits)).
+line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). What a launcher starts later
+or elsewhere (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell runs
+from a file (`sh s.sh`, `bash -s < s.sh`) and what an interpreter does aren't read, and may run with
+no card ([Known limits](../SECURITY.md#known-limits)).
 A worker's own work runs as the floor lets it (since 0.1.77): a force push of its own branch, a
 push to the default branch of a repository its tasks created, and closing a PR its tasks opened,
 or a PR or an issue of a repository they created, named plainly (its URL, its number with
