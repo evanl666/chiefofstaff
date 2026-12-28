@@ -1957,7 +1957,8 @@ async def test_a_task_a_refusal_paused_tries_again_by_itself_and_goes_on_once_al
     it go on at once."""
     info = unnamed_refusal(int(time.time()))
     monkeypatch.setenv("FAKE_CLAUDE_LIMIT", json.dumps(info))
-    monkeypatch.setattr(backend_claude, "REFUSED_WAIT", 1.0, raising=False)
+    # A wait a slow runner arms well within (RC4's CI armed it after the pause showed).
+    monkeypatch.setattr(backend_claude, "REFUSED_WAIT", 5.0, raising=False)
     # Its first try again is held past its wait till its first refusal is looked at (0.1.81 RC1's
     # CI: a slow runner's tried again, and was refused again, before then).
     monkeypatch.setattr(task_actions, "GO_ON_MARGIN", 600)
@@ -1969,8 +1970,10 @@ async def test_a_task_a_refusal_paused_tries_again_by_itself_and_goes_on_once_al
     try:
         await saved(runtime, {"claude": {"enabled": True}})
         worker, task, _ = await limited(harness, runtime, "claude", "Report done: Fixed it.")
-        goes_on = int(harness.store.get(f"goonat:{task}") or 0)
-        assert goes_on <= time.time() + 5, "tries again by itself after its wait, not its reset"
+        # Its wait is armed just after the pause shows (RC4's CI, ubuntu 3.12: not yet, then).
+        await until(lambda: harness.store.get(f"goonat:{task}"), 30)
+        goes_on = int(harness.store.get(f"goonat:{task}"))
+        assert goes_on <= time.time() + 30, "tries again by itself after its wait, not its reset"
         assert json.loads(harness.store.get("agentlimit:claude"))["tries"] == 1
         assert task in runtime.task_actions.going, "by itself"
         monkeypatch.setattr(backend_claude, "REFUSED_WAIT", 600.0, raising=False)
@@ -1985,7 +1988,7 @@ async def test_a_task_a_refusal_paused_tries_again_by_itself_and_goes_on_once_al
         await until(lambda: runtime.tasks.get(task)["status"] == "waiting", 30)
         kept = json.loads(harness.store.get("agentlimit:claude"))
         assert kept["tries"] == 2 and 1199 <= kept["resets_at"] - kept["at"] <= 1201
-        assert harness.store.get(f"goonat:{task}") == str(kept["resets_at"])
+        await until(lambda: harness.store.get(f"goonat:{task}") == str(kept["resets_at"]), 30)
         notices = [text for kind, text in harness.kinds(worker) if kind == "notice"]
         assert notices[-1] == (
             "Paused: Claude refused a request again for a limit it didn't name · tries again "
