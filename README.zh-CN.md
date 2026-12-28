@@ -94,7 +94,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 | --- | --- | --- |
 | 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发它起草的 Slack 回复、PR review | 打印或交出你的 GitHub 凭据（`gh auth token`、git 的 credential helper） |
 | 跑测试和构建；推送自己的 `chief/…` 分支；开 PR、改 PR、评论、关闭 PR 和 issue；建私有仓库（包括它的 `main`）；任务需要时合并它自己开的 PR（仍由你的分支保护规则把关） | 批准 PR、合并不是它开的 PR 或用 `--admin`、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、改安全设置：在卡片上点一次 *Allow once*，或在它的对话里回一句“可以” | 拿到你的 Slack token（任何 agent 都拿不到） |
-| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选 *Ask before changing things* 后，更多事要等你（任何强推、`sudo`、GitHub 写操作）；写到自己文件夹之外会被拒绝 | 运行底线读不懂的命令行（它会改写成清楚的命令） |
+| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选 *Ask before changing things* 后，更多事要等你，按 [SECURITY.md](SECURITY.md#known-limits) 列出的那些方式（其他方式属于那里写明的已知局限）：强推别人的分支、`sudo` 及同类命令、GitHub 写操作、写到自己文件夹之外 | 运行底线读不懂的命令行（它会改写成清楚的命令） |
 
 除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 选 *Ask before changing things*，或打开系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
 

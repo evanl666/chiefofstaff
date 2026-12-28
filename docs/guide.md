@@ -367,9 +367,10 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   a worker you told to go on after its task finished. The permissions that protect you wait for
   you: a push to `main` or a force push (and a merge, when the worker asks first), anything
   posted as you, deleting a repository, your tokens and credentials, your own files, publishing
-  or making something public, and deleting your home folder (and anything run with `sudo`).
-  Under *Needs you*, such a card says why. **Stop**, or Autopilot ending at its time, takes back
-  an OK it gave that wasn't used yet: that card is yours again.
+  or making something public, and deleting your home folder (and a card for `sudo`, which a worker
+  that asks first gets in the ways [Known limits](../SECURITY.md#known-limits) lists). Under *Needs
+  you*, such a card says why. **Stop**, or Autopilot ending at its time, takes back an OK it gave
+  that wasn't used yet: that card is yours again.
 - It accepts a result only after running its checks again itself, offline, in a private copy;
   where it can't, the card says why.
 - Workers it keeps going act as you set workers to act (on their own, or asking before
@@ -554,18 +555,18 @@ conversations](#slack-conversations)). Autopilot never sends anything as you.
 checkout can't write there, and runs its tests in a copy.
 
 **Workers** (Settings → General) **act on their own** by default, as your own sessions of those
-agents do. Choose **Ask before changing things** to have them ask before any force push, `sudo`,
-GitHub writes and other risky commands (on the same card), and stay inside their folders. The
-floor holds either way, and so does
-your choice for the turns Autopilot keeps going. Set it per worker in its header's **⋯** (*Ask
-first*). Workers that read Slack ask first unless you set otherwise for one. Asking first on
-Copilot or Claude, they also ask before a command that could send what they read out over the
-network, whether or not it names an address: a body or an upload, an address built from a
-variable, a file or a command's output, a download run in a shell or written where it could run
-later, `ssh`, `scp`, `rsync` or `nc`. A network check that sends nothing, such as
-`curl -sI <address>`, `git fetch` or `dig`, runs without asking; so does what they type into an
-address themselves, which the check can't tell from any other text. Autopilot leaves those cards
-for you.
+agents do. Choose **Ask before changing things** to have them ask, in the ways
+[SECURITY.md](../SECURITY.md#known-limits) lists (other ways are known limits there), before a force
+push or a push to a default branch beyond their own, `sudo` and its kin, GitHub writes and other
+risky commands (on the same card), and stay inside their folders. The floor holds either way, and so
+does your choice for the turns Autopilot keeps going. Set it per worker in its header's **⋯** (*Ask
+first*). Workers that read Slack ask first unless you set otherwise for one. Asking first on Copilot
+or Claude, they also ask before a command that could send what they read out over the network,
+whether or not it names an address: a body or an upload, an address built from a variable, a file or
+a command's output, a download run in a shell or written where it could run later, `ssh`, `scp`,
+`rsync` or `nc`. A network check that sends nothing, such as `curl -sI <address>`, `git fetch` or
+`dig`, runs without asking; so does what they type into an address themselves, which the check can't
+tell from any other text. Autopilot leaves those cards for you.
 
 **Sandbox** (Settings → General → Workers → *Advanced*; off by default; macOS and Linux) keeps
 workers inside their own folders: their commands run in an OS sandbox, write only there, never see

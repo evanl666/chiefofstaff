@@ -71,11 +71,13 @@
   and other programs that run commands as root (`runuser`, `gosu`). Naming one only (`which sudo`,
   `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and `sudo -n true` still waits
   as it did.
-- **With Ask first, a quoted gh command waits as a plain one does.** A worker that asks first ran
-  `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no card (and so `gh issue
-  'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted
-  too, as the floor does, so a merge waits on the PR's *Ready to merge* card and a close, comment
-  or edit on a card, however the line quotes them, in `sh -c` too.
+- **With Ask first, a quoted gh merge, close, comment or edit waits as a plain one does.** A
+  worker that asks first ran `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no
+  card (and so `gh issue 'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It
+  reads them unquoted too, as the floor does, so a merge waits on the PR's *Ready to merge* card
+  and a close, comment or edit on a card, however the line quotes them, in `sh -c` too. A `gh api`
+  write it reads as it is written, as before: a quoted `api` (`gh "api" …`) or an attached field
+  (`-fname=x`) is a known limit.
 - **A program named in capitals waits as it does in lower case.** macOS's file system finds a name
   in any case, so `GH` runs gh, `BASH` bash and `SUDO` sudo. Ask first's checks and a Slack
   reader's read some names as written, and so did some of the floor's own readings, so these ran

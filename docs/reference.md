@@ -726,8 +726,9 @@ repositories you don't trust. With it on:
 ### The sandbox
 
 With the **sandbox** off (the default), a worker's commands run as you on any agent: they can
-change or delete any file you can (Chief of Staff refuses only a few outright, such as `rm -r`
-of your home or root, a push to the default branch or `sudo`).
+change or delete any file you can (Chief of Staff holds only a few for your OK, such as `rm -r` of
+your home or root and a push to the default branch, and with *Ask first*, `sudo` in the ways
+[Known limits](../SECURITY.md#known-limits) lists).
 
 With it **on** (Settings → General → Workers → *Advanced*, off by default; always for workers
 that read Slack, except on Codex):
@@ -1264,11 +1265,11 @@ and the sidebar *Autopilot until 6:00 PM*.
   in a public repository, a repository made public, a package, a gist, what a worker that reads
   Slack could send out, Actions variables of an organization or an environment or shown to other
   repositories: a repository's own it allows); deleting your home folder and the like on your
-  computer, and any command run with `sudo`; and what Chief of Staff can't read.
-  So does a command whose line holds
-  one of them anywhere, a card from before Autopilot could read it, and every card once today's
-  credits are used. What the floor refuses outright (your credentials printed, a line it can't
-  read) stays refused.
+  computer, and a card for `sudo` (a worker that asks first gets one in the ways
+  [Known limits](../SECURITY.md#known-limits) lists); and what Chief of Staff can't read. So does a
+  command whose line holds one of them anywhere, a card from before Autopilot could read it, and
+  every card once today's credits are used. What the floor refuses outright (your credentials
+  printed, a line it can't read) stays refused.
 - **A result is accepted only after its own run of the task's checks**: at the exact commit, in a
   private copy, offline (no network, credentials or keychain), with only the dependencies already
   there (workers' shared caches, filled from yours), the tree checked before and after.
@@ -2451,22 +2452,23 @@ one the line points elsewhere, or a URL, is judged where it goes. The same tiers
 (whose ChatGPT apps are off for that reason) and Claude Code.
 
 **With *Ask before changing things*** (*Ask first*, yolo off), more waits for your OK on the same
-card: a force push or a push to the default branch, `sudo`, system-level destructive commands,
-closing or reviewing PRs, changing issues, any write through `gh api` (its card shows the method and
-endpoint, `POST repos/<owner>/<repo>/labels`) or GitHub's MCP server; any merge waits for you on the
-PR's *Ready to merge* card. gh's words are read as the shell runs them, quoted or not
-(`gh pr "merge" 7`, since 0.1.81), and a program's name in any case, as macOS runs it
-(`GH pr merge 7`, `BASH <<< '…'`, since 0.1.81), and so is `sudo`: these commands, which run one as
-root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`,
-`systemd-run` but `--user`), and `osascript` asked for administrator privileges
-(`with administrator privileges`, `administrator privileges true`, JXA's `administratorPrivileges`,
-`«class badm»`), wait too (since 0.1.81; `which sudo` only names it), in the places
-[Known limits](../SECURITY.md#known-limits) lists: by its path or quoted, behind `env`, `nice` or
-`xargs`, as the word right after `find -exec`, in the script a shell it knows is given with `-c`
-(`bash -lc '…'`), in what `eval`, a trap or a substitution runs, or in code a shell is fed that it
-reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into it,
-`<(…)` of one, `at`'s input). So does code fed to a shell that it can't read, in the forms listed
-there, which may run `sudo`, its card saying so: from a file, a variable or another program
+card: a force push or a push to the default branch, `sudo` and its kin where it reads them (below),
+system-level destructive commands, closing or reviewing PRs, changing issues, a write through
+`gh api` as written (its card shows the method and endpoint, `POST repos/<owner>/<repo>/labels`; a
+quoted `api` or an attached field is a known limit) or GitHub's MCP server; a merge by `gh pr merge`
+waits for you on the PR's *Ready to merge* card. The words of gh's `pr` and `issue` commands are
+read as the shell runs them, quoted or not (`gh pr "merge" 7`, since 0.1.81), and a program's name
+in any case, as macOS runs it (`GH pr merge 7`, `BASH <<< '…'`, since 0.1.81), and so is `sudo`:
+these commands, which run one as root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`,
+`su`, `run0`, `dzdo`, `please`, `systemd-run` but `--user`), and `osascript` asked for administrator
+privileges (`with administrator privileges`, `administrator privileges true`, JXA's
+`administratorPrivileges`, `«class badm»`), wait too (since 0.1.81; `which sudo` only names it), in
+the places [Known limits](../SECURITY.md#known-limits) lists: by its path or quoted, behind `env`,
+`nice` or `xargs`, as the word right after `find -exec`, in the script a shell it knows is given
+with `-c` (`bash -lc '…'`), in what `eval`, a trap or a substitution runs, or in code a shell is fed
+that it reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into
+it, `<(…)` of one, `at`'s input). So does code fed to a shell that it can't read, in the forms
+listed there, which may run `sudo`, its card saying so: from a file, a variable or another program
 (`cat s.sh | sh`, `bash <<< "$CMD"`, `source <(npm completion)`), what the line writes into `>(sh)`
 or to a coprocess shell, other escapes or a format `echo` or `printf` would make (`\x73`, `%s`), and
 code given to a shell's `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`,
