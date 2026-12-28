@@ -5468,15 +5468,20 @@ def ask_first_lifts(reason: str, command: str) -> bool:
 # sudoedit, doas, pkexec, su, systemd's run0, dzdo and please (0.1.81 RC1, QA's E-1), and
 # systemd-run but in the user's own manager (`--user`); osascript asked for administrator
 # privileges (AppleScript's `with administrator privileges` and `administrator privileges true`,
-# JXA's `administratorPrivileges`). Its words read as the shell runs them (the floor's parser:
-# line_commands, `sh -c`, `eval`, a trap, substitutions; code fed to a shell, as fed_code reads
-# it), and v0.1.80's text rule, never less (SUDO_SAID).
+# JXA's `administratorPrivileges`, its key put together of those words, `"administrator" +
+# "Privileges"`, and AppleScript's raw `«class badm»`: QA's E-3 on 0.1.81 RC2). Its words read as
+# the shell runs them (the floor's parser: line_commands, `sh -c`, `eval`, a trap, substitutions;
+# code fed to a shell, as codes_fed reads it, in them too), and v0.1.80's text rule, never less
+# (SUDO_SAID).
 ELEVATORS = frozenset({"sudo", "sudoedit", "doas", "pkexec", "su", "run0", "dzdo", "please"})
 ELEVATOR_WORD = re.compile(
     r"(?<![\w.-])(?:sudo|sudoedit|doas|pkexec|su|run0|dzdo|please|systemd-run)(?![\w.-])"
 )
-ADMIN_SCRIPT = re.compile(r"administrator\s+privileges|administratorPrivileges", re.IGNORECASE)
+ADMIN_SCRIPT = re.compile(r"administrator\W*privileges|\bbadm\b", re.IGNORECASE)
 SUDO_SAID = re.compile(r"(^|[\s;&|(])sudo\s")
+# Where printf or echo break what they print into lines (`\n`, `\t`; printed makes them): a word
+# after one is a word of its own (`printf 'ls\nsudo …' | sh`, QA's E-1r on 0.1.81 RC2).
+PRINTED_BREAKS = re.compile(r"\\[nt]")
 # A runner's word after which its command stands (find's `-exec`, `uv run`, `pnpm exec`…).
 RUNS_NEXT = frozenset({"-exec", "-execdir", "-ok", "-okdir", "run", "exec", "x", "dlx"})
 
@@ -5486,14 +5491,17 @@ def runs_elevated(command: str, cwd: str = "", depth: int = 0) -> bool:
     it: one standing as a command (past `env`, `nice`, `xargs`, `timeout`…, or after a runner's
     word: `find -exec`, `uv run`), in the line or in what it runs (`sh -c`, `eval`, a trap,
     `$(…)`; code it feeds a shell, read as a line of its own: a pipe, a here-string, `<(…)`, at's
-    and batch's input, fed_code; a heredoc a shell reads), however its name is written (a path,
-    quotes, a backslash); a command whose name the line makes (`S=sudo; $S …`, `$(echo sudo) …`)
-    in a line that names one; systemd-run of the system's manager; osascript asked for
-    administrator privileges. Only naming one (`which sudo`, `man sudo`) runs nothing as root;
-    code a shell reads that can't be read so (a file, a variable) isn't read here."""
+    and batch's input, codes_fed, in what it runs too; a heredoc a shell reads), however its name
+    is written (a path, quotes, a backslash); a command whose name the line makes (`S=sudo; $S …`,
+    `$(echo sudo) …`) in a line that names one; systemd-run of the system's manager; osascript
+    asked for administrator privileges. Only naming one (`which sudo`, `man sudo`) runs nothing
+    as root. Code fed to a shell that can't be read (a file's, a variable's) isn't read here, and
+    voids none of the rest (QA's E-2 on 0.1.81 RC2): fed_unknown holds it."""
     if SUDO_SAID.search(command):
         return True
     unquoted = squashed(command)
+    if "\\" in command and not ELEVATOR_WORD.search(unquoted):
+        unquoted += " " + squashed(PRINTED_BREAKS.sub(" ", command))
     admin = "osascript" in unquoted and bool(ADMIN_SCRIPT.search(unquoted))
     if not admin and not ELEVATOR_WORD.search(unquoted):
         return False
@@ -5521,9 +5529,12 @@ def runs_elevated(command: str, cwd: str = "", depth: int = 0) -> bool:
                 return True
         shell = shell or (bool(rest) and program_of(rest[0]) in FED_SHELLS | FED_LATER)
     try:
-        texts = fed_code(command) or []
+        found = codes_fed(command)
     except TooComplexError:
         return True  # (Too long to read whole, naming one.)
+    # (What can be read of it, and what `sh -c`, eval, a trap and its substitutions run, for the
+    # code they feed a shell in turn: `bash -c "sh <<< '…'"`, QA's E-1r on 0.1.81 RC2.)
+    texts = [] if found is None else [*found.texts, *found.scripts, *found.inside]
     if shell and "<<" in command:
         texts += [body for body, _ in heredocs(command)[1]]
     # (Each code once: the same code fed again, `echo ls | sh` 3,571 times over, reads the same.)
@@ -5539,6 +5550,107 @@ def system_unit(rest: Sequence[str]) -> bool:
         if not word.startswith("-"):
             break
     return True
+
+
+# With Ask first, a shell fed code that can't be read whole waits for the owner's OK (QA's E-2 and
+# E-3 on 0.1.81 RC2: one such voided the reading of the rest of its line, and code made as the
+# line runs, `… | base64 -d | sh`, ran with no card), as a Slack reader's network check asks for
+# it: what it runs may run sudo.
+FED_UNKNOWN = "a shell fed code that can't be read, which may run sudo"
+
+
+def fed_unknown(command: str, cwd: str = "", depth: int = 0) -> bool:
+    """Whether a line feeds a shell code that can't be read whole, in it or in what it runs (`sh
+    -c`, eval, a trap, substitutions, code it feeds a shell), MOST_NESTED deep: on its input or as
+    a file the line makes (codes_fed: a file's, a variable's, another program's, `cat s.sh | sh`,
+    `bash <<< "$C"`, `… | base64 -d | sh`, `source <(npm completion)`; what printf or echo make
+    of escapes or a format), or as code a shell is given whose command a substitution or a
+    variable makes (`sh -c "$(…)"`, `eval "$C"`: names_made; a heredoc's too). A line that
+    doesn't parse, or is too long to, where it names a shell (as feeds_shell reads it). Only a
+    line that may feed a shell is parsed for it (may_feed)."""
+    if not may_feed(command):
+        return False
+    if depth > MOST_NESTED:
+        return True
+    try:
+        found = codes_fed(command)
+    except TooComplexError:
+        found = None
+    if found is None:
+        return fed_named(squashed(command))
+    if found.unknown:
+        return True
+    # (A download a shell runs is Ask first's own, as before, on its own card Autopilot may allow:
+    # piped_download, download_run. One they don't hold isn't: `curl … | dash`.)
+    if found.fetched and not (piped_download(command) or download_run(command)):
+        return True
+    fed = dict.fromkeys([*found.texts, *found.bodies, *found.scripts])
+    made = [text for text in fed if names_made(text)]
+    if made and not (
+        all(text == MADE_UP for text in made)
+        and all(DOWNLOADED.match(body) for body in found.inside)
+        and download_run(command)
+    ):
+        return True  # (But `sh -c "$(curl …)"`, a download's code, as before.)
+    return any(fed_unknown(text, cwd, depth + 1) for text in dict.fromkeys([*fed, *found.inside]))
+
+
+def names_made(code: str) -> bool:
+    """Whether code a shell is given runs a command whose name a substitution or a variable makes
+    (`$C`, `$(…)`, made_up; but a lookup, `command -v $C`, and a case's patterns): what it runs
+    can't be read."""
+    if not NAME_MADE_HINT.search(code):
+        return False  # (No name of it can be made: made_up needs one of these.)
+    if not CODE_BREAKS.search(code):
+        first = code.split(maxsplit=1)[0] if code.strip() else ""
+        if first and "=" not in first and first not in NAME_PASSES:
+            return NAME_MADE_HINT.search(first) is not None  # (One command: its name, plain.)
+    parsed = shell_commands(marked(code))
+    if parsed is None:
+        return False
+    patterns = False
+    for joiner, words in parsed[0]:
+        patterns = case_ends(joiner) or (patterns and joiner == "|")
+        if patterns or looked_up(words):
+            continue
+        name, _ = command_name(unwrapped(words)[0])
+        if name and made_up(name):
+            return True
+    return False
+
+
+# What a line may feed a shell with, for a first look before fed_unknown parses it (a line of
+# ordinary work is parsed for none of it): a pipe or a redirection of its input (`|`, `<`, zsh's
+# `=(`), into a shell, `source`, at or batch, or a command whose name the line makes (`$`, a
+# backquote, a glob or braces: made_up); or code given to a shell, eval, a trap, env's `-S` or an
+# alias (FED_GIVEN, as a word of its own) and a name the line may make in it.
+FED_INTO = re.compile(r"[|<]|=\(")
+FED_LATER_NAMED = re.compile(r"(?<![\w.-])(?:at|batch)(?![\w.-])")
+FED_GIVEN = re.compile(
+    r"(?:^|[\s;&|(){}`])(?:eval|trap|alias|-\w*[cs]\w*|--split-string)(?=[\s;&|()]|$)"
+    r"|(?:aliases|functions)\["
+)
+NAME_MADE_HINT = re.compile(r"[$`{*?\[\x00]")
+# What a substitution runs that downloads (download_run's: `$(curl …)`).
+DOWNLOADED = re.compile(r"\s*(?:sudo\s+)?(?:curl|wget)\b")
+# Code of one simple command, written with none of these, names its command by its first word
+# but where that is an assignment, a reserved word or one that runs the word after it (names_made
+# reads those as the shell does).
+CODE_BREAKS = re.compile(r"[;&|()\n`{}'\"\\]")
+NAME_PASSES = KEYWORDS | WRAPPERS | frozenset(FED_WRAPPERS)
+
+
+def may_feed(text: str) -> bool:
+    """Whether a line may feed a shell code (fed_unknown's first look, in its text: see FED_INTO,
+    FED_GIVEN), so that a line of ordinary work isn't parsed for it."""
+    made = NAME_MADE_HINT.search(text) is not None
+    into = FED_INTO.search(text) is not None
+    if not (into or made):
+        return False
+    unquoted = squashed(text)
+    if into and (made or fed_named(unquoted) or FED_LATER_NAMED.search(unquoted)):
+        return True
+    return made and FED_GIVEN.search(unquoted) is not None
 
 
 # Commands a worker may not run on its own; it must ask the owner through the Router. Each
@@ -5561,6 +5673,7 @@ DANGEROUS: list[tuple[Callable[[str, str], bool], str]] = [
     (matches(r"\b(mkfs|diskutil\s+erase|shutdown|reboot)\b"), "system-level destructive command"),
     # (Last: a line v0.1.80 held for another reason, or refused outright, is said as before.)
     (runs_elevated, SUDO_REFUSED),
+    (fed_unknown, FED_UNKNOWN),
 ]
 
 
@@ -8290,15 +8403,20 @@ def looked_up(words: Sequence[str]) -> bool:
 
 
 # What prints the code a pipe feeds a shell, read as that code: echo's words, printf's (each a
-# line of it, its escapes made: `printf 'nc …\\n' | sh`).
+# line of it, its escapes made: `printf 'nc …\\n' | sh`). What they'd make of another escape or
+# of a format (`\x73`, `\0163`, `\e`; printf's `%s`) is made as the line runs, not read (QA's E-3
+# on 0.1.81 RC2: `printf '\x73\x75\x64\x6f …' | sh`, `printf 'su%s …' do | sh`).
 PRINTERS = frozenset({"echo", "printf"})
 PRINTED_ESCAPES = {"\\n": "\n", "\\t": "\t", "\\\\": "\\"}
+PRINTED_ESCAPE = re.compile(r"\\(.?)", re.DOTALL)
+PRINTED_FORMAT = re.compile(r"%(.?)", re.DOTALL)
 ECHO_OPTION = re.compile(r"-[neE]+")
 
 
 def printed(words: Sequence[str]) -> str | None:
     """The text echo or printf of these words prints, as code a shell may be fed; None for
-    another command, or words that aren't written plainly (a variable, a substitution)."""
+    another command, words that aren't written plainly (a variable, a substitution), an escape
+    but those it makes (PRINTED_ESCAPES), or a format of printf's (`%s`; `%%` prints `%`)."""
     rest, _ = unwrapped(list(words))
     name, start = command_name(rest)
     program = program_of(name) if name else ""
@@ -8307,6 +8425,17 @@ def printed(words: Sequence[str]) -> str | None:
     ]
     if program not in PRINTERS or any(unread(word) for word in given):
         return None
+    for word in given:
+        if "\\" in word and any(
+            f"\\{made.group(1)}" not in PRINTED_ESCAPES for made in PRINTED_ESCAPE.finditer(word)
+        ):
+            return None
+        if (
+            program == "printf"
+            and "%" in word
+            and any(made.group(1) != "%" for made in PRINTED_FORMAT.finditer(word))
+        ):
+            return None
     text = ("\n" if program == "printf" else " ").join(given)
     for escape, made in PRINTED_ESCAPES.items():
         text = text.replace(escape, made)
@@ -8315,6 +8444,22 @@ def printed(words: Sequence[str]) -> str | None:
 
 # What runs its input later as a shell reads it (B-6): read as code a shell is fed.
 FED_LATER = frozenset({"at", "batch"})
+# What a line holds, read unquoted (squashed), where a command of it may give a shell code to run
+# (inner_scripts, code_of: `sh -c`, `env -S`, eval, a trap, an alias's or a function's value):
+# only then are its commands read for that code (codes_fed, once a line). An option starts a
+# word: the `-` of `a-e` is read once, not again at each (a set of ranges, `[a-ea-e…]`).
+GIVES_CODE = re.compile(r"(?<![\w-])-[\w-]*[cs]|\beval\b|\btrap\b|alias|functions\[")
+# A heredoc's operator (`<<EOF`, `<<-EOF`), not a here-string's (`<<<`).
+HEREDOC_OPERATOR = re.compile(r"(?<!<)<<(?!<)")
+
+
+def heredoc_word(word: str) -> bool:
+    """Whether a word of a command (as shell_commands keeps them whole) is a heredoc's
+    redirection (`<<EOF`, `0<<-EOF`), not a here-string's."""
+    if not isinstance(word, Redirecting):
+        return False
+    operator = word[word.at :]
+    return operator.startswith("<<") and not operator.startswith("<<<")
 
 
 def fed_code(command: str) -> list[str] | None:
@@ -8326,34 +8471,82 @@ def fed_code(command: str) -> list[str] | None:
     RC2: these ran with no card for a Slack reader, where the heredoc form asked. Read once a
     line (codes_fed: Ask first's sudo check and a Slack reader's network check each ask)."""
     found = codes_fed(command)
-    return None if found is None else list(found)
+    return None if found is None or found.unread else list(found.texts)
+
+
+@dataclass(frozen=True)
+class Fed:
+    """codes_fed's reading of a line: the code it feeds a shell that can be read (`texts`, each a
+    line of its own); whether some code it feeds one can't be, as a Slack reader's network check
+    reads it (`unread`: fed_code None), and as Ask first does (`unknown`: but `cat <<'EOF' | sh`,
+    whose body Ask first reads), the rest read all the same (QA's E-2 on 0.1.81 RC2); the
+    heredocs' bodies a shell, at or batch reads, its own or a cat's piped to it (`bodies`); the
+    code its commands give a shell to run (`scripts`: `sh -c`'s, eval's, a trap's: inner_scripts,
+    code_of) and what its substitutions run (`inside`), each read in turn as a line. A shell's
+    input from a file (`sh < s.sh`) is a script's, as `sh s.sh` (Known limits), for both."""
+
+    texts: tuple[str, ...]
+    unread: bool
+    unknown: bool
+    bodies: tuple[str, ...]
+    scripts: tuple[str, ...]
+    inside: tuple[str, ...]
+    # Code a shell is fed straight from a download (`curl … | sh`, `bash <(curl …)`): unread, and
+    # not unknown, where Ask first's download rules hold it (fed_unknown).
+    fetched: bool = False
+
+
+# What downloads code a shell may be fed (piped_download's and download_run's).
+DOWNLOADERS = frozenset({"curl", "wget"})
+
+
+def downloaded(words: Sequence[str]) -> bool:
+    """Whether a simple command downloads (curl, wget), past what runs the one after it."""
+    name, _ = command_name(unwrapped(redirection_free(list(words)))[0])
+    return bool(name) and program_of(name) in DOWNLOADERS
 
 
 @functools.lru_cache(maxsize=16)
-def codes_fed(command: str) -> tuple[str, ...] | None:
-    """fed_code's reading of a line, kept."""
+def codes_fed(command: str) -> Fed | None:
+    """fed_code's reading of a line, kept (None: it doesn't parse)."""
     parsed = shell_commands(command, whole=True)
     if parsed is None:
         return None
     commands = parsed[0]
     texts: list[str] = []
+    scripts: list[str] = []
+    unread_any = unknown = fetched = False
+    gives = GIVES_CODE.search(squashed(command)) is not None
+    heredoc_bodies = (
+        [body for body, _ in heredocs(command)[1]] if HEREDOC_OPERATOR.search(command) else []
+    )
+    body_at = 0
+    bodies: list[str] = []
+    own: list[str] = []  # (The heredocs' bodies of the command before: `cat <<'EOF' | sh`.)
     for index, (joiner, words) in enumerate(commands):
         if not words:
             continue
+        if heredoc_bodies:
+            count = sum(1 for word in words if heredoc_word(word))
+            before, own = own, heredoc_bodies[body_at : body_at + count]
+            body_at += count
+        else:
+            before = own
         plain = redirection_free(words)
         rest, xargs = unwrapped(plain)
         name = program_of(rest[0]) if rest else ""
         launched = None if name in FED_SHELLS | FED_LATER else slack_command(plain)
         if launched and launched[0]:
             rest, name = launched[0], program_of(launched[0][0])  # (What a launcher runs: B-6.)
+        piped = "|" in joiner.replace("||", "")
+        kind, script = code_of(rest, piped, xargs)
+        if gives:
+            scripts += [*([] if script is None else [script]), *inner_scripts(plain)]
         following = commands[index + 1] if index + 1 < len(commands) else None
         last = words[-1]
-        process = (
-            isinstance(last, Redirecting)
-            and last[last.at :] == "<"
-            and following is not None
-            and following[0].startswith("(")
-        )
+        # (`<(…)`; zsh's `=(…)`, its file too.)
+        opens = (isinstance(last, Redirecting) and last[last.at :] == "<") or last == "="
+        process = opens and following is not None and following[0].startswith("(")
         if process and (name in {"source", "."} or name in FED_SHELLS):
             inner = []
             # (Read in place, not copied: a copy of the rest at each made a line of them square.)
@@ -8363,30 +8556,49 @@ def codes_fed(command: str) -> tuple[str, ...] | None:
                     break
                 inner.append(later)
             text = printed(inner[0]) if len(inner) == 1 else None
-            if text is None:
-                return None
-            texts.append(text)
+            if text is not None:
+                texts.append(text)
+            elif len(inner) == 1 and downloaded(inner[0]):
+                unread_any = fetched = True  # (`bash <(curl …)`: a download's.)
+            else:
+                unread_any = unknown = True
             continue
-        piped = "|" in joiner.replace("||", "")
-        kind, _ = code_of(rest, piped, xargs)
         if name in FED_LATER:  # (They run their input later, as a shell reads it: B-6.)
             kind = "stdin"
             if any(isinstance(word, Redirecting) and word[word.at :] == "<" for word in words):
-                return None  # (A file's: not read here.)
+                unread_any = unknown = True  # (A file's: not read here.)
+                continue
         if kind not in {"stdin", "fed"}:
             continue
+        bodies += own
         for at, word in enumerate(words):
             if isinstance(word, Redirecting) and word[word.at :].startswith("<<<"):
                 given = word[word.at + 3 :] or (str(words[at + 1]) if at + 1 < len(words) else "")
                 if not given or unread(given):
-                    return None
-                texts.append(given)
+                    unread_any = unknown = True
+                else:
+                    texts.append(given)
         if piped:
-            text = printed(redirection_free(commands[index - 1][1])) if index else None
-            if text is None:
-                return None
-            texts.append(text)
-    return tuple(texts)
+            producer = redirection_free(commands[index - 1][1]) if index else None
+            text = printed(producer) if producer is not None else None
+            if text is not None:
+                texts.append(text)
+            elif producer == ["cat"] and before:
+                unread_any = True  # (`cat <<'EOF' | sh`: its bodies, read as Ask first reads them.)
+                bodies += before
+            elif producer is not None and downloaded(producer):
+                unread_any = fetched = True  # (`curl … | sh`: a download's.)
+            else:
+                unread_any = unknown = True
+    return Fed(
+        tuple(texts),
+        unread_any,
+        unknown,
+        tuple(bodies),
+        tuple(scripts),
+        tuple(parsed[1]),
+        fetched,
+    )
 
 
 def shell_denial(
@@ -14013,6 +14225,7 @@ CARD_WORDS = {
         "creating a repository whose visibility the command doesn't say (it may be public)"
     ),
     SUDO_REFUSED: "running a command with sudo",
+    FED_UNKNOWN: "feeding a shell code Chief of Staff can't read, which may run sudo",
 }
 # The worker's words in reasons made of others (a tool's name and its reason, gh api's
 # endpoints), as the owner reads them.
@@ -16702,6 +16915,9 @@ CARD_KINDS: dict[str, str] = {
     GH_SAYS[("copilot", None)]: KIND_UNREAD,
     GH_SAYS[("preview", None)]: KIND_UNREAD,
     GH_SAYS[("agent-task", None)]: KIND_UNREAD,
+    # With Ask first, a shell fed code that can't be read: what it runs may run sudo, or anything
+    # (0.1.81 RC2, QA's E-2 and E-3).
+    FED_UNKNOWN: KIND_UNREAD,
     # What Autopilot may allow: ordinary work the floor holds (an issue, a label or a milestone
     # deleted, a repository archived, unarchived or renamed, a repository's own Actions
     # variables), and what Ask first holds that the floor lets run (a download run, gh writes of

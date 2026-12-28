@@ -21,19 +21,27 @@
   'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It reads them unquoted
   too, as the floor does, so a merge waits on the PR's *Ready to merge* card and a close, comment
   or edit on a card, however the line quotes them, in `sh -c` too.
-- **With Ask first, `sudo` waits in more of the ways a line runs it.** Ask first matched `sudo`
-  in a line's text, so `sh -c 'sudo …'`, `/usr/bin/sudo …` and `doas …` ran with no card. It now
-  reads the line as the floor does: a command run as root or as another user (`sudo`,
-  `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, `please`, `systemd-run` but `--user`), by
-  its path or quoted, inside `sh -c`, `eval`, a trap or a substitution, behind `env`, `nice` or
-  `xargs`, after `find -exec`, or in code the line feeds a shell (`echo '…' | sh`,
-  `sh <<< '…'`, `bash <(…)`, a heredoc, `at`'s input), and `osascript` asked for administrator
-  privileges (`with administrator privileges`, `administrator privileges true`, JXA's
-  `administratorPrivileges`), waits for your OK on a card. Not read yet, so they may run with no
-  card as before (see *Known limits* in SECURITY.md): what a launcher starts later or elsewhere
-  (`script -c`, `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), code a shell reads from a
-  file or a variable, and other programs that run commands as root. Naming one only (`which
-  sudo`, `man sudo`) and `echo hi | sh` run as before, and `sudo -n true` still waits as it did.
+- **With Ask first, `sudo` waits in more of the ways a line runs it, and so does a shell fed code
+  it can't read.** Ask first matched `sudo` in a line's text, so `sh -c 'sudo …'`,
+  `/usr/bin/sudo …` and `doas …` ran with no card. It now reads the line as the floor does: a
+  command run as root or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`,
+  `dzdo`, `please`, `systemd-run` but `--user`), by its path or quoted, inside `sh -c`, `eval`, a
+  trap or a substitution, behind `env`, `nice` or `xargs`, after `find -exec`, or in code the line
+  feeds a shell, read as a line of its own (a here-string, a heredoc, what one `echo` or `printf`
+  pipes into it, `<(…)` of one, `at`'s input), and `osascript` asked for administrator privileges
+  (`with administrator privileges`, `administrator privileges true`, JXA's
+  `administratorPrivileges`, `«class badm»`), waits for your OK on a card. A shell fed code it
+  can't read whole waits too, its card saying so, as it may run `sudo`, and the rest of the line
+  is read all the same: code from a file, a variable or another program (`cat s.sh | sh`,
+  `bash <<< "$CMD"`, `… | base64 -d | sh`, `source <(npm completion)`), other escapes or a format
+  `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell or `eval` whose command
+  the line makes (`sh -c "$(…)"`, `eval "$CMD"`). Not read, so they may run with no card as before
+  (see *Known limits* in SECURITY.md): what a launcher starts later or elsewhere (`script -c`,
+  `tmux`, `screen`, `launchctl`, `crontab`, `at -f`), a script a shell runs from a file
+  (`sh s.sh`, `bash -s < s.sh`), what an interpreter does, code the line makes as it runs outside
+  what a shell is fed, and other programs that run commands as root. Naming one only
+  (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run as before, and
+  `sudo -n true` still waits as it did.
 - **Deleting a comment waits for your OK, unless the worker's own task posted it.** A worker acts
   as your GitHub account, and `gh api -X DELETE repos/…/issues/comments/…` ran at once, so it could
   delete your comments or anyone's. Deleting a comment (an issue's or a PR's, a review comment, a
