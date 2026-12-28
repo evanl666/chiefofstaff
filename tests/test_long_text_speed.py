@@ -1066,6 +1066,15 @@ LINE_SHAPES = {
     "a find's runs of finds, none ended": lambda n: "find . " + repeated("-exec find ", n - 7),
     "a run of launchers": lambda n: repeated("caffeinate -i ", n - 4) + "true",
     "tmux's commands, one after another": lambda n: "tmux " + repeated("new 'ls' \\; ", n - 5),
+    # (0.1.81 RC4, QA's E-5r: a name read as macOS's file system finds it, each letter Unicode
+    # folds to plain ones replaced through the line, folded; and what it then names read so.)
+    "letters the file system folds, as words": lambda n: (
+        "echo " + repeated("\u017f \ufb01 \u00df ", n - 5)
+    ),
+    "names the file system folds, as words": lambda n: (
+        "echo " + repeated("\u017fudo \ufb01nd \u00dfh ", n - 5)
+    ),
+    "a line of finds spelled with a ligature": lambda n: repeated("\ufb01nd . -name x; ", n),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)

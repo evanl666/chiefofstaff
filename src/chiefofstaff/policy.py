@@ -200,18 +200,50 @@ PLAIN_NAME = re.compile(r"[A-Za-z0-9_./+:@%,~-]+|\[\[?")
 
 # Windows' endings of a program's name (`gh.exe`): program_of.
 PROGRAM_ENDINGS = (".exe", ".cmd", ".bat", ".com")
+# The letters macOS's file system finds as plain ones, past lower case (APFS folds a name's case
+# as Unicode does: sudo spelled with the long s, U+017F, is sudo, `ﬁnd` find, `ßh` ssh; QA's E-5r
+# on 0.1.81 RC4; lower case makes the Kelvin sign's K a k, and ẞ ß). Each other letter it folds
+# folds to one no name a check reads is spelled with (a letter with a mark); the Greek question
+# mark (U+037E) it finds as `;`, which no such name holds, kept as it is: never a separator the
+# shell doesn't see.
+APFS_LETTERS = {"\u00df": "ss", "\u017f": "s", "\ufb00": "ff", "\ufb01": "fi", "\ufb02": "fl",
+                "\ufb03": "ffi", "\ufb04": "ffl", "\ufb05": "st", "\ufb06": "st"}  # fmt: skip
+
+
+def folded(text: str) -> str:
+    """A name, or a line's text, in lower case as macOS's file system finds a name: `SUDO`,
+    sudo with the long s (U+017F) and `ﬁnd` are sudo and find (APFS_LETTERS). Each letter's own
+    replace, in time linear in the text (an ASCII one's: lower case alone)."""
+    text = text.lower()
+    if text.isascii():
+        return text
+    for letter, plain in APFS_LETTERS.items():
+        if letter in text:
+            text = text.replace(letter, plain)
+    return text
 
 
 @functools.lru_cache(maxsize=1024)
 def program_of(word: str) -> str:
     """The program a command's name runs, as the system finds it: past its folder, in lower
-    case (macOS's file system ignores case: `GIT` runs git), without a Windows ending. Kept: the
-    floor's readers each ask it of each command (0.1.75: a run of functions, of thousands)."""
+    case (macOS's file system ignores case: `GIT` runs git; and folds it as Unicode does, `ﬁnd`
+    runs find: folded), without a Windows ending. Kept: the floor's readers each ask it of each
+    command (0.1.75: a run of functions, of thousands)."""
     name = word.rsplit("/", 1)[-1]
     if "\\" in name:
         name = name.rsplit("\\", 1)[-1]
-    name = name.lower()
+    name = folded(name)
     return name.rsplit(".", 1)[0] if name.endswith(PROGRAM_ENDINGS) else name
+
+
+def git_named(word: str) -> str:
+    """The command git runs for the word that names it: one of its own (GIT_COMMANDS) only as
+    written (`git PUSH` it refuses, an alias so named aside); another, a program `git-<word>`
+    of git's own folder or the PATH, as macOS's file system finds it: folded (`git SUBTREE push`
+    runs git-subtree, `git CREDENTIAL-OSXKEYCHAIN get` the keychain's helper; QA's E-5r on
+    0.1.81 RC4, its class)."""
+    name = folded(word)
+    return word if name == word or name in GIT_COMMANDS else name
 
 
 def command_name(words: list[str]) -> tuple[str, int]:
@@ -1935,7 +1967,8 @@ def git_command(
     if index >= len(words):
         return None
     modifiers = bool(tally and tally.modifiers)
-    return Git(folder, config, words[index:], elsewhere, folder != cwd, modifiers)
+    rest = [git_named(words[index]), *words[index + 1 :]]  # (Its command as git runs it.)
+    return Git(folder, config, rest, elsewhere, folder != cwd, modifiers)
 
 
 def switch_of(arguments: list[str]) -> tuple[str, str] | None:
@@ -2282,9 +2315,9 @@ def loose_pushes(command: str, cwd: str) -> list[Push]:
             gits = gits or bool(git)
             continue
         gits, rest = True, stretch[push.end() :].split()
-        # (Their names in any case, as the system finds them: `XARGS git push`.)
+        # (Their names in any case or spelling, as the system finds them: `XARGS git push`.)
         runs_it = {
-            word.lower() for word in re.findall(r"[\w.+-]+", stretch[: git.start()] if git else "")
+            folded(word) for word in re.findall(r"[\w.+-]+", stretch[: git.start()] if git else "")
         }
         if (
             not git
@@ -3638,9 +3671,10 @@ def alias_switches_to(text: str) -> bool:
 
 
 def squashed(command: str) -> str:
-    """A line without quotes, backslashes and line continuations, in lower case: where a word
-    of it says `push` (or an alias) however it is quoted."""
-    return command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\")).lower()
+    """A line without quotes, backslashes and line continuations, in lower case as the file
+    system finds a name (folded: `ﬁnd`, find): where a word of it says `push` (or an alias, a
+    program's name) however it is quoted or spelled."""
+    return folded(command.replace("\\\n", "").translate(str.maketrans("", "", "'\"\\")))
 
 
 def may_alias(text: str) -> bool:
@@ -3743,7 +3777,7 @@ class Writes:
             word = word[found.end() :]
         if found := OPTION_VALUE.match(word):  # (`of=FILE`, `--file=FILE`.)
             word = word[found.end() :]
-        word = word.strip(")}`").lower()
+        word = folded(word.strip(")}`"))
         if word:
             self.config = self.config or git_config_file(word, self.here)
             self.names.add(word.rsplit("/", 1)[-1] if len(self.names) < MOST_WRITTEN else "*")
@@ -3831,10 +3865,10 @@ class Writes:
                     target = ">" if writes else "<"
                 head = token[: token.at]
                 if head and not head.isdigit():
-                    words.append(head.lower())
+                    words.append(folded(head))
                     given.append(head)
             else:
-                words.append(token.lower())
+                words.append(folded(token))
                 given.append(token)
         return scripts
 
@@ -4708,7 +4742,7 @@ def pushing_of(entries: list[tuple[str, str | None]] | None) -> Pushing:
         elif lower == "include.path" or (
             lower.startswith("includeif.") and lower.endswith(".path")
         ):
-            name = (value or "").lower().rstrip("/").rsplit("/", 1)[-1]
+            name = folded(value or "").rstrip("/").rsplit("/", 1)[-1]  # (As `written` reads it.)
             pushing.includes.add(name or "*")
             pushing.onbranch = pushing.onbranch or lower.startswith("includeif.onbranch:")
         elif lower == "push.default":
@@ -5680,17 +5714,18 @@ SYSTEM_HARMS = "system-level destructive command"
 
 def harms_system(command: str, cwd: str = "") -> bool:
     """Whether a line says what harms the system (SYSTEM_HARM) in its text, or runs a command so
-    named in another case (its name as the system finds it, program_of, and its first word)."""
+    named in another case or spelling (its name as the system finds it, program_of, and its first
+    word: folded)."""
     if SYSTEM_HARM.search(command):
         return True
-    if not SYSTEM_HARM.search(command.lower()):
+    if not SYSTEM_HARM.search(folded(command)):
         return False
     try:
         commands = line_commands(command)
     except TooComplexError:
         return True  # (Nested too deep to read, saying one.)
     return any(
-        rest and SYSTEM_HARM.match(" ".join([program_of(rest[0]), *rest[1:2]]))
+        rest and SYSTEM_HARM.match(" ".join([program_of(rest[0]), *map(folded, rest[1:2])]))
         for _, rest in commands
     )
 
@@ -7616,7 +7651,7 @@ def net_git(arguments: list[str]) -> bool:
         elif option.startswith(("--config-env=", "-c")) and option != "-c":
             settings.append(option.partition("=")[2] if option[1] == "-" else option[2:])
         at += 2 if option in GIT_GLOBAL_VALUED else 1  # (Its options before its command.)
-    if at >= len(arguments) or arguments[at] not in GIT_REMOTES:
+    if at >= len(arguments) or git_named(arguments[at]) not in GIT_REMOTES:
         return False
     if any(GIT_ADDRESS_SETTING.fullmatch(given.partition("=")[0]) for given in settings):
         return True
@@ -7625,7 +7660,7 @@ def net_git(arguments: list[str]) -> bool:
     # (Its remote: the first operand, `remote add`'s and `set-url`'s address, `--repo=`'s; not a
     # refspec, `v1.2:refs/tags/v1.2`.)
     operands = [word for word in arguments[at + 1 :] if not word.startswith("-")]
-    named = operands[1:3] if arguments[at] == "remote" else operands[:1]
+    named = operands[1:3] if git_named(arguments[at]) == "remote" else operands[:1]
     named += [w.partition("=")[2] for w in arguments if w.startswith(("--repo=", "--remote="))]
     return any(GIT_ADDRESS.search(word) for word in named)
 
@@ -8095,7 +8130,7 @@ def git_sends(arguments: Sequence[str]) -> bool:
     at = 0
     while at < len(arguments) and arguments[at].startswith("-"):
         at += 2 if arguments[at] in GIT_GLOBAL_VALUED else 1  # (Its options before its command.)
-    command = arguments[at] if at < len(arguments) else ""
+    command = git_named(arguments[at]) if at < len(arguments) else ""
     if command in GIT_MAILERS:
         return True
     operands = [word for word in arguments[at + 1 :] if not word.startswith("-")]
@@ -8389,8 +8424,8 @@ def network_read(command: str, depth: int, budget: list[int]) -> bool:
     if depth > MOST_NESTED:
         return True
     parsed = shell_commands(command)
-    if parsed is None:
-        return any(word in NET_PROGRAMS for word in re.findall(r"[\w.+-]+", command))
+    if parsed is None:  # (Each word as the file system finds a name: `SSH`, folded.)
+        return any(word in NET_PROGRAMS for word in re.findall(r"[\w.+-]+", folded(command)))
     commands, inside = parsed
     fed, heredoc = False, "<<" in command  # (One may be given to what a launcher runs.)
     sourced = False
@@ -11844,7 +11879,9 @@ def tool_command(
     command = words[at - 1]
     if made_up(command):
         return MAYBE_TOOL if named else None
-    if command in {"push", "send-pack"} or (command == "subtree" and pushed(words, at, reads)):
+    if command in {"push", "send-pack"} or (
+        git_named(command) == "subtree" and pushed(words, at, reads)
+    ):
         return MAYBE_TOOL
     if command == "config":
         return git_config_sets(words, at)
@@ -12775,7 +12812,9 @@ def path_reached(word: str, here: tuple[str, ...] | None) -> tuple[str, ...] | N
     parts = [base[0], *path_parts("/".join([*base[1:], rest]))]
     if parts[0] == "/":
         home = home_parts()
-        if tuple(parts[1 : 1 + len(home)]) == home:
+        if tuple(parts[1 : 1 + len(home)]) == home or (
+            len(parts) > len(home) and home_named(parts[1 : 1 + len(home)])
+        ):
             parts = ["~", *parts[1 + len(home) :]]
     return tuple(parts)
 
@@ -12793,14 +12832,42 @@ def home_parts() -> tuple[str, ...]:
     return home_parts_of(os.path.expanduser("~"))  # noqa: PTH111 (no Path made: S-1's cost)
 
 
+@functools.lru_cache(maxsize=8)
+def folded_parts(parts: tuple[str, ...]) -> tuple[str, ...]:
+    """A path's parts, each as macOS's file system finds a name (folded)."""
+    return tuple(map(folded, parts))
+
+
+def home_named(parts: Sequence[str]) -> bool:
+    """Whether these parts, past the root, are the home folder's (or those of one above it) as
+    macOS's file system finds them: in any case, folded (`/USERS/EVAN`, `/Users` with the long
+    s; QA's E-5r on 0.1.81 RC4, its class)."""
+    home = folded_parts(home_parts())
+    return len(parts) <= len(home) and all(
+        folded(part) == name for part, name in zip(parts, home, strict=False)
+    )
+
+
 def credential_place(path: tuple[str, ...]) -> bool:
     """Whether a path (path_reached) is one of CREDENTIAL_PLACES, its patterns as the shell's, in
-    any case (macOS's file system ignores it: `cd ~/.config && cd GH && cat hosts.yml`)."""
+    any case (macOS's file system ignores it: `cd ~/.config && cd GH && cat hosts.yml`; and
+    folds it as Unicode does: `~/.conﬁg`, place_named)."""
     tail = path[1:]
     return path[0] == "~" and any(
         len(tail) == len(place)
-        and all(matches_one((name,), part.lower()) for name, part in zip(place, tail, strict=True))
+        and all(place_named(name, part) for name, part in zip(place, tail, strict=True))
         for place in CREDENTIAL_PLACES
+    )
+
+
+def place_named(name: str, part: str) -> bool:
+    """Whether a path's part (a pattern, as the shell's) may be this name of CREDENTIAL_PLACES'
+    as macOS's file system finds it: in lower case, and folded (`hoﬆs.yml`, QA's E-5r on
+    0.1.81 RC4); each, as a pattern's letter is read as written (a bracket of all but the long
+    s, U+017F, matches an s)."""
+    lower = part.lower()
+    return matches_one((name,), lower) or (
+        not lower.isascii() and matches_one((name,), folded(lower))
     )
 
 
@@ -12809,11 +12876,11 @@ def holds_one(path: tuple[str, ...]) -> bool:
     home folder (CREDENTIAL_FILES): the home folder, and those above it, among them; in any case,
     as credential_place reads it."""
     if path[0] == "/":
-        return tuple(path[1:]) == Path.home().parts[1 : len(path)]
+        return home_named(path[1:])
     tail = path[1:]
     return any(
         len(tail) <= len(place)
-        and all(matches_one((name,), part.lower()) for name, part in zip(place, tail, strict=False))
+        and all(place_named(name, part) for name, part in zip(place, tail, strict=False))
         for place in CREDENTIAL_PLACES
     )
 
@@ -13046,11 +13113,12 @@ def keychain_secret(given: list[str]) -> bool:
 
 
 def git_subcommand(given: list[str]) -> list[str]:
-    """git's command and its words, past git's own options (`-C x`, `-c k=v`)."""
+    """git's command (as git runs it: git_named) and its words, past git's own options (`-C x`,
+    `-c k=v`)."""
     at = 0
     while at < len(given) and given[at][:1] == "-":
         at += 1 + (given[at] in GIT_VALUED)
-    return given[at:]
+    return [git_named(given[at]), *given[at + 1 :]] if at < len(given) else []
 
 
 # `${HOME}` written in a line, as credential_paths reads it (home_read).
@@ -13555,8 +13623,10 @@ def owner_cards(command: str, cwd: str) -> str | None:
 def home_deleted(command: str, cwd: str) -> str | None:
     """What of a line deletes the home folder, one above it or everything at the top of one
     (home_or_above), as its card says (HOME_DELETED), or None."""
-    if not HOME_DELETES.search(command):
-        return None
+    if not HOME_DELETES.search(command) and (
+        command.isascii() or not HOME_DELETES.search(folded(command))
+    ):
+        return None  # (Named so as the file system finds it too: `ﬁnd ~ -delete`, folded.)
     text = HOME_SPELLED.sub("$HOME", command) if "${HOME" in command else command
     try:
         commands = home_read(text, line_commands(text))
@@ -13690,8 +13760,9 @@ def home_or_above(path: tuple[str, ...], home: Path) -> bool:
     if parts and EVERYTHING.fullmatch(parts[-1]):
         parts.pop()
     return len(parts) <= len(names) and all(
-        matches_one((name,), part) for name, part in zip(names, parts, strict=False)
-    )
+        matches_one((name,), part) or matches_one((folded(name),), folded(part))
+        for name, part in zip(names, parts, strict=False)
+    )  # (As written, as the shell's pattern; and as macOS's file system finds it: folded.)
 
 
 def floor_unread(
