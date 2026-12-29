@@ -141,26 +141,39 @@ between the failing and the passing run. A report that claims what nothing backs
 `policy.py` holds pure permission rules; every command and MCP call of every worker, on every
 agent, goes through them before the worker's mode is looked at.
 
-- **The floor** (always): no comment, review, merge or close of a PR, no issue changes, no write
-  through `gh` (a read allowlist, plus `gh pr create` from the worker's own branch) or GitHub's
-  MCP server, no force-push, deletion or rewrite of a branch not its own, no push to the default
-  branch. A line it can't read is refused where it names what the floor holds; code fed to a shell
-  in a way it doesn't see may run ([Known limits](../SECURITY.md#known-limits)).
+- **The floor** (always, in any mode, on every agent; in full in SECURITY.md's
+  [boundaries](../SECURITY.md#boundaries)) lets ordinary GitHub work as the owner run at once (PRs,
+  issues, labels, forks, CI, a private repository, `gh api` writes of those kinds, and merging any
+  PR, `--admin` too; with *Ask first*, some of it waits: below). What needs the owner waits for
+  their OK on a card, once, such as editing a PR its tasks didn't open, approving a PR, a comment,
+  reply or review posted as the owner (some forms of it are refused instead), anything public for
+  the first time, deleting or rewriting a repository, release, tag or branch that isn't its own, a
+  push to `main`/`master` of a repository it didn't create, publishing a package or an image,
+  deleting the home folder, and account and security settings. The known ways of printing or
+  handing on the owner's credentials are refused, with no card. All of it holds as the floor reads
+  a line, a best-effort check on text: a line it can't read is refused where it names what the
+  floor holds, and code fed to a shell in a way it doesn't see, the home folder by other names, or
+  what a script or another program does may run ([Known limits](../SECURITY.md#known-limits)).
 - **Ask first** (a setting): risky commands (writes outside its folders, `sudo` and its kin, a
-  force push beyond its own) ask the owner, in the ways SECURITY.md lists (other ways are
+  force push beyond its own, and GitHub writes such as a merge, closing another's PR, issue changes
+  or `gh api` writes) ask the owner, in the ways SECURITY.md lists (other ways are
   [Known limits](../SECURITY.md#known-limits)).
 - **The OS sandbox** (a setting; always for sessions that read untrusted content, where the agent
-  has one Chief of Staff checked): writes only to the worker's folders, no GitHub token, no SSH
-  keys, network limited to GitHub for Slack readers. Folder settings a worker writes (hooks, MCP
-  servers) don't load without the owner's word (`settings_guard.py`).
+  has one Chief of Staff checked): writes only to the worker's folders, no SSH keys, no GitHub
+  token on Copilot (on Claude the keychain, where gh keeps its login, stays reachable on macOS, and
+  a command that prints a token is refused as the floor reads a line:
+  [SECURITY.md](../SECURITY.md#boundaries)), network limited to GitHub for Slack readers. Folder
+  settings a worker writes (hooks, MCP servers) don't load without the owner's word
+  (`settings_guard.py`).
 
-Only Chief of Staff sends as the owner, and only what the owner approved or chose to have go out
-by itself: Slack replies (`drafts.py`), reviews, and what *Pull requests* publishes (`publish.py`,
-journaled in `control.py`). One resolver decides for all PR work (`prwork.pr_mode`, `publication`):
-a PR's fix, edits and replies go together, on the owner's one OK or, where they chose Automatic,
-by themselves: a fix only once its frozen runs show it works test by test (`integrity.py`,
-`publish.checked`), its replies after it, never on a PR where someone without write access wrote
-(`Shepherd.outsiders`); with `prwork.py` for the PRs beyond a worker's own.
+Workers act on GitHub as the owner, checked by the floor and, where it's on, *Ask first* (above).
+Chief of Staff itself sends as the owner only what the owner approved or chose to have go out by
+itself: Slack replies (`drafts.py`), drafted reviews, and what *Pull requests* publishes
+(`publish.py`, journaled in `control.py`). One resolver decides for all PR work (`prwork.pr_mode`,
+`publication`): a PR's fix, edits and replies go together, on the owner's one OK or, where they
+chose Automatic, by themselves: a fix only once its frozen runs show it works test by test
+(`integrity.py`, `publish.checked`), its replies after it, never on a PR where someone without
+write access wrote (`Shepherd.outsiders`); with `prwork.py` for the PRs beyond a worker's own.
 
 ## Connectors
 

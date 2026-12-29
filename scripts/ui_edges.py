@@ -18162,10 +18162,10 @@ async def settings_general(runtime, browser):
         )
         floor = page.locator("#workers-floor")
         either = (
-            "Either way, ordinary GitHub work runs at once, merging PRs too; approving a PR, a "
-            "comment or reply as you, pushing to main, force-pushing someone else's branch, "
-            "deleting, going public and security settings wait for your OK on a card, as far as "
-            "the floor can read the command."
+            "When they act on their own, ordinary GitHub work runs at once, merging PRs too; "
+            "either way, approving a PR, a comment or reply as you, pushing to main, "
+            "force-pushing someone else's branch, deleting, going public and security settings "
+            "wait for your OK on a card, as far as the floor can read the command."
         )
         await expect(floor).to_have_text(either)
         await expect(choice).to_have_attribute("aria-describedby", "workers-floor")

@@ -572,15 +572,17 @@ a command's output, a download run in a shell or written where it could run late
 tell from any other text. Autopilot leaves those cards for you.
 
 **Sandbox** (Settings → General → Workers → *Advanced*; off by default; macOS and Linux) keeps
-workers inside their own folders: their commands run in an OS sandbox, write only there, never see
-your GitHub token, and can't read your SSH keys. Turn it on for repositories you don't trust:
-settings a worker writes into its folder (hooks, MCP servers) then don't load without your word.
-Workers that read Slack are always sandboxed on Copilot and Claude, with the network limited to
-GitHub, so a check of another address that no longer asks still can't reach it there; on Codex they
-run without a sandbox and ask first, and Codex can't run workers while the sandbox is on. On macOS,
-Copilot workers use `gh` in the sandbox once Copilot's certificate is trusted: while the sandbox is
-on and it isn't, *Advanced* opens with *Trust the sandbox's certificate*, which runs Copilot's two
-commands for you, after asking.
+workers inside their own folders: their commands run in an OS sandbox, write only there and can't
+read your SSH keys, and on Copilot they never see your GitHub token (Claude's sandbox leaves the
+keychain, where gh keeps its login, reachable on macOS; a command that prints a token is refused as
+the floor reads a line: see [SECURITY.md](../SECURITY.md#boundaries)). Turn it on for repositories
+you don't trust: settings a worker writes into its folder (hooks, MCP servers) then don't load
+without your word. Workers that read Slack are always sandboxed on Copilot and Claude, with the
+network limited to GitHub, so a check of another address that no longer asks still can't reach it
+there; on Codex they run without a sandbox and ask first, and Codex can't run workers while the
+sandbox is on. On macOS, Copilot workers use `gh` in the sandbox once Copilot's certificate is
+trusted: while the sandbox is on and it isn't, *Advanced* opens with *Trust the sandbox's
+certificate*, which runs Copilot's two commands for you, after asking.
 
 **Privacy.** Everything runs on your machine and stays in your data folder (`~/Library/Application
 Support/chiefofstaff` on macOS, `~/.local/share/chiefofstaff` on Linux). No account, no telemetry:
