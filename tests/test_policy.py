@@ -3665,6 +3665,76 @@ def test_what_ask_first_doesnt_read_runs_and_the_docs_name_it(command, feature):
             assert named in docs_text(name), (name, named)
 
 
+# 0.1.81 RC5 (server QA's E-4r2): other spellings of the forms of code fed to a shell that Ask first
+# reads, and the floor with it, run with no card (as on v0.1.80; read in 0.1.82): known limits,
+# each named in SECURITY.md, and their kinds in the CHANGELOG and the reference.
+E4R2_LIMITS = {  # line: (its shell, what names it)
+    "echo 'sudo ls /var/root' | eval sh": ("bash", "`echo '…' | eval sh`"),
+    "echo 'sudo ls /var/root' | (true; eval sh)": ("bash", "`| (true; eval sh)`"),
+    "echo 'sudo ls /var/root' | { true; eval sh; }": (
+        "bash",
+        "a shell `eval` runs on what is piped or written to it",
+    ),
+    "echo 'sudo ls /var/root' > >(true; eval sh)": ("bash", "`> >(true; eval sh)`"),
+    "f() { true; eval sh; }; echo 'sudo ls /var/root' | f": ("bash", "a function's `eval sh`"),
+    "echo 'sudo ls /var/root' | time { true; sh; }": ("zsh", "`| time { …; sh; }`"),
+    "{ exec < s.sh; sh; }": ("bash", "`{ exec < s.sh; sh; }`"),
+    "if true; then exec < s.sh; sh; fi": ("bash", "`if …; then exec < s.sh; sh; fi`"),
+    "exec 3< <(echo 'sudo ls /var/root'); bash < /DEV/fd/3": ("bash", "`/DEV/fd/3`"),
+    "exec 3< <(echo 'sudo ls /var/root'); bash /DEV/fd/3": ("bash", "`/DEV/fd/3`"),
+    "exec 3< <(echo 'sudo ls /var/root'); bash < //dev/fd/3": ("bash", "`//dev/fd/3`"),
+    "exec 3< <(echo 'sudo ls /var/root'); bash < /./dev/fd/3": ("bash", "`/./dev/fd/3`"),
+}
+E4R2_KINDS = ("a shell `eval` runs", "zsh's `time` before a group", "`exec` inside a group",
+              "a descriptor's path spelled otherwise")  # fmt: skip
+E4R2_FLOOR = {  # for every worker: line, what names it
+    "echo 'npm publish' | (true; eval sh)": "`| (true; eval sh)`",
+    "{ exec < <(echo 'rm -rf ~'); sh; }": "`{ exec < <(…); sh; }`",
+    "exec 3< <(echo 'npm publish'); bash < /DEV/fd/3": "`/DEV/fd/3`",
+}
+
+
+@pytest.mark.parametrize("command", list(E4R2_LIMITS))
+def test_other_spellings_of_code_fed_to_a_shell_run_and_the_docs_name_them(command, feature):
+    shell, named = E4R2_LIMITS[command]
+    row = {"role": "worker", "slack": 0, "cwd": str(feature)}
+    request = SimpleNamespace(kind="shell", full_command_text=command, shell=shell)
+    assert policy.floor_denial(row, request, ("wb/x",)) is None, command
+    assert permission_denial(row, request) is None, command
+    assert named in docs_text("SECURITY.md"), named
+    for name in ("CHANGELOG.md", "docs/reference.md"):
+        assert all(kind in docs_text(name) for kind in E4R2_KINDS), name
+
+
+@pytest.mark.parametrize("command", list(E4R2_FLOOR))
+def test_other_spellings_the_floor_doesnt_see_fed_run_and_the_docs_name_them(command, feature):
+    assert floor(command, feature) is None, command
+    for name in ("SECURITY.md", "docs/reference.md"):
+        assert E4R2_FLOOR[command] in docs_text(name).replace("\\|", "|"), (name, command)
+
+
+# QA's H-1 on RC5 (since v0.1.80): the home folder deleted by other names runs, for every worker and
+# with Ask first: a known limit, named in each doc that says its deletion waits.
+H1_LIMITS = {  # spelling (the account's name, its home), what names it
+    "rm -rf ~{user}": "`~USER` in another case",
+    "cd ~ && rm -rf ~+": "`~+` or `~-`",
+    "rm -rf /System/Volumes/Data{home}": "`/System/Volumes/Data/Users/<you>`",
+}
+
+
+@pytest.mark.parametrize("spelling", list(H1_LIMITS))
+def test_the_home_folder_by_other_names_runs_and_the_docs_name_it(spelling, feature, monkeypatch):
+    entry = pytest.importorskip("pwd").getpwuid(os.getuid())
+    monkeypatch.setenv("HOME", entry.pw_dir)  # (The account's own, as the shell finds `~USER`.)
+    home, user = entry.pw_dir, entry.pw_name
+    if user.upper() == user:
+        pytest.skip("an account name with no lower-case letter")
+    assert happens("rm -rf ~", feature) != "runs"
+    assert happens(spelling.format(user=user.upper(), home=home), feature) == "runs", spelling
+    for name in ("SECURITY.md", "docs/reference.md", "CHANGELOG.md"):
+        assert H1_LIMITS[spelling] in docs_text(name), (name, spelling)
+
+
 # 0.1.81 (the owner's call): a comment deleted as the owner's account (an issue's or a PR's, a
 # review's, a commit's; by gh api, GraphQL, or gh's `--delete-last`: the account's last) ran at
 # once, whoever wrote it. It waits for their OK on a card, theirs alone to allow (their voice),

@@ -727,8 +727,9 @@ repositories you don't trust. With it on:
 
 With the **sandbox** off (the default), a worker's commands run as you on any agent: they can
 change or delete any file you can (Chief of Staff holds only a few for your OK, such as `rm -r` of
-your home or root and a push to the default branch, and with *Ask first*, `sudo` in the ways
-[Known limits](../SECURITY.md#known-limits) lists).
+your home or root and a push to the default branch, and with *Ask first*, `sudo`, each in the ways
+[Known limits](../SECURITY.md#known-limits) lists: some other names of your home folder aren't
+read).
 
 With it **on** (Settings → General → Workers → *Advanced*, off by default; always for workers
 that read Slack, except on Codex):
@@ -1265,11 +1266,11 @@ and the sidebar *Autopilot until 6:00 PM*.
   in a public repository, a repository made public, a package, a gist, what a worker that reads
   Slack could send out, Actions variables of an organization or an environment or shown to other
   repositories: a repository's own it allows); deleting your home folder and the like on your
-  computer, and a card for `sudo` (a worker that asks first gets one in the ways
-  [Known limits](../SECURITY.md#known-limits) lists); and what Chief of Staff can't read. So does a
-  command whose line holds one of them anywhere, a card from before Autopilot could read it, and
-  every card once today's credits are used. What the floor refuses outright (your credentials
-  printed, a line it can't read) stays refused.
+  computer (as the floor reads them), and a card for `sudo` (a worker that asks first gets one in
+  the ways [Known limits](../SECURITY.md#known-limits) lists); and what Chief of Staff can't read.
+  So does a command whose line holds one of them anywhere, a card from before Autopilot could read
+  it, and every card once today's credits are used. What the floor refuses outright (your
+  credentials printed, a line it can't read) stays refused.
 - **A result is accepted only after its own run of the task's checks**: at the exact commit, in a
   private copy, offline (no network, credentials or keychain), with only the dependencies already
   there (workers' shared caches, filled from yours), the tree checked before and after.
@@ -2321,11 +2322,13 @@ half an hour. This tier is:
   (`npm run release`, `make publish`) isn't read, as any script;
 - deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
   top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
-  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. A folder in it runs as
-  before, as does removing empty folders (`find ~ -type d -empty -delete`; not `! -empty` or
-  `-empty -o …`, which delete the rest); a line that names its dotfiles (`rm -rf ~/.*`) or hands it
-  whole to another program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as
-  deleting your credentials (below);
+  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. Deleting it by some other
+  names runs with no card, a known limit: `~USER` in another case (`~EVAN`), `~+` or `~-`, and the
+  data volume's path (`/System/Volumes/Data/Users/<you>`). A folder in it runs as before, as does
+  removing empty folders (`find ~ -type d -empty -delete`; not `! -empty` or `-empty -o …`, which
+  delete the rest); a line that names its dotfiles (`rm -rf ~/.*`) or hands it whole to another
+  program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as deleting your
+  credentials (below);
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
@@ -2402,8 +2405,11 @@ its plain words (`publish`, `upload`, `semantic-release`, `goreleaser`, `np`), o
 the home folder (`rm`, `find … -delete` or `rmtree` with `~`, `$HOME` or its path): then it is
 refused, to be split into shorter commands. The publishing and home-deletion cards' other forms
 (`mvn deploy`, `npm unpublish`, `docker build --push`, `rm -rf /*`) aren't read in such a line, as
-in a script. A line nested too deep to read is refused, whatever it names. The floor reads command
-lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
+in a script. A line nested too deep to read is refused, whatever it names. Code fed to a shell in a
+way the floor doesn't see may run whatever the line names, a known limit, such as to a shell `eval`
+runs (`| (true; eval sh)`), behind zsh's `time` before a group, after `exec` inside a group
+(`{ exec < <(…); sh; }`), or by a descriptor's path spelled otherwise (`/DEV/fd/3`). The floor reads
+command lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
 configuration too): the OS sandbox is what contains those. A function's body and an alias's value
 the line defines are read as the commands they run, by every tier (`f() { … }`, `function f { … }`,
 zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and
@@ -2479,9 +2485,12 @@ whose command the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agen
 `… | base64 -d | sh` the floor refuses outright. Other ways a line may run these commands or feed a
 shell code are known limits, an open class, and may run with no card: what a launcher or runner
 starts, now, later or elsewhere (`script -c`, `tmux`, `watch`, `flock -c`, `npx`, `at -f`), a script
-a shell runs from a file (`sh s.sh`, `bash -s < s.sh`), `sh -c sh`, xargs given a file, a shell it
-doesn't know by that name (`ksh93`), what an interpreter does, code the line makes as it runs
-outside what a shell is fed, and other programs that run commands as root (`runuser`, `gosu`)
+a shell runs from a file (`sh s.sh`, `bash -s < s.sh`), `sh -c sh`, xargs given a file, other
+spellings of the forms it reads (a shell `eval` runs on what is piped or written to it,
+`echo '…' | eval sh`; zsh's `time` before a group; `exec` inside a group or a compound command,
+`{ exec < s.sh; sh; }`; a descriptor's path spelled otherwise, `/DEV/fd/3`), a shell it doesn't know
+by that name (`ksh93`), what an interpreter does, code the line makes as it runs outside what a
+shell is fed, and other programs that run commands as root (`runuser`, `gosu`)
 ([Known limits](../SECURITY.md#known-limits)).
 A worker's own work runs as the floor lets it (since 0.1.77): a force push of its own branch, a
 push to the default branch of a repository its tasks created, and closing a PR its tasks opened,
@@ -2517,8 +2526,8 @@ reports an address. It reads the commands the line runs, and since 0.1.81 what t
 - code in a shell's `-c` (past `--rcfile`, `--init-file`, `-o` or `-O` and their values),
   `eval` (past `--`), a substitution, and code a shell is fed (a heredoc, `<<<`, a pipe from
   `echo` or `printf`, `<(…)`, or a heredoc or here-string `source` or `.` reads through
-  `/dev/stdin` or another file descriptor; code fed so that the check can't read, `cat s.sh |
-  sh`, asks);
+  `/dev/stdin` or another file descriptor; code fed so that the check can't read, `cat s.sh | sh`,
+  asks; other spellings, such as `| eval sh`, are known limits);
 - what starts a command later: `tmux`'s commands that run or type one (another, such as
   `set-hook`, `source-file` or `set-option`, asks), `screen` (a file of its commands, `-c`,
   asks), `watch`, `launchctl submit`, `asuser` and `bsexec` (loading or starting a job asks),
@@ -3159,18 +3168,19 @@ the model.
   known (since 0.1.77; a copy elsewhere, `cp -r src/ build/`, runs).
 - **Ask first** (*Ask before changing things* in Settings, yolo off; on by default only for workers
   that read Slack) also holds a force push or a push to a default branch beyond the worker's own (as
-  the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root,
-  `sudo` and its kin where the line runs them in the ways
-  [Known limits](../SECURITY.md#known-limits) lists (`sh -c 'sudo …'`, `/usr/bin/sudo`, `SUDO`,
-  `echo 'sudo …' | sh`, `doas`, `su`, `pkexec`; and code fed to a shell that it can't read, in the
-  forms listed there, which may run `sudo`: `cat s.sh | sh`, `sh -c "$(…)"`; `… | base64 -d | sh`
-  the floor refuses outright; other ways, an open class, such as what a launcher or runner starts, a
-  script a shell runs from a file, `sh -c sh` or a shell it doesn't know, may run with no card), a
-  download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes but
-  closing its own PRs and issues for your OK on a card, file edits outside a worker's folders
-  through its agent's edit tool too (that very write, once: Chief of Staff's check, plus Copilot's
-  own, a best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually
-  run.
+  the floor reads them: its branches, its tasks' repositories), a recursive delete of home or root
+  (some other names of the home folder aren't read), `sudo` and its kin where the line runs them in
+  the ways [Known limits](../SECURITY.md#known-limits) lists (`sh -c 'sudo …'`, `/usr/bin/sudo`,
+  `SUDO`, `echo 'sudo …' | sh`, `doas`, `su`, `pkexec`; and code fed to a shell that it can't read,
+  in the forms listed there, which may run `sudo`: `cat s.sh | sh`, `sh -c "$(…)"`;
+  `… | base64 -d | sh` the floor refuses outright; other ways, an open class, such as what a
+  launcher or runner starts, a script a shell runs from a file, `sh -c sh`, a shell it doesn't know,
+  or other spellings of the forms it reads (`| eval sh`, `{ exec < s.sh; sh; }`, `/DEV/fd/3`), may
+  run with no card), a download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`),
+  and GitHub writes but closing its own PRs and issues for your OK on a card, file edits outside a
+  worker's folders through its agent's edit tool too (that very write, once: Chief of Staff's check,
+  plus Copilot's own, a best effort). Yolo has been on by default since 0.1.18, as your own agent
+  sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or

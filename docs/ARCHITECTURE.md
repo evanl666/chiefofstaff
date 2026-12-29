@@ -144,7 +144,8 @@ agent, goes through them before the worker's mode is looked at.
 - **The floor** (always): no comment, review, merge or close of a PR, no issue changes, no write
   through `gh` (a read allowlist, plus `gh pr create` from the worker's own branch) or GitHub's
   MCP server, no force-push, deletion or rewrite of a branch not its own, no push to the default
-  branch. A line it can't read is refused.
+  branch. A line it can't read is refused where it names what the floor holds; code fed to a shell
+  in a way it doesn't see may run ([Known limits](../SECURITY.md#known-limits)).
 - **Ask first** (a setting): risky commands (writes outside its folders, `sudo` and its kin, a
   force push beyond its own) ask the owner, in the ways SECURITY.md lists (other ways are
   [Known limits](../SECURITY.md#known-limits)).

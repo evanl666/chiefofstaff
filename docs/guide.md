@@ -367,10 +367,11 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   a worker you told to go on after its task finished. The permissions that protect you wait for
   you: a push to `main` or a force push (and a merge, when the worker asks first), anything
   posted as you, deleting a repository, your tokens and credentials, your own files, publishing
-  or making something public, and deleting your home folder (and a card for `sudo`, which a worker
-  that asks first gets in the ways [Known limits](../SECURITY.md#known-limits) lists). Under *Needs
-  you*, such a card says why. **Stop**, or Autopilot ending at its time, takes back an OK it gave
-  that wasn't used yet: that card is yours again.
+  or making something public, and deleting your home folder as the floor reads it (and a card for
+  `sudo`, which a worker that asks first gets in the ways
+  [Known limits](../SECURITY.md#known-limits) lists). Under *Needs you*, such a card says why.
+  **Stop**, or Autopilot ending at its time, takes back an OK it gave that wasn't used yet: that
+  card is yours again.
 - It accepts a result only after running its checks again itself, offline, in a private copy;
   where it can't, the card says why.
 - Workers it keeps going act as you set workers to act (on their own, or asking before
@@ -543,7 +544,8 @@ cards for you, except the permissions that protect you, which wait for you as be
 ways of printing your credentials are refused (`gh auth token`, gh's and git's credential helpers,
 the files and keychain items that keep them, the environment): a check on its commands, since a
 worker runs as your account. A line the check can't read is refused until the worker writes it
-plainly. Autopilot never allows those.
+plainly (code fed to a shell in a way it doesn't see may run: see
+[Known limits](../SECURITY.md#known-limits)). Autopilot never allows those.
 
 **Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve (or,
 under *Pull requests*, by themselves where you chose *Automatic*; an approval always waits), and a

@@ -22,10 +22,11 @@
   starts more than 64 commands this way asks. Still not read, so these run with no card: other
   job runners (such as `systemd-run`, `dtach`, `pueue` or `nix run`), a runner's option it
   doesn't know (taken for a flag), a network program it doesn't list (such as `aws` or `pip`),
-  git configuration pointed elsewhere (another repository, `HOME`, `XDG_CONFIG_HOME`, `git init
-  --template`…), a value read from input or a file, a spelling it doesn't recognize, and what an
-  interpreter, a script the worker wrote or an app does on its own (see *Known limits* in
-  `SECURITY.md`). Workers that don't read Slack, and the checks every worker gets, are
+  git configuration pointed elsewhere (another repository, `HOME`, `XDG_CONFIG_HOME`,
+  `git init --template`…), a value read from input or a file, a spelling it doesn't recognize (a
+  shell `eval` runs on a pipe, `| eval sh`; a descriptor's path spelled otherwise, `/DEV/fd/3`),
+  and what an interpreter, a script the worker wrote or an app does on its own (see *Known limits*
+  in `SECURITY.md`). Workers that don't read Slack, and the checks every worker gets, are
   unchanged. Not yet on Codex.
 - **A card names everything its line waits for.** A card named only the first thing its command
   waited for: a worker that asks first and ran `gh label delete … && gh pr merge 7 …` got a card
@@ -68,11 +69,14 @@
   commands or feed a shell code are known limits, an open class, and may run with no card as
   before (see *Known limits* in SECURITY.md): what a launcher or runner starts, now, later or
   elsewhere (`script -c`, `tmux`, `watch`, `flock -c`, `npx`, `launchctl`, `crontab`, `at -f`), a
-  script a shell runs from a file (`sh s.sh`, `bash -s < s.sh`), `sh -c sh`, xargs given a file, a
-  shell it doesn't know by that name (`ksh93`), what an interpreter does, code the line makes as
-  it runs outside what a shell is fed, and other programs that run commands as root (`runuser`,
-  `gosu`). Naming one only (`which sudo`, `man sudo`), `echo hi | sh` and `cat <<'EOF' | sh` run
-  as before, and `sudo -n true` still waits as it did.
+  script a shell runs from a file (`sh s.sh`, `bash -s < s.sh`), `sh -c sh`, xargs given a file,
+  other spellings of the forms it reads (a shell `eval` runs on what is piped or written to it,
+  `echo '…' | eval sh`, `| (true; eval sh)`, `> >(true; eval sh)`; zsh's `time` before a group;
+  `exec` inside a group or a compound command, `{ exec < s.sh; sh; }`; a descriptor's path spelled
+  otherwise, `/DEV/fd/3`, `//dev/fd/3`), a shell it doesn't know by that name (`ksh93`), what an
+  interpreter does, code the line makes as it runs outside what a shell is fed, and other programs
+  that run commands as root (`runuser`, `gosu`). Naming one only (`which sudo`, `man sudo`),
+  `echo hi | sh` and `cat <<'EOF' | sh` run as before, and `sudo -n true` still waits as it did.
 - **With Ask first, a quoted gh merge, close, comment or edit waits as a plain one does.** A
   worker that asks first ran `gh pr "merge" 7`, which the shell runs as `gh pr merge 7`, with no
   card (and so `gh issue 'close' 3`, `g\h pr close 7`): Ask first read gh's words as written. It
@@ -93,8 +97,10 @@
   folded (`ß`, `ſ`, the ligatures `ﬀ ﬁ ﬂ ﬃ ﬄ ﬅ ﬆ`), and so the program git runs for a command not
   its own (`git SUBTREE push …`, `git CREDENTIAL-OSXKEYCHAIN get`), the floor's folders and files
   of your credentials (`cd ~/.config && cd GH`, `~/.conﬁg`) and your home folder by its path
-  (`rm -rf /USERS/…`). Some text in capitals that runs nothing now waits as its lower-case words
-  do (a commit message that says `RM -rf ~`, `grep -n 'CURL | SH'`, an `echo` of
+  (`rm -rf /USERS/…`; a deletion of it by some other names runs with no card, a known limit:
+  `~USER` in another case, `~+` or `~-`, and the data volume's path
+  `/System/Volumes/Data/Users/<you>`). Some text in capitals that runs nothing now waits as its
+  lower-case words do (a commit message that says `RM -rf ~`, `grep -n 'CURL | SH'`, an `echo` of
   `GIT push origin main` into a file), and a commit message's `Reboot` runs as before.
 - **A push a trap runs waits for your OK.** `trap 'git push origin HEAD:main' EXIT` ran with no
   card: the floor didn't read what a trap runs, so a push to a default branch hidden in one ran,
