@@ -740,10 +740,11 @@ that read Slack, except on Codex):
   read your home and other repositories.
 - On Copilot they never see your GitHub token and can't use your keychain: git and gh sign in
   through Copilot's local proxy with stand-in values. Claude's sandbox leaves the keychain, where gh
-  keeps its login, reachable on macOS; Chief of Staff refuses a command that prints a token. A
-  `GH_TOKEN` or `GITHUB_TOKEN` you start Chief of Staff with is kept out of every worker's commands'
-  environment, sandboxed or not (below), and in Copilot's and Claude's sandbox a command can't read
-  it in its agent's own process either (`ps` shows no other process's environment there).
+  keeps its login, reachable on macOS; Chief of Staff refuses a command that prints a token, as the
+  floor reads a line ([Known limits](../SECURITY.md#known-limits)). A `GH_TOKEN` or `GITHUB_TOKEN`
+  you start Chief of Staff with is kept out of every worker's commands' environment, sandboxed or
+  not (below), and in Copilot's and Claude's sandbox a command can't read it in its agent's own
+  process either (`ps` shows no other process's environment there).
 - On macOS, Copilot workers use `gh` in it once Copilot's certificate is trusted: while the sandbox
   is on, Copilot runs workers and the certificate isn't trusted, Settings → General → Workers →
   *Advanced* opens by itself with a line saying so and *Trust the sandbox's certificate*, which
@@ -2322,13 +2323,14 @@ half an hour. This tier is:
   (`npm run release`, `make publish`) isn't read, as any script;
 - deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
   top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
-  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. Deleting it by some other
-  names runs with no card, a known limit: `~USER` in another case (`~EVAN`), `~+` or `~-`, and the
-  data volume's path (`/System/Volumes/Data/Users/<you>`). A folder in it runs as before, as does
-  removing empty folders (`find ~ -type d -empty -delete`; not `! -empty` or `-empty -o …`, which
-  delete the rest); a line that names its dotfiles (`rm -rf ~/.*`) or hands it whole to another
-  program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as deleting your
-  credentials (below);
+  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. Deleting it by other names
+  may run with no card, a known limit, such as `~USER` in another case, a relative name
+  (`~/../<you>`, a `cd` then a relative name), `$PWD` or `$OLDPWD`, the directory stack (`~+` or
+  `~-`, `~0`, `~1`), or a volume's path (`/Volumes/<disk>/Users/<you>`, the data volume's
+  `/System/Volumes/Data/Users/<you>`). A folder in it runs as before, as does removing empty folders
+  (`find ~ -type d -empty -delete`; not `! -empty` or `-empty -o …`, which delete the rest); a line
+  that names its dotfiles (`rm -rf ~/.*`) or hands it whole to another program (`find ~ -exec rm`,
+  `| xargs rm`, `rsync --delete … ~/`) is refused, as deleting your credentials (below);
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH

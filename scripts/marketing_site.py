@@ -125,7 +125,8 @@ HOME = """
   <details><summary>Where does my code go?</summary><p>Chief runs locally and keeps its data on your computer.
   Your prompts and code still go to the coding agents you choose, under their terms.
   Slack and GitHub use your own sign-ins. Chief has no cloud or telemetry.</p></details>
-  <details><summary>Can it send messages or merge as me?</summary><p>Replies and PR reviews wait for your OK.
+  <details><summary>Can it send messages or merge as me?</summary><p>Replies and PR reviews wait for your OK,
+  as far as Chief's checks can read a worker's commands.
   Ordinary GitHub work, including PR merges, can run automatically under the worker's permissions;
   repository rules and required reviews still apply. Ask-before-changing mode adds approval prompts.
   Your 🤖 reaction authorizes the Slack thread workflow; replies to other people still wait for approval.
@@ -177,7 +178,7 @@ alt="Chief 的真实界面：Copilot、Codex、Claude 分工，右侧展示决�
 <details><summary>需要三个 agent 都装吗？</summary><p>不用。macOS 或 Linux 上，Copilot CLI、Codex CLI、Claude Code 中任意一个已登录就能工作。</p></details>
 <details><summary>收费吗？</summary><p>Chief 免费、MIT 开源。模型使用计入你自己的 agent 订阅或用量；脚本演示无需 agent 订阅。</p></details>
 <details><summary>代码和数据会去哪里？</summary><p>Chief 在本机运行，数据留在你的电脑，没有 Chief 云端和遥测。代码和提示仍会发给你使用的 coding agent；Slack、GitHub 用你自己的登录。</p></details>
-<details><summary>会替我发消息、合并代码吗？</summary><p>回复别人和 PR review 等你批准。普通 GitHub 工作（包括合并 PR）可按 worker 权限自动执行，仓库规则和必要 review 仍然适用；先询问模式会增加批准提示。🤖 reaction 授权该 Slack 线程的交互，给别人的回复仍需确认，Autopilot 不会以你的名义发消息。完整边界见<a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">安全说明</a>。</p></details>
+<details><summary>会替我发消息、合并代码吗？</summary><p>回复别人和 PR review 等你批准（以 Chief 的检查能读懂 worker 命令的范围为限）。普通 GitHub 工作（包括合并 PR）可按 worker 权限自动执行，仓库规则和必要 review 仍然适用；先询问模式会增加批准提示。🤖 reaction 授权该 Slack 线程的交互，给别人的回复仍需确认，Autopilot 不会以你的名义发消息。完整边界见<a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">安全说明</a>。</p></details>
 <details><summary>有什么前提？</summary><p>支持 macOS、Linux；Windows 仅实验性支持 Copilot。需要 Python 3.11+、git、uv 或 pipx，实际工作还要一个支持的 agent。产品处于 0.1 早期，适合单个用户。</p></details>
 </section><section class="closing"><h2>把第一件事交给 Chief。</h2><a class="button" href="@/install/">开始使用 →</a><p>无需 Chief 账号，不用部署服务器。安装指南目前为英文。</p></section>
 """
@@ -276,7 +277,8 @@ with the context. CI failures and review comments on a followed PR go there too.
 check-back; the Watchdog nudges stalled work. Monitoring depends on Chief staying running and connected.</p>
 <h2>Keep your say</h2><p>Review a result and its <a href="@/guides/verified-agent-results/">execution evidence</a>,
 accept it or ask for changes. You can inspect the diff and send line comments back to the worker.
-Replies and PR reviews wait for your OK. Ordinary GitHub work, including merges, follows
+Replies and PR reviews wait for your OK, as far as Chief's checks can read a worker's commands.
+Ordinary GitHub work, including merges, follows
 worker permissions and repository rules; ask-before-changing mode adds approval prompts.</p>
 <p><a class="button" href="@/install/">Try a scripted team →</a></p>
 """

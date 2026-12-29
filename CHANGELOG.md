@@ -97,11 +97,13 @@
   folded (`ß`, `ſ`, the ligatures `ﬀ ﬁ ﬂ ﬃ ﬄ ﬅ ﬆ`), and so the program git runs for a command not
   its own (`git SUBTREE push …`, `git CREDENTIAL-OSXKEYCHAIN get`), the floor's folders and files
   of your credentials (`cd ~/.config && cd GH`, `~/.conﬁg`) and your home folder by its path
-  (`rm -rf /USERS/…`; a deletion of it by some other names runs with no card, a known limit:
-  `~USER` in another case, `~+` or `~-`, and the data volume's path
-  `/System/Volumes/Data/Users/<you>`). Some text in capitals that runs nothing now waits as its
-  lower-case words do (a commit message that says `RM -rf ~`, `grep -n 'CURL | SH'`, an `echo` of
-  `GIT push origin main` into a file), and a commit message's `Reboot` runs as before.
+  (`rm -rf /USERS/…`; a deletion of it by other names may run with no card, a known limit, such as
+  `~USER` in another case, a relative name (`~/../<you>`, a `cd` then a relative name), `$PWD` or
+  `$OLDPWD`, the directory stack (`~+` or `~-`, `~0`, `~1`), or a volume's path
+  (`/Volumes/<disk>/Users/<you>`, the data volume's `/System/Volumes/Data/Users/<you>`)). Some
+  text in capitals that runs nothing now waits as its lower-case words do (a commit message that
+  says `RM -rf ~`, `grep -n 'CURL | SH'`, an `echo` of `GIT push origin main` into a file), and a
+  commit message's `Reboot` runs as before.
 - **A push a trap runs waits for your OK.** `trap 'git push origin HEAD:main' EXIT` ran with no
   card: the floor didn't read what a trap runs, so a push to a default branch hidden in one ran,
   and Autopilot allowed a card whose line held one after what it may allow (`gh label delete …;

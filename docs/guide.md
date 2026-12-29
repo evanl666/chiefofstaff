@@ -549,9 +549,10 @@ plainly (code fed to a shell in a way it doesn't see may run: see
 
 **Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve (or,
 under *Pull requests*, by themselves where you chose *Automatic*; an approval always waits), and a
-worker's own comment or reply on GitHub waits for your OK on its card; no agent is ever given your
-Slack token. A 🤖 reaction is your OK for that one thread (see [Slack
-conversations](#slack-conversations)). Autopilot never sends anything as you.
+worker's own comment or reply on GitHub waits for your OK on its card, as the floor reads a line
+([Known limits](../SECURITY.md#known-limits)); no agent is ever given your Slack token. A 🤖 reaction
+is your OK for that one thread (see [Slack conversations](#slack-conversations)). Autopilot never
+sends anything as you.
 
 **Your checkouts stay yours.** Workers work in their own worktrees; a worker that only reads your
 checkout can't write there, and runs its tests in a copy.

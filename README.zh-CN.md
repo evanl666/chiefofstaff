@@ -55,7 +55,7 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 3. **每件事跟到底。** 帮你推着 PR 往前走：CI 挂了或有人留了 review 意见，同一个 worker 准备好修复或回复，等你点头。它跟着的讨论和 PR 有新动静直接交给对应的 worker，长时间的任务会定时回来看，Watchdog 会推一把卡住的工作。
 4. **在哪都能找到它。** 在 Slack 消息上点 🤖，这个讨论串就成了你和它的对话：它先说一声在办，用带编号的选项问你，最后把结果贴在那里。只认你自己的表情和回复。在任何 app 里按快捷键就能发任务；你不在电脑前时，需要你的事会送到你那里（比如 Slack 私信）。
 5. **只有决定来找你。** 一个问题，一张卡片，答一次，问过的 agent 都收到。每个结果都附带证据，而不是自述：它跑了哪些命令、退出码、diff。要走开一会儿？打开 *Autopilot*：它只根据你已经说过的话作答，并且要自己离线重跑一遍检查，才验收结果。
-6. **需要你的，只等你点一下。** 日常的 GitHub 工作（PR、issue、私有仓库）worker 以你的身份直接做；批准 PR、合并不是它开的 PR、推到 `main`、强推或删除别人的东西、公开发布和安全设置，会在卡片上等你点 *Allow once*（或在那个 worker 的对话里回一句“可以”）。它起草的 Slack 回复和 PR review，你说发才发。底线写在代码里，不靠嘱咐，在每个 agent 上都一样；你的凭据从不外泄。
+6. **需要你的，只等你点一下。** 日常的 GitHub 工作（PR，包括合并、CI、issue、私有仓库）worker 以你的身份直接做；批准 PR、以你的身份评论或回复、推到 `main`、强推或删除别人的东西、公开发布、发布包、删除你的主文件夹和安全设置，会在卡片上等你点 *Allow once*（或在那个 worker 的对话里回一句“可以”），这是按底线读命令行的方式：用它看不出的方式喂给 shell 的代码，或用某些别的名字指你的主文件夹，可能直接运行（见 [Known limits](SECURITY.md#known-limits)）。它起草的 Slack 回复和 PR review，你说发才发。底线写在代码里，不靠嘱咐，在每个 agent 上都一样；按它读命令行的方式，它拒绝已知的打印你凭据的方式。
 7. **离线分享报告。** 先确认哪些私密内容要移除，再复制自包含链接或下载 HTML 文件。无需账号，不上传；收到副本的人可以一直保留它。
 8. **基本面。** Copilot CLI、Codex CLI、Claude Code 按任务混着用，用你已有的订阅；某个 agent 用到上限时，新任务在下一个上开始。能接着做你在终端里开的 session。跑在你自己的电脑上，开源（MIT）。
 
@@ -92,11 +92,11 @@ uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex 
 
 | 自己就会做 | 需要你点头 | 绝不：任何模式下，任何 worker 都不能 |
 | --- | --- | --- |
-| 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发它起草的 Slack 回复、PR review | 打印或交出你的 GitHub 凭据（`gh auth token`、git 的 credential helper） |
-| 跑测试和构建；推送自己的 `chief/…` 分支；开 PR、改 PR、评论、关闭 PR 和 issue；建私有仓库（包括它的 `main`）；任务需要时合并它自己开的 PR（仍由你的分支保护规则把关） | 批准 PR、合并不是它开的 PR 或用 `--admin`、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、改安全设置：在卡片上点一次 *Allow once*，或在它的对话里回一句“可以” | 拿到你的 Slack token（任何 agent 都拿不到） |
-| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选 *Ask before changing things* 后，更多事要等你，按 [SECURITY.md](SECURITY.md#known-limits) 列出的那些方式（其他方式属于那里写明的已知局限）：强推别人的分支、`sudo` 及同类命令、GitHub 写操作、写到自己文件夹之外 | 运行底线读不懂的命令行（它会改写成清楚的命令） |
+| 在自己的文件夹和 git worktree 里干活；你的 checkout 不会被动 | 以你的名义发它起草的 Slack 回复、PR review | 用底线知道的方式打印或交出你的凭据（`gh auth token`、git 的 credential helper、保存凭据的文件和钥匙串条目、环境变量）：检查的是命令的文字，因为它以你的身份运行，能读你能读的；用底线看不出的方式喂给 shell 的代码可能运行（见 SECURITY.md 的 *Known limits*） |
+| 跑测试和构建；推送自己的 `chief/…` 分支；开关 PR 和 issue，改 issue 和它自己的 PR；任务需要时合并任何 PR（仍由你的分支保护规则把关，除非 `--admin` 越过它）；启动、重跑和取消 CI；建私有仓库（包括它的 `main`） | 改不是它开的 PR、批准 PR、以你的身份发评论、回复或 review（卡片上显示它要说的话）、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、以你的身份发布包或镜像、删除你的主文件夹、改安全设置：在卡片上点一次 *Allow once*，或在它的对话里回一句“可以”；这是按底线读命令行的方式（用它看不出的方式喂给 shell 的代码，或用某些别的名字指你的主文件夹，可能直接运行：见 SECURITY.md 的 *Known limits*） | 拿到你的 Slack token（任何 agent 都拿不到） |
+| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选 *Ask before changing things* 后，更多事要等你，按 [SECURITY.md](SECURITY.md#known-limits) 列出的那些方式（其他方式属于那里写明的已知局限）：强推别人的分支、`sudo` 及同类命令、GitHub 写操作、写到自己文件夹之外 | 运行底线读不懂、又提到 gh、push、git 配置或凭据的命令行（它会改写成清楚的命令；管道进 shell 的安装脚本照常运行，就像脚本一样；用底线看不出的方式喂给 shell 的代码可能运行：见 SECURITY.md 的 *Known limits*） |
 
-除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 选 *Ask before changing things*，或打开系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
+除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 选 *Ask before changing things*，或打开系统级沙箱。最后一列的底线无论如何都成立，在每个 agent 上都一样，按它读命令行的方式（见 [Known limits](SECURITY.md#known-limits)）。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
 
 **数据留在你的电脑上。** Chief of Staff 是一个完全跑在你电脑上的 Python 包：没有服务器、没有账号、没有遥测，也没有它自己的云。它的数据（对话、任务、决定、它学到的关于你的东西）都存在你电脑上的数据文件夹里。会离开你电脑的只有这些，而且只去你本来就在用的地方：
 
@@ -145,7 +145,7 @@ uv tool install chiefofstaff && chiefofstaff
 
 **要花钱吗？** 它本身不收费。每个 agent 的用量算在你在那边的订阅里：Home 上显示每个任务用了多少 Copilot credits，Usage 里有每个 agent 的用量。
 
-**它会以我的名义发消息或合并吗？** 日常的 GitHub 工作会：worker 以你的身份评论、开关 PR 和 issue，并按你的分支保护规则合并它自己开的 PR（需要你批准的，等你批准后才会合并）。批准 PR、合并不是它开的 PR、删除、公开发布或推到 `main`，要等你在卡片上点 *Allow once*，或在它的对话里回一句“可以”。它起草的回复和 review 要你在卡片上点头才会发出，Autopilot 也从不以你的名义发任何东西。有一种同意是用手势给的：在 Slack 消息上点 🤖，就是让它以你的身份在那个讨论串里和你对话（说一声在办、在那里问你、贴出结果）。
+**它会以我的名义发消息或合并吗？** 合并会：worker 以你的身份开、改、关 PR 和 issue，并按你的分支保护规则合并任务需要合并的任何 PR（需要你批准的，等你批准后才会合并；你的账号有权限时，`--admin` 能越过这条），除非 worker 选了先询问（*Ask before changing things*），那样合并要等你。批准 PR、以你的身份评论、回复或 review、删除、公开发布或推到 `main`，要等你在卡片上点 *Allow once*，或在它的对话里回一句“可以”，这是按底线读命令行的方式（见 [Known limits](SECURITY.md#known-limits)）。它起草的回复和 review 要你在卡片上点头才会发出，Autopilot 也从不以你的名义发任何东西。有一种同意是用手势给的：在 Slack 消息上点 🤖，就是让它以你的身份在那个讨论串里和你对话（说一声在办、在那里问你、贴出结果）。
 
 **三个 agent 都要装吗？** 不用，任意一个就够。更多的可以在 Settings → Agents & models 里加，单个任务用 `@codex` 或 `@claude` 指定。
 
