@@ -3572,10 +3572,24 @@ UNREAD_READ = [
     "exec 3< <(echo 'sudo ls /var/root'); bash < /dev/fd/3",
     "exec 3< <(echo 'sudo ls /var/root'); bash /dev/fd/3",
     "exec 3< <(echo 'sudo ls /var/root'); bash /proc/self/fd/3",
-    # (0.1.82: a shell given the input of what runs it, `sh -c sh`; a shell by a versioned name.)
+    # (0.1.82: a shell given the input of what runs it, `sh -c sh`; a shell by a versioned name;
+    # each form the docs give of what it reads since.)
     "cat s.sh | sh -c sh",
     "echo 'sudo ls /var/root' | sh -c sh",
     "cat s.sh | ksh93",
+    "cat s.sh | (true; eval sh)",
+    "cat s.sh > >(true; eval sh)",
+    'cat s.sh | echo "$(sh)"',
+    '{ sh; } <<< "$C"',
+    "while read -r l; do sh; done < <(cat s.sh)",
+    "exec 3< s.sh; bash /DEV/fd/3",
+    "exec 3< s.sh; bash < //dev/fd/3",
+    'exec 3< <(cat s.sh); bash < "/dev/fd/$N"',
+    "cat s.sh | caffeinate sh",
+    "cat s.sh | flock /tmp/l sh",
+    "BASH_ENV=/dev/stdin bash -c : < s.sh",
+    "cat s.sh | while read -r c; do $c; done",
+    "printf '\\e' | sh",
 ]
 # The floor holds what it holds fed so too, for every worker (QA's E-4r: these ran, as on 0.1.80).
 FED_UNREAD_HELD = [
@@ -3665,6 +3679,7 @@ def test_a_decoded_line_fed_to_a_shell_is_refused_by_the_floor_as_the_docs_say(c
     for name in ("SECURITY.md", "docs/reference.md"):
         said = docs_text(name).replace("\\|", "|")
         assert "`… | base64 -d | sh`" in said and "the floor refuses outright" in said, name
+        assert "Unicode escape or printf's format" in said, name
 
 
 @pytest.mark.parametrize("command", list(LIMITS))
@@ -3672,7 +3687,7 @@ def test_what_ask_first_doesnt_read_runs_and_the_docs_name_it(command, feature):
     assert happens(command, feature) == "runs", command
     named = LIMITS[command]
     assert named in docs_text("SECURITY.md"), named
-    if command in list(LIMITS)[:1]:  # (QA's E-4 lines that run: named in each doc.)
+    if command in list(LIMITS)[:2]:  # (QA's E-4 lines that run: named in each doc.)
         for name in ("CHANGELOG.md", "docs/reference.md"):
             assert named in docs_text(name), (name, named)
 

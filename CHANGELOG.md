@@ -1,5 +1,55 @@
 # Changelog
 
+## 0.1.83 (unreleased)
+
+- **The floor and *Ask first* read code fed to a shell in more of the ways a line gives it.** In
+  0.1.81 these were known limits (server QA's E-4r2 on its RC5): a shell `eval` runs on what is
+  piped or written to it (`| eval sh`, `| (true; eval sh)`, `> >(true; eval sh)`), zsh's `time`
+  before a group (`| time { …; sh; }`), `exec` inside a group or a compound command
+  (`{ exec < s.sh; sh; }`), and a descriptor's path spelled otherwise (`/DEV/fd/3`, `//dev/fd/3`,
+  `/./dev/fd/3`) ran with no card, for every worker the floor's `npm publish` or `rm -rf ~` fed so
+  too (a push to `main` and `gh auth token` through `> >(true; eval sh)`). Each is read now, with
+  its class: a command's input reaches the code it runs in place (`eval`'s, a shell's `-c`, a
+  trap's, a substitution's: `| sh -c sh`, `| echo "$(sh)"`) and every command of a group, a
+  subshell, a compound command, a function or a process substitution it is given to, past `time`,
+  `!`, `builtin`, zsh's `noglob` and the launchers a Slack reader's check knows
+  (`| caffeinate sh`), and the shell `sudo -s` or `script` starts given no command; what `exec`
+  gives a shell after it, in a group, a compound command or `eval`'s code too; a group's, a
+  subshell's or a loop's own input given after it (`{ sh; } <<< '…'`, `done < <(…)`); a
+  descriptor's path in any case and with `//`, `.`, `..`, the boot volume's other names or a
+  pattern in it (`/d?v/fd/3`), and a descriptor the line opens on code it makes where it runs a
+  shell, `eval` or a trap (`exec 3< <(…); bash < "/dev/fd/$N"`); a shell by a versioned name
+  (`bash5`, `ksh93`, `zsh-5.9`) and a few more shells; `at` and `batch` (the floor too now), and
+  `parallel` given no command; `BASH_ENV` or `ENV` set to a device or a process substitution; and
+  a command named by what the line read of its input (`| while read c; do $c; done`). Under *Ask
+  first* what one `echo` or `printf` pipes to `eval sh` is read as the code it runs, as for
+  `| sh`, and what can't be read waits on its card. The floor reads code `eval`, a trap or a
+  shell's `-c` runs whose command a substitution or a variable makes: what one `echo` or `printf`
+  prints as that code, a setup generator's output (`eval "$(ssh-agent -s)"`, `brew shellenv`,
+  `pyenv init -`, `gh completion`…) and a plain file's (`cat s.sh`) as a script's, and anything
+  else as code it can't read, refused where the line names gh, a push, git's configuration, a
+  credential, a publish or a deletion of the home folder (`eval "$(curl …)" && gh pr create` now
+  is); and it refuses outright a shell fed code it can't read in a line that holds a hex, octal
+  or Unicode escape or printf's format (`printf '\x72…' | sh`), as it did for base64's. Still
+  known limits, an open class (see *Known limits* in `SECURITY.md`): a script a shell runs from a
+  file (one the line writes first too), xargs given code, a launcher or runner it doesn't know, a
+  shell on another machine (`ssh localhost`), an interpreter, and code a line makes as it runs
+  otherwise.
+- **The floor holds deleting your home folder by its other names.** In 0.1.81 these were known
+  limits (server QA's H-1 on its RC5): `rm -rf ~EVAN`, `cd ~ && rm -rf ~+`,
+  `rm -rf /System/Volumes/Data/Users/<you>` and the like ran with no card, for every worker and
+  with *Ask first*. The floor now reads the home folder as the shell and macOS find it: by its
+  owner's name in any case (`~USER`), the folder a line is in (`$PWD`, `$(pwd)`, `~+`, `~0`), the
+  one it was in before (`$OLDPWD`, `~-`), the directory stack (`~1`, `~-1`; an entry the line
+  didn't put there taken for the home folder), a relative name (`~/../<you>`, `"$HOME/../<you>"`,
+  `cd ~/.. && rm -rf <you>`), `${HOME…}` made otherwise (`${HOME%/*}`: taken for the folder above
+  it), each value the line gives a variable or a `for` loop (`X=~; rm -rf "$X"`), a substitution
+  whose code names it (`"$(echo ~)"`, `"$(cd ~ && pwd)"`), and the boot volume's other names
+  (`/Volumes/<disk>/…`, `/System/Volumes/Data/…`; any disk under `/Volumes` taken for it). Each
+  waits on the floor's card, as `rm -rf ~` does. Still known limits, an open class: a name made as
+  the line runs otherwise, such as a variable set by `read` or an earlier line, a command's output
+  that doesn't name it, or a link the line makes.
+
 ## 0.1.82 (2026-12-31)
 
 - **Workers can search with a regex again.** A command such as `grep -E "(red|blue).*" notes.txt`

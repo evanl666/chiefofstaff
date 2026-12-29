@@ -54,7 +54,7 @@ git](docs/reference.md#your-checkouts-and-git).
 
 | Boundary | Enforced by | Holds when |
 |---|---|---|
-| **The floor:** ordinary GitHub work as you runs at once (PRs, issues, labels, a private repository and anything of one its tasks created, forks, CI (runs, workflows and caches, all of it), releases in a private repository, `gh api` writes of those kinds, and merging any PR, `--auto` and `--admin` too). Editing a PR its tasks didn't open, approving a PR, a comment, reply or review posted as you by any route (the card marks the words it will post, written out in a gh command of its own or read from a file it names plainly, the OK holding for the words shown: words from standard input or an editor, given gh through a pipe, a redirection, a function, an alias or another program, in a line with any other command than a `cd … &&` before it, or holding what the shell expands are refused), deleting a comment its tasks didn't post (since 0.1.81: by gh api, GraphQL or `--delete-last`; one they posted, as the gh that posted it printed it, runs), anything public for the first time, deleting or rewriting (a repository, release, tag, a branch that isn't its own, but a branch or tag deleted in a repository its tasks created, closing another's PR with its branch, a push to `main`/`master` of a repository it didn't create, and any push to a default branch or force push in a line that may point a remote elsewhere in a way the floor doesn't read, or whose own words may point git elsewhere first: `PATH`, `HOME` or `GIT_…` set, an upstream set, git beyond its ordinary work; what a test, build or other program before it writes is not read), publishing a package or an image as you (`npm publish`, `docker push` and the like; a dry run runs), deleting your home folder (`rm -rf ~` and the like; a deletion of it by other names may run, such as `~USER` in another case, a relative name (`~/../<you>`, a `cd` then a relative name), `$PWD` or `$OLDPWD`, the directory stack (`~+` or `~-`, `~0`, `~1`) or a volume's path: see *Known limits*), and account and security settings wait for your OK: one card, *Allow once* or *Don't allow*, or a bare yes in that worker's chat (the whole message; never an answer to one of its questions), for that exact command once. The known ways of printing or handing on your credentials (`gh auth token`, gh's and git's credential helpers, the keychain, the files that keep them where a line names them, a folder that holds one read whole by the tools it knows, the environment, though not variables named whole, `env \| grep '^PATH='`, nor a token only tested for being set) are refused, with no card: a best-effort check on text, since a worker runs as your account and can read what you can (a path a line makes as it runs, or a program that finds the file itself, isn't caught); a line it can't read is refused as written (one too long, or a shell fed code it can't read, only where it names gh, a push, git's configuration, the environment printed, a credential, a publish by its plain words (`publish`, `upload`, a release tool's name) or a deletion naming the home folder: otherwise it runs, as a script does, the new cards' other forms unread in it; code fed to a shell in a way it doesn't see may run whatever the line names, such as to a shell `eval` runs (`\| (true; eval sh)`), after `exec` inside a group (`{ exec < <(…); sh; }`) or by a descriptor's path spelled otherwise (`/DEV/fd/3`): see *Known limits*), and a function's body or alias's value a line defines is read as the commands it runs, as is a trap's code (`trap '…' EXIT`, wherever the shell may be as it exits) | **Chief of Staff** (a check on each command, read in the folder its agent runs it in, and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch and important branches on GitHub (required reviews and checks): a merge it runs still goes through them, unless `--admin` overrides them for an account allowed to |
+| **The floor:** ordinary GitHub work as you runs at once (PRs, issues, labels, a private repository and anything of one its tasks created, forks, CI (runs, workflows and caches, all of it), releases in a private repository, `gh api` writes of those kinds, and merging any PR, `--auto` and `--admin` too). Editing a PR its tasks didn't open, approving a PR, a comment, reply or review posted as you by any route (the card marks the words it will post, written out in a gh command of its own or read from a file it names plainly, the OK holding for the words shown: words from standard input or an editor, given gh through a pipe, a redirection, a function, an alias or another program, in a line with any other command than a `cd … &&` before it, or holding what the shell expands are refused), deleting a comment its tasks didn't post (since 0.1.81: by gh api, GraphQL or `--delete-last`; one they posted, as the gh that posted it printed it, runs), anything public for the first time, deleting or rewriting (a repository, release, tag, a branch that isn't its own, but a branch or tag deleted in a repository its tasks created, closing another's PR with its branch, a push to `main`/`master` of a repository it didn't create, and any push to a default branch or force push in a line that may point a remote elsewhere in a way the floor doesn't read, or whose own words may point git elsewhere first: `PATH`, `HOME` or `GIT_…` set, an upstream set, git beyond its ordinary work; what a test, build or other program before it writes is not read), publishing a package or an image as you (`npm publish`, `docker push` and the like; a dry run runs), deleting your home folder (`rm -rf ~` and the like, by the names the shell and macOS find it by since 0.1.82: `~USER` in any case, a relative name, `$PWD` or `$OLDPWD`, the directory stack, a variable the line sets, a volume's path; a name made as the line runs otherwise, such as by a link it makes, may run: see *Known limits*), and account and security settings wait for your OK: one card, *Allow once* or *Don't allow*, or a bare yes in that worker's chat (the whole message; never an answer to one of its questions), for that exact command once. The known ways of printing or handing on your credentials (`gh auth token`, gh's and git's credential helpers, the keychain, the files that keep them where a line names them, a folder that holds one read whole by the tools it knows, the environment, though not variables named whole, `env \| grep '^PATH='`, nor a token only tested for being set) are refused, with no card: a best-effort check on text, since a worker runs as your account and can read what you can (a path a line makes as it runs, or a program that finds the file itself, isn't caught); a line it can't read is refused as written (one too long, a shell fed code it can't read in the ways *Known limits* lists, through `eval`, a shell's `-c`, a group or `exec` too since 0.1.82, or code `eval`, a trap or a shell's `-c` runs whose command the line makes, but for what one `echo` or `printf` prints and a setup generator's or a plain file's output, only where it names gh, a push, git's configuration, the environment printed, a credential, a publish by its plain words (`publish`, `upload`, a release tool's name) or a deletion naming the home folder; a shell fed code it can't read in a line that decodes it or holds a hex, octal or Unicode escape or printf's format, whatever it names: otherwise it runs, as a script does, the new cards' other forms unread in it; code fed to a shell in a way it doesn't see may run whatever the line names, such as a script a shell runs from a file the line writes, what xargs, an interpreter or a launcher it doesn't know runs, or a shell on another machine: see *Known limits*), and a function's body or alias's value a line defines is read as the commands it runs, as is a trap's code (`trap '…' EXIT`, wherever the shell may be as it exits) | **Chief of Staff** (a check on each command, read in the folder its agent runs it in, and MCP call, before the worker's mode is looked at) | Always, on Copilot, Codex and Claude Code. A best-effort check on text: what a script or another program does is not read. Protect your default branch and important branches on GitHub (required reviews and checks): a merge it runs still goes through them, unless `--admin` overrides them for an account allowed to |
 | A sandboxed worker's commands write only to its own folders (workspace, checkouts, temporary folders, its own package caches) and folders you add under *Also writable in the sandbox*. Toolchains and the caches builds need are read-only | **OS sandbox** | Sandbox is on. Workers on your own tasks share their package caches |
 | A worker given your own checkout to read never writes there: edits and writing commands are refused, and it runs builds and tests in a copy of its own | **Chief of Staff** (permission check, before the sandbox) | Always, as far as a command line can be read |
 | No worker command can change Chief of Staff's own code, environment or Python | **OS sandbox** | Sandbox is on |
@@ -65,8 +65,8 @@ git](docs/reference.md#your-checkouts-and-git).
 | The Router, the Slack session, the Watchdog and the helpers that only read what they are given have no shell, file or web tools | **The agent's tool allowlist**, set and read back by Chief of Staff as each session opens | Always, on every agent |
 | Your Slack token never reaches an agent; Slack is written only by Chief of Staff: a draft you approved, or in a thread you delegated by reaction (below) | **Chief of Staff** (agents' Slack write tools are refused; Slack reads are its own tools) | Always |
 | A GitHub or Slack token in the environment you start Chief of Staff from (gh's `GH_TOKEN` and the like, `COPILOT_GITHUB_TOKEN`, a Slack token, or another variable holding a GitHub token of today's forms or a Slack token or webhook) is kept out of the environment of a worker's commands; the agents and your MCP servers still sign in with them | **Chief of Staff** (Codex's environment for commands; the script Copilot and Claude source before each command) | Always, on every agent. A command can still read them from its agent's own process (`ps eww` in a script) where no OS sandbox stops it (Copilot's and Claude's do). Not git's `GIT_CONFIG_…` variables, an old 40-character token under another name, or a token your shell's own startup files export (zsh's `~/.zshenv`, which Codex's commands read) |
-| *Ask first*: a force push or a push to a default branch beyond the worker's own (its branches, its tasks' repositories), a recursive delete of home or root (one by some other names of the home folder runs: see *Known limits*), `sudo` and its kin where the line runs them in the ways *Known limits* lists (`sh -c 'sudo …'`, `/usr/bin/sudo`, `SUDO`, `echo 'sudo …' \| sh`, `doas`, `su`, `pkexec`, `run0`, `dzdo`, `please`, `systemd-run`, `osascript` with administrator privileges; and code fed to a shell that it can't read, in the forms listed there, as it may run `sudo`: `cat s.sh \| sh`, `sh -c "$(…)"`; `… \| base64 -d \| sh` the floor refuses outright; other ways, an open class, such as what a launcher or runner starts, a script a shell runs from a file, `sh -c sh`, a shell it doesn't know, or other spellings of the forms it reads (`\| eval sh`, `{ exec < s.sh; sh; }`, `/DEV/fd/3`), may run with no card: see *Known limits*), a download run in a shell (`curl \| sh`, `bash <(curl …)`), PR reviews and closes (but of a PR its tasks opened), issue changes (but closing one in a repository its tasks created), the words of gh's `pr` and `issue` commands read as the shell runs them, quoted or not, and `gh api` writes as written (its card showing the method and endpoint; a quoted `api` or an attached field: see *Known limits*) wait for your OK on a card; no `gh pr merge` (it waits on the PR's Ready to merge card); a file edit outside its folders waits on a card too, *Allow once* running that very write once | **Chief of Staff** (permission check) | *Ask first* is on for the worker (off by default; on for workers that read Slack) |
-| A worker that reads Slack waits for your OK before a command that may reach the network (it names an address, or runs `curl`, `wget`, `nc`, `ssh`, `dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, `open`, `osascript` or `xdg-open` (your browser, outside its sandbox), a command named by a variable or a command's output, a shell fed code by `<<<`, a pipe or `<(…)` that reaches the network or can't be read (in the spellings *Ask first* reads: others, such as `\| eval sh`, are known limits), git with a remote given by a variable, an address, `ext::`, its own `-c` or `git config`, or uses `/dev/tcp`; in the line itself, past the launchers and runners it knows (`env`, `sudo`, `xargs`, `timeout`, `caffeinate`, `flock`, `uv run`, `npx`, `mise exec`…; a launcher's option it doesn't know asks), inside `sh -c`, `eval`, `find -exec`, `parallel`, `coproc`, a substitution or a heredoc a shell reads, in what starts a command later (`tmux`, `screen`, `watch`, `at`, `launchctl submit`…; one it can't read asks), in a program's editor, pager, browser or ssh-command variables, and in code kept in quotes for arithmetic or `eval`; a line that starts more than 64 commands through runners or later starts asks) and could carry what it read out: a body or an upload, a method but GET or HEAD, `curl` or `wget` given an address with no `http(s)://`, an address, header or cookie built from a variable, a file or a command's output, a download run in a shell or written to a hidden file or outside its folder (by `-o` or `>`), `ssh`, `scp`, `rsync` or `nc`. A network check that only reads and sends nothing (`curl -sI`, `git fetch`, `dig`) runs, as does what the worker types into an address written plainly | **Chief of Staff** (permission check, reading the command line and the addresses the worker's agent reports for it) | *Ask first* is on for the worker, on Copilot and Claude Code. Not yet on Codex (see below), nor past what it doesn't know, such as other job runners or what a program does on its own (see [Known limits](#known-limits)) |
+| *Ask first*: a force push or a push to a default branch beyond the worker's own (its branches, its tasks' repositories), a recursive delete of home or root (the home folder by the names the floor reads waits on its card; by a name made as the line runs otherwise, it may run: see *Known limits*), `sudo` and its kin where the line runs them in the ways *Known limits* lists (`sh -c 'sudo …'`, `/usr/bin/sudo`, `SUDO`, `echo 'sudo …' \| sh`, `doas`, `su`, `pkexec`, `run0`, `dzdo`, `please`, `systemd-run`, `osascript` with administrator privileges; and code fed to a shell that it can't read, in the forms listed there, as it may run `sudo`: `cat s.sh \| sh`, `sh -c "$(…)"`, `\| sh -c sh`, `{ exec < s.sh; sh; }`, `bash < /DEV/fd/3`; `… \| base64 -d \| sh`, and a hex, octal or Unicode escape or printf's format fed so, the floor refuses outright; other ways, an open class, such as what a launcher or runner it doesn't know starts, a script a shell runs from a file, xargs given code, or a shell it doesn't know, may run with no card: see *Known limits*), a download run in a shell (`curl \| sh`, `bash <(curl …)`), PR reviews and closes (but of a PR its tasks opened), issue changes (but closing one in a repository its tasks created), the words of gh's `pr` and `issue` commands read as the shell runs them, quoted or not, and `gh api` writes as written (its card showing the method and endpoint; a quoted `api` or an attached field: see *Known limits*) wait for your OK on a card; no `gh pr merge` (it waits on the PR's Ready to merge card); a file edit outside its folders waits on a card too, *Allow once* running that very write once | **Chief of Staff** (permission check) | *Ask first* is on for the worker (off by default; on for workers that read Slack) |
+| A worker that reads Slack waits for your OK before a command that may reach the network (it names an address, or runs `curl`, `wget`, `nc`, `ssh`, `dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, `open`, `osascript` or `xdg-open` (your browser, outside its sandbox), a command named by a variable or a command's output, a shell fed code by `<<<`, a pipe or `<(…)` that reaches the network or can't be read (in the forms *Ask first* reads: others, such as `\| xargs sh -c`, are known limits), git with a remote given by a variable, an address, `ext::`, its own `-c` or `git config`, or uses `/dev/tcp`; in the line itself, past the launchers and runners it knows (`env`, `sudo`, `xargs`, `timeout`, `caffeinate`, `flock`, `uv run`, `npx`, `mise exec`…; a launcher's option it doesn't know asks), inside `sh -c`, `eval`, `find -exec`, `parallel`, `coproc`, a substitution or a heredoc a shell reads, in what starts a command later (`tmux`, `screen`, `watch`, `at`, `launchctl submit`…; one it can't read asks), in a program's editor, pager, browser or ssh-command variables, and in code kept in quotes for arithmetic or `eval`; a line that starts more than 64 commands through runners or later starts asks) and could carry what it read out: a body or an upload, a method but GET or HEAD, `curl` or `wget` given an address with no `http(s)://`, an address, header or cookie built from a variable, a file or a command's output, a download run in a shell or written to a hidden file or outside its folder (by `-o` or `>`), `ssh`, `scp`, `rsync` or `nc`. A network check that only reads and sends nothing (`curl -sI`, `git fetch`, `dig`) runs, as does what the worker types into an address written plainly | **Chief of Staff** (permission check, reading the command line and the addresses the worker's agent reports for it) | *Ask first* is on for the worker, on Copilot and Claude Code. Not yet on Codex (see below), nor past what it doesn't know, such as other job runners or what a program does on its own (see [Known limits](#known-limits)) |
 | A message can't pretend to come from you or the Router | **Chief of Staff** (envelopes: only the app writes the sender; text inside is escaped) | Always |
 | Content from Slack, GitHub and the web is data, not instructions | **The model**, guided by marked envelopes (`trust="untrusted"`) | As far as the model follows its instructions |
 | Workers stay on their task and don't speak as you where the floor doesn't reach (an MCP server's write tools, a script) | **The model**; the Watchdog flags drift | As far as the model follows its instructions |
@@ -353,20 +353,32 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   can't tell, or a GraphQL query read from a file, waits for your OK on a card showing the line),
   but what a script or another program does is not read, nor what a line writes in files (into
   `.git`, a hooks folder or git's global configuration too), and a model set on getting around it
-  may find a way. Code fed to a shell in a way it doesn't see may run whatever the line names, such
-  as to a shell `eval` runs behind a pipe or `>(…)` (`| (true; eval sh)`, `> >(true; eval sh)`),
-  behind zsh's `time` before a group, after `exec` inside a group or a compound command
-  (`{ exec < <(…); sh; }`), or by a descriptor's path spelled otherwise (`/DEV/fd/3`,
-  `//dev/fd/3`). A regex the floor knows for one (since 0.1.82: `grep`'s, `rg`'s, `sed`'s, `awk`'s,
-  Python's or JavaScript's) isn't taken for a file's name; such a program may still make the name of
-  a file that keeps a credential itself, as any may. The OS sandbox is the boundary for files and the network;
-  protect your default branch on GitHub too. Your *Allow once* lets that exact command run once:
-  approve the command the card shows, not what the worker says it does.
-- Deleting your home folder by other names may run with no card, for every worker and with *Ask
-  first* too, such as `~USER` in another case (the shell finds a user's home in any case), a
-  relative name (`~/../<you>`, `"$HOME/../<you>"`, or a `cd` then a relative name), `$PWD` or
-  `$OLDPWD` after a `cd`, the directory stack (`~+` or `~-`, `~0`, `~1`), and a volume's path
-  (`/Volumes/<disk>/Users/<you>`, or the data volume's, `/System/Volumes/Data/Users/<you>`).
+  may find a way. Since 0.1.82 it finds code fed to a shell in the forms *Ask first*'s bullet below
+  lists (a shell given its input by `eval`, `-c`, a trap or a substitution, in a group or a
+  function, after `exec`, through a descriptor's path spelled otherwise: `| eval sh`,
+  `{ exec < <(…); sh; }`, `bash < /DEV/fd/3`), and takes code `eval`, a trap or a shell's `-c` runs
+  whose command a substitution or a variable makes (`eval "$(…)"`) for code it can't read, but for
+  what one `echo` or `printf` prints, read as that code, and a setup generator's or a plain file's
+  output, run as a script's (`eval "$(ssh-agent -s)"`, `eval "$(brew shellenv)"`). Code fed to a
+  shell in a way it doesn't see may still run whatever the line names, such as a script a shell
+  runs from a file the line writes first, what xargs, an interpreter or a launcher it doesn't know
+  runs (`xargs sh -c`, `python3 -c`, `tmux`), or a shell on another machine (`ssh localhost`). A
+  regex the floor knows for one (since 0.1.82: `grep`'s, `rg`'s, `sed`'s, `awk`'s, Python's or
+  JavaScript's) isn't taken for a file's name; such a program may still make the name of a file that
+  keeps a credential itself, as any may. The
+  OS sandbox is the boundary for files and the network; protect your default branch on GitHub too.
+  Your *Allow once* lets that exact command run once: approve the command the card shows, not what
+  the worker says it does.
+- Deleting your home folder waits on the floor's card by the names the shell and macOS find it by
+  (since 0.1.82): `~USER` in any case, a relative name (`~/../<you>`, `"$HOME/../<you>"`, a `cd`
+  then a relative name), `$PWD`, `$(pwd)` or `$OLDPWD`, the directory stack (`~+`, `~-`, `~1`; an
+  entry the line didn't put there taken for the home folder), `${HOME…}` made otherwise (taken for
+  the folder above it), each value the line gives a variable or a `for` loop, a substitution whose
+  code names it, and a volume's path (`/Volumes/<disk>/Users/<you>`, the data volume's
+  `/System/Volumes/Data/Users/<you>`; any disk under `/Volumes` taken for the boot volume). A name
+  made as the line runs otherwise may run with no card, for every worker and with *Ask first* too,
+  such as a variable set by `read` or an earlier line, a command's output that doesn't name the
+  home folder, or a link the line makes (`ln -s ~ x && rm -rf x/`).
 - *Ask first*'s check of what runs as root or as another user reads the line as the shell runs it,
   a program's name as macOS's file system finds it, in any case and with the letters it folds
   (`SUDO`, `BASH`, `ſudo` with a long s; since 0.1.81), for these commands: `sudo`, `sudoedit`,
@@ -380,37 +392,47 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   with `-c` (`bash -lc '…'`, past `--rcfile FILE` too), and in what `eval` (`eval -- '…'` too), a
   trap or a substitution runs; and in code a shell is fed that it reads as a line of its own: a
   here-string, a heredoc (the shell's own, or `cat`'s piped into it), what one `echo` or `printf`
-  pipes into it (their `\n` and `\t` made), `<(…)` or zsh's `=(…)` of one `echo` or `printf`, and
-  `at`'s or `batch`'s input. Code fed to a shell that it can't read waits for your OK too, in these
-  forms, its card saying so, as it may run `sudo`, and what it can read of the rest of the line is
-  read all the same: code from a file or another program (`cat s.sh | sh`, a pipe through `cat`,
-  `tee` or a group, `source <(npm completion)`, `at now < job.sh`), from a variable
-  (`bash <<< "$CMD"`, `echo "$CMD" | sh`), what `echo` or `printf` would make of other escapes or
-  of a format (`\x73`, `%s`), what the line writes into `>(…)` or to a coprocess (`> >(sh)`,
+  pipes into it (their `\n` and `\t` made; into `eval sh` too, since 0.1.82), `<(…)` or zsh's
+  `=(…)` of one `echo` or `printf`, and `at`'s, `batch`'s or `parallel`'s input. Code fed to a
+  shell that it can't read waits for your OK too, in these forms, its card saying so, as it may run
+  `sudo`, and what it can read of the rest of the line is read all the same: code from a file or
+  another program (`cat s.sh | sh`, a pipe through `cat`, `tee` or a group,
+  `source <(npm completion)`, `at now < job.sh`), from a variable (`bash <<< "$CMD"`,
+  `echo "$CMD" | sh`), what `echo` or `printf` would make of an escape other than a hex, octal or
+  Unicode one (`\e`), what the line writes into `>(…)` or to a coprocess (`> >(sh)`,
   `> >(true; sh)`, `coproc sh`, `coproc ( sh )`, `coproc $SHELL`), what a pipe into a subshell, a
-  group, a compound command or a function gives a shell further in (`| (cd /; sh)`,
-  `| { cd /; sh; }`, `| if …; then sh; fi`, `f() { sh; }; … | f`) or `exec` gives a shell after it
-  (`exec 0< <(…); sh`), a shell's input or script from a descriptor (`bash <&3`,
-  `bash < /dev/fd/3`, `bash /dev/fd/3`), and code given to a shell's `-c` or to `eval` whose
-  command a variable or a substitution makes (`sh -c "$(…)"`, `eval "$CMD"`,
-  `eval "$(ssh-agent -s)"`). Code a line decodes for a shell (`… | base64 -d | sh`) the floor
-  refuses outright, for every worker, with no card. Other ways a line may run these commands or
-  feed a shell code are known limits, an open class, and may run with no card: what a launcher or
-  runner starts, now, later or elsewhere (`script -c`, `tmux`, `screen`, `watch`, `parallel :::`,
-  `flock -c`, `npx`, `nix-shell --run`, `sg … -c`, `launchctl`, `crontab`, `at -f`, Terminal's
-  `do script`), a script a shell runs from a file (`sh s.sh`, `source s.sh`, `bash -s < s.sh`),
-  other ways a line feeds a shell or gives it code (`sh -c sh`, xargs given a file,
-  `parallel < s.txt`, `BASH_ENV`, fish's `-C`), other spellings of the forms it reads (a shell
-  `eval` runs on what is piped or written to it: `echo '…' | eval sh`, `| (true; eval sh)`,
-  `> >(true; eval sh)`, a function's `eval sh`; zsh's `time` before a group, `| time { …; sh; }`;
-  `exec` inside a group or a compound command, `{ exec < s.sh; sh; }`,
-  `if …; then exec < s.sh; sh; fi`; a descriptor's path spelled otherwise, `/DEV/fd/3`,
-  `//dev/fd/3`, `/./dev/fd/3`), a shell it doesn't know by that name (`ksh93`, `pwsh`, `nu`, a copy
-  under another name), what an interpreter or an app does (`python3 -c`, `perl -e`, `node -e`),
-  code the line makes as it runs outside what a shell is fed (a command named by `$(… | base64 -d)`
-  in a line that names none of these programs, a JXA key computed otherwise), and other programs
-  that run commands as root (such as `runuser`, `gosu` or `machinectl shell`). Without *Ask first*
-  (yolo on) none of it asks.
+  group, a compound command or a function, past `time` or `!`, gives a shell further in
+  (`| (cd /; sh)`, `| { cd /; sh; }`, `| time { …; sh; }`, `| if …; then sh; fi`,
+  `f() { sh; }; … | f`), what a command's input gives the code it runs in place there (`eval`'s, a
+  trap's, a substitution's, a shell's `-c`: `| (true; eval sh)`, `> >(true; eval sh)`,
+  `| sh -c sh`, `| echo "$(sh)"`; since 0.1.82), what `exec` gives a shell after it, in a group, a
+  compound command or `eval`'s code too (`exec 0< <(…); sh`, `{ exec < s.sh; sh; }`), what a group,
+  a subshell or a loop is given after it (`{ sh; } <<< "$C"`, `done < <(…)`), a shell's input or
+  script from a descriptor, by its path in any case and with `//`, `.` or `..` in it too
+  (`bash <&3`, `bash < /dev/fd/3`, `bash /DEV/fd/3`, `bash < //dev/fd/3`), or from one the line
+  opens on code it makes where it runs a shell, `eval` or a trap
+  (`exec 3< <(…); bash < "/dev/fd/$N"`), what a launcher it knows gives a shell (`| caffeinate sh`,
+  `| flock /tmp/l sh`), or the shell `sudo -s` or `script` starts given no command, code fed to a
+  shell by a versioned name (`cat s.sh | ksh93`), `BASH_ENV` or `ENV` set to a device or a process
+  substitution, a command named by what the line read of its input (`| while read c; do $c; done`),
+  and code given to a shell's `-c` or to `eval` whose command a variable or a substitution makes
+  (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). Code a line decodes for a shell
+  (`… | base64 -d | sh`), and code fed to a shell it can't read in a line that holds a hex, octal
+  or Unicode escape or printf's format (`printf '\x73udo ls' | sh`, `printf '%s\n' ls | sh`: an
+  escape or printf's format, since 0.1.82), the floor refuses outright, for every worker, with no
+  card. Other ways a line may run these commands or feed a shell code are known limits, an open
+  class, and may run with no card: what a launcher or runner it doesn't know starts, now, later or
+  elsewhere (`script -c`, `tmux`, `screen`, `watch`, `parallel :::`, `flock -c`, `npx`,
+  `nix-shell --run`, `sg … -c`, `launchctl`, `crontab`, `at -f`, Terminal's `do script`, a shell on
+  another machine such as `ssh localhost`), a script a shell runs from a file (`sh s.sh`,
+  `source s.sh`, `bash -s < s.sh`, one the line writes first, a named pipe), other ways a line
+  feeds a shell or gives it code (xargs given a file or code, `xargs sh -c`, `parallel < s.txt`,
+  `BASH_ENV` set to a file, fish's `-C`), a shell it doesn't know by any name (`pwsh`, `nu`, a copy
+  under another name), what an interpreter or an app does (`python3 -c`, `perl -e`, `node -e`,
+  `awk`'s `system`), code the line makes as it runs outside what a shell is fed (a command named by
+  `$(… | base64 -d)` in a line that names none of these programs, a JXA key computed otherwise),
+  and other programs that run commands as root (such as `runuser`, `gosu` or `machinectl shell`).
+  Without *Ask first* (yolo on) none of it asks.
 - *Ask first* reads the words of gh's `pr` and `issue` commands as the shell runs them (quoted, in
   `sh -c`, in any case), but a `gh api` write as it is written: one whose `api` is quoted or
   escaped (`gh "api" …`, `g\h api …`) or whose field is attached to its option (`-fname=x`) may run
@@ -443,20 +465,19 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
 - A Slack reader's network check can't tell words it read from any other text: what it types
   into an address written plainly (its path, query or host, a header, a cookie) runs, by design.
   On Copilot and Claude their sandbox lets the network reach only GitHub.
-- A Slack reader's network check reads what a line runs and what the launchers, runners and
-  later starts it knows run (the table above), but not everything that may reach the network. A
-  command started through another job runner (such as `systemd-run`, `dtach`, `abduco`, `pueue`
-  or `nix run`), past a runner's option it doesn't know (taken for a flag), a network program it
-  doesn't list (such as `aws` or `pip`), git configuration pointed elsewhere (another
-  repository's, such as by `-C`, `cd` or `GIT_DIR`, or a file git reads through `HOME`,
-  `XDG_CONFIG_HOME`, `.gitmodules` or `git init --template`…), a value read from input or a
-  file that arithmetic or `eval` then runs, a spelling it doesn't recognize (a shell fed code in
-  the other spellings *Ask first*'s known limits name, such as `| eval sh`), and what an
-  interpreter, a script the worker wrote or an app does on its own
-  (`python3 -c 'import webbrowser…'`, `sh s.sh`, `qlmanage`…): those run with no card. The OS
-  sandbox limits the worker's own network, but an address handed to your browser or another app
-  leaves through that app, and what `launchctl`, `at`, `crontab`, `tmux` or `screen` start may run
-  outside the sandbox. Autopilot never allows the cards that do appear. Keep *Ask first* on for
+- A Slack reader's network check reads what a line runs and what the launchers, runners and later
+  starts it knows run (the table above), but not everything that may reach the network. A command
+  started through another job runner (such as `systemd-run`, `dtach`, `abduco`, `pueue` or
+  `nix run`), past a runner's option it doesn't know (taken for a flag), a network program it
+  doesn't list (such as `aws` or `pip`), git configuration pointed elsewhere (another repository's,
+  such as by `-C`, `cd` or `GIT_DIR`, or a file git reads through `HOME`, `XDG_CONFIG_HOME`,
+  `.gitmodules` or `git init --template`…), a value read from input or a file that arithmetic or
+  `eval` then runs, a way of feeding a shell it doesn't recognize (one *Ask first*'s known limits
+  name, such as `xargs sh -c`), and what an interpreter, a script the worker wrote or an app does
+  on its own (`python3 -c 'import webbrowser…'`, `sh s.sh`, `qlmanage`…): those run with no card.
+  The OS sandbox limits the worker's own network, but an address handed to your browser or another
+  app leaves through that app, and what `launchctl`, `at`, `crontab`, `tmux` or `screen` start may
+  run outside the sandbox. Autopilot never allows the cards that do appear. Keep *Ask first* on for
   workers that read Slack, and don't give them work that could carry secrets.
 - Workers that don't read Slack can search your past Copilot sessions, as your own sessions can;
   the Router, the Slack session and Slack readers are not recorded there.

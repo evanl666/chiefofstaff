@@ -2323,14 +2323,20 @@ half an hour. This tier is:
   (`npm run release`, `make publish`) isn't read, as any script;
 - deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
   top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
-  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. Deleting it by other names
-  may run with no card, a known limit, such as `~USER` in another case, a relative name
-  (`~/../<you>`, a `cd` then a relative name), `$PWD` or `$OLDPWD`, the directory stack (`~+` or
-  `~-`, `~0`, `~1`), or a volume's path (`/Volumes/<disk>/Users/<you>`, the data volume's
-  `/System/Volumes/Data/Users/<you>`). A folder in it runs as before, as does removing empty folders
-  (`find ~ -type d -empty -delete`; not `! -empty` or `-empty -o …`, which delete the rest); a line
-  that names its dotfiles (`rm -rf ~/.*`) or hands it whole to another program (`find ~ -exec rm`,
-  `| xargs rm`, `rsync --delete … ~/`) is refused, as deleting your credentials (below);
+  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. Since 0.1.82 it is read by
+  the names the shell and macOS find it by: `~USER` in any case, a relative name (`~/../<you>`,
+  `"$HOME/../<you>"`, a `cd` then a relative name), `$PWD`, `$(pwd)` or `$OLDPWD`, the directory
+  stack (`~+`, `~-`, `~1`; an entry the line didn't put there taken for it), `${HOME…}` made
+  otherwise (taken for the folder above it), each value the line gives a variable or a `for` loop
+  (`X=~; rm -rf "$X"`), a substitution whose code names it (`"$(echo ~)"`), or a volume's path
+  (`/Volumes/<disk>/Users/<you>`, the data volume's `/System/Volumes/Data/Users/<you>`; any disk
+  under `/Volumes` taken for the boot volume). Deleting it by a name made as the line runs otherwise
+  may run with no card, a known limit, such as a variable set by `read` or an earlier line, a
+  command's output that doesn't name it, or a link the line makes. A folder in it runs as before, as
+  does removing empty folders (`find ~ -type d -empty -delete`; not `! -empty` or `-empty -o …`,
+  which delete the rest); a line that names its dotfiles (`rm -rf ~/.*`) or hands it whole to
+  another program (`find ~ -exec rm`, `| xargs rm`, `rsync --delete … ~/`) is refused, as deleting
+  your credentials (below);
 - account and security settings: collaborators and permissions, secrets and variables (Actions'
   too), what Actions may run, a commit's checks set by hand (statuses, check runs), approving a
   fork's workflow run or a deployment, branch protection and rulesets, webhooks, deploy keys, SSH
@@ -2415,16 +2421,24 @@ its plain words (`publish`, `upload`, `semantic-release`, `goreleaser`, `np`), o
 the home folder (`rm`, `find … -delete` or `rmtree` with `~`, `$HOME` or its path): then it is
 refused, to be split into shorter commands. The publishing and home-deletion cards' other forms
 (`mvn deploy`, `npm unpublish`, `docker build --push`, `rm -rf /*`) aren't read in such a line, as
-in a script. A line nested too deep to read is refused, whatever it names. Code fed to a shell in a
-way the floor doesn't see may run whatever the line names, a known limit, such as to a shell `eval`
-runs (`| (true; eval sh)`), behind zsh's `time` before a group, after `exec` inside a group
-(`{ exec < <(…); sh; }`), or by a descriptor's path spelled otherwise (`/DEV/fd/3`). The floor reads
-command lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
-configuration too): the OS sandbox is what contains those. A function's body and an alias's value
-the line defines are read as the commands they run, by every tier (`f() { … }`, `function f { … }`,
-zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and
-zsh's `aliases` and `functions` set to code); one it can't read whole is refused. An alias that
-names gh is refused as it is written, made by `alias` or by setting bash's `BASH_ALIASES`
+in a script. A line nested too deep to read is refused, whatever it names. Since 0.1.82 the floor
+finds code fed to a shell in the forms *Ask first* reads (below: a shell given its input by `eval`,
+`-c`, a trap or a substitution, in a group or a function, after `exec`, through a descriptor's path
+spelled otherwise, `| eval sh`, `{ exec < <(…); sh; }`, `bash < /DEV/fd/3`), and takes code `eval`,
+a trap or a shell's `-c` runs whose command a substitution or a variable makes for code it can't
+read, but for what one `echo` or `printf` prints, read as that code, and a setup generator's
+(`eval "$(ssh-agent -s)"`, `eval "$(brew shellenv)"`) or a plain file's output, run as a script's; a
+shell fed code it can't read in a line that decodes it or holds a hex, octal or Unicode escape or
+printf's format is refused whatever the line names. Code fed to a shell in a way the floor doesn't
+see may still run whatever the line names, a known limit, such as a script a shell runs from a file
+the line writes, what xargs, an interpreter or a launcher it doesn't know runs (`xargs sh -c`,
+`python3 -c`), or a shell on another machine (`ssh localhost`). The floor reads command lines, not
+scripts or the files they write (into `.git`, a hooks folder or git's global configuration too): the
+OS sandbox is what contains those. A function's body and an alias's value the line defines are read
+as the commands they run, by every tier (`f() { … }`, `function f { … }`, zsh's
+`function f g { … }`, `function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and zsh's
+`aliases` and `functions` set to code); one it can't read whole is refused. An alias that names gh
+is refused as it is written, made by `alias` or by setting bash's `BASH_ALIASES`
 (`BASH_ALIASES[g]='gh auth'`, then `g token`). Quoted shell words and heredocs don't exempt a
 command from inspection; for literal examples in documentation, the agent's file edit tool in a
 writable checkout is used instead.
@@ -2484,24 +2498,30 @@ or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, 
 `xargs`, as the word right after `find -exec`, in the script a shell it knows is given with `-c`
 (`bash -lc '…'`), in what `eval`, a trap or a substitution runs, or in code a shell is fed that it
 reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into it,
-`<(…)` of one, `at`'s input). So does code fed to a shell that it can't read, in the forms listed
-there, which may run `sudo`, its card saying so: from a file, a variable or another program
-(`cat s.sh | sh`, `bash <<< "$CMD"`, `source <(npm completion)`), what the line writes into `>(…)`
-or to a coprocess (`> >(true; sh)`, `coproc ( sh )`), what a pipe into a subshell, a group, a
-compound command or a function gives a shell further in (`| (cd /; sh)`, `| if …; then sh; fi`) or
-`exec` gives a shell after it, a descriptor (`bash <&3`, `bash /dev/fd/3`), other escapes or a
-format `echo` or `printf` would make (`\x73`, `%s`), and code given to a shell's `-c` or to `eval`
-whose command the line makes (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`);
-`… | base64 -d | sh` the floor refuses outright. Other ways a line may run these commands or feed a
-shell code are known limits, an open class, and may run with no card: what a launcher or runner
-starts, now, later or elsewhere (`script -c`, `tmux`, `watch`, `flock -c`, `npx`, `at -f`), a script
-a shell runs from a file (`sh s.sh`, `bash -s < s.sh`), `sh -c sh`, xargs given a file, other
-spellings of the forms it reads (a shell `eval` runs on what is piped or written to it,
-`echo '…' | eval sh`; zsh's `time` before a group; `exec` inside a group or a compound command,
-`{ exec < s.sh; sh; }`; a descriptor's path spelled otherwise, `/DEV/fd/3`), a shell it doesn't know
-by that name (`ksh93`), what an interpreter does, code the line makes as it runs outside what a
-shell is fed, and other programs that run commands as root (`runuser`, `gosu`)
-([Known limits](../SECURITY.md#known-limits)).
+`eval sh` too since 0.1.82, `<(…)` of one, `at`'s or `parallel`'s input). So does code fed to a
+shell that it can't read, in the forms listed there, which may run `sudo`, its card saying so: from
+a file, a variable or another program (`cat s.sh | sh`, `bash <<< "$CMD"`,
+`source <(npm completion)`), what the line writes into `>(…)` or to a coprocess (`> >(true; sh)`,
+`coproc ( sh )`), what a pipe into a subshell, a group, a compound command or a function, past
+`time` too, gives a shell further in (`| (cd /; sh)`, `| if …; then sh; fi`), and since 0.1.82 the
+code a command given that input runs in place (`| eval sh`, `> >(true; eval sh)`, `| sh -c sh`,
+`| echo "$(sh)"`), what `exec` gives a shell after it, in a group or `eval`'s code too
+(`{ exec < s.sh; sh; }`), what a group or a loop is given after it (`{ sh; } <<< "$C"`), a
+descriptor (`bash <&3`, `bash /dev/fd/3`; by its path in any case and with `//`, `.` or `..` in it
+too, `bash < /DEV/fd/3`; one the line opens on code it makes, `exec 3< <(…); bash < "/dev/fd/$N"`),
+a launcher it knows (`| caffeinate sh`), a shell by a versioned name (`| ksh93`), `BASH_ENV` set to
+a device, a command named by what the line read (`| while read c; do $c; done`), an escape other
+than a hex, octal or Unicode one that `echo` or `printf` would make (`\e`), and code given to a
+shell's `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`, `eval "$CMD"`,
+`eval "$(ssh-agent -s)"`); `… | base64 -d | sh`, and a hex, octal or Unicode escape or printf's
+format fed so (`printf '\x73udo ls' | sh`), the floor refuses outright. Other ways a line may run
+these commands or feed a shell code are known limits, an open class, and may run with no card: what
+a launcher or runner it doesn't know starts, now, later or elsewhere (`script -c`, `tmux`, `watch`,
+`flock -c`, `npx`, `at -f`, `ssh localhost`), a script a shell runs from a file (`sh s.sh`,
+`bash -s < s.sh`, one the line writes first), xargs given a file or code (`xargs sh -c`), a shell it
+doesn't know by any name (`pwsh`), what an interpreter does (`python3 -c`), code the line makes as
+it runs outside what a shell is fed, and other programs that run commands as root (`runuser`,
+`gosu`) ([Known limits](../SECURITY.md#known-limits)).
 A worker's own work runs as the floor lets it (since 0.1.77): a force push of its own branch, a
 push to the default branch of a repository its tasks created, and closing a PR its tasks opened,
 or a PR or an issue of a repository they created, named plainly (its URL, its number with
@@ -2533,11 +2553,12 @@ reports an address. It reads the commands the line runs, and since 0.1.81 what t
 - each `find -exec` (up to its `;` or `+`, or with neither the line's end), and `parallel`'s
   command or the commands after its `:::` (an option it doesn't know, or commands from a file,
   ask);
-- code in a shell's `-c` (past `--rcfile`, `--init-file`, `-o` or `-O` and their values),
-  `eval` (past `--`), a substitution, and code a shell is fed (a heredoc, `<<<`, a pipe from
-  `echo` or `printf`, `<(…)`, or a heredoc or here-string `source` or `.` reads through
-  `/dev/stdin` or another file descriptor; code fed so that the check can't read, `cat s.sh | sh`,
-  asks; other spellings, such as `| eval sh`, are known limits);
+- code in a shell's `-c` (past `--rcfile`, `--init-file`, `-o` or `-O` and their values), `eval`
+  (past `--`), a substitution, and code a shell is fed (a heredoc, `<<<`, a pipe from `echo` or
+  `printf`, `<(…)`, or a heredoc or here-string `source` or `.` reads through `/dev/stdin` or
+  another file descriptor; code fed so that the check can't read, `cat s.sh | sh`, asks, and so do
+  the other forms *Ask first* reads, such as `| eval sh` since 0.1.82; other ways, such as
+  `xargs sh -c`, are known limits);
 - what starts a command later: `tmux`'s commands that run or type one (another, such as
   `set-hook`, `source-file` or `set-option`, asks), `screen` (a file of its commands, `-c`,
   asks), `watch`, `launchctl submit`, `asuser` and `bsexec` (loading or starting a job asks),
@@ -3182,15 +3203,15 @@ the model.
   (some other names of the home folder aren't read), `sudo` and its kin where the line runs them in
   the ways [Known limits](../SECURITY.md#known-limits) lists (`sh -c 'sudo …'`, `/usr/bin/sudo`,
   `SUDO`, `echo 'sudo …' | sh`, `doas`, `su`, `pkexec`; and code fed to a shell that it can't read,
-  in the forms listed there, which may run `sudo`: `cat s.sh | sh`, `sh -c "$(…)"`;
-  `… | base64 -d | sh` the floor refuses outright; other ways, an open class, such as what a
-  launcher or runner starts, a script a shell runs from a file, `sh -c sh`, a shell it doesn't know,
-  or other spellings of the forms it reads (`| eval sh`, `{ exec < s.sh; sh; }`, `/DEV/fd/3`), may
-  run with no card), a download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`),
-  and GitHub writes but closing its own PRs and issues for your OK on a card, file edits outside a
-  worker's folders through its agent's edit tool too (that very write, once: Chief of Staff's check,
-  plus Copilot's own, a best effort). Yolo has been on by default since 0.1.18, as your own agent
-  sessions usually run.
+  in the forms listed there, which may run `sudo`: `cat s.sh | sh`, `sh -c "$(…)"`, `| sh -c sh`,
+  `{ exec < s.sh; sh; }`, `bash < /DEV/fd/3`; `… | base64 -d | sh`, and a hex, octal or Unicode
+  escape or printf's format fed so, the floor refuses outright; other ways, an open class, such as
+  what a launcher or runner it doesn't know starts, a script a shell runs from a file, xargs given
+  code, or a shell it doesn't know, may run with no card), a download a shell runs (`curl | sh`,
+  `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes but closing its own PRs and issues for
+  your OK on a card, file edits outside a worker's folders through its agent's edit tool too (that
+  very write, once: Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by
+  default since 0.1.18, as your own agent sessions usually run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or
