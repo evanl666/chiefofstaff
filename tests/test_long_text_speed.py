@@ -1093,6 +1093,33 @@ LINE_SHAPES = {
         "echo " + repeated("\u017fudo \ufb01nd \u00dfh ", n - 5)
     ),
     "a line of finds spelled with a ligature": lambda n: repeated("\ufb01nd . -name x; ", n),
+    # (0.1.82, QA's E-4r2 and H-1 on 0.1.81 RC5, their class: code a shell is given by eval, a
+    # shell's `-c`, a group or what `exec` gave it, read with the input of what runs it; a
+    # descriptor's path however spelled; eval's code a substitution makes; the home folder by
+    # its other names, the folders a line's `cd` and `pushd` took it to, its variables' values.)
+    "evals of a shell, piped into": lambda n: repeated("echo ls | eval sh; ", n),
+    "evals in groups piped into": lambda n: repeated("echo ls | { true; eval sh; }; ", n),
+    "shells of shells, piped into": lambda n: "echo ls | sh -c 'sh -c sh'; " * (n // 28),
+    "a group given its input, then evals": lambda n: (
+        "{ " + repeated("eval sh; ", n - 20) + "} <<< 'ls'"
+    ),
+    "descriptors' paths spelled otherwise": lambda n: repeated("bash < //DEV/./fd/3; ", n),
+    "volumes' names, one in another": lambda n: (
+        "rm -rf " + repeated("/Volumes/a/System/Volumes/Data/Volumes/b/x ", n - 7)
+    ),
+    "an eval of what one long echo prints": lambda n: (
+        'eval "$(echo ' + "ab " * ((n - 16) // 3) + ')"'
+    ),
+    "evals of variables": lambda n: 'eval "$X"; ' * (n // 11),
+    "pushds, then an rm of the stack": lambda n: repeated("pushd a; ", n - 10) + "rm -rf ~1",
+    "variables set, then an rm of each": lambda n: 'X=~/a; rm -rf "$X"; ' * (n // 20),
+    "an rm of the folder before, again and again": lambda n: (
+        'cd a; rm -rf "$OLDPWD"/b; ' * (n // 26)
+    ),
+    "reads, then commands named by them": lambda n: "read -r c <<< ls; $c; " * (n // 23),
+    "one read of many names, then one named by the last": lambda n: (
+        "read " + "a " * ((n - 12) // 2) + "; $a"
+    ),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)

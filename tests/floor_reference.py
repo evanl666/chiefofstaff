@@ -1,7 +1,10 @@
 """The floor's readers as 0.1.73 RC4 (a4f99970) wrote them, before they were made fast: the
 reference the fast ones must answer as, line for line (tests/test_floor_reference.py builds a
 copy of chiefofstaff.policy with these in place of its own). Only for that test. gated_parts is
-the policy's own since RC4-1 changed what it names (read here by these readers)."""
+the policy's own since RC4-1 changed what it names (read here by these readers), and fed_scripts
+since 0.1.82 reads code fed to a shell however the line gives it its input (QA's E-4r2 on 0.1.81:
+a line it can't read so is refused or asked as one it can't read, whatever these readers make of
+it)."""
 
 import re
 from collections.abc import Iterable
@@ -21,8 +24,6 @@ from chiefofstaff.policy import (
     CREDENTIAL_WORDS,
     ENV_PRINTED,
     EXPANDS,
-    FED_DEVICE,
-    FED_NAMED,
     FED_PROCESS,
     FED_SEGMENTS,
     FED_SHELLS,
@@ -51,7 +52,6 @@ from chiefofstaff.policy import (
     MOST_NESTED,
     MOST_TOKENS,
     OWN_BRANCHES,
-    PLAIN_NAME,
     PLAIN_RUN,
     PLAIN_VALUE,
     PR_CREATE_VALUED,
@@ -86,6 +86,7 @@ from chiefofstaff.policy import (
     credential_place,
     defined_values,
     env_run,
+    fed_scripts,
     flag_on,
     floor_git,
     floor_unread,
@@ -491,95 +492,6 @@ def gh_copied(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], line:
             if tool_of(str(Path(cwd) / Path(word).expanduser())):
                 return True
     return False
-
-
-def fed_scripts(line: str, depth: int = 0) -> list[str] | None:
-    """What a line feeds a shell as code on the shell's own input: [] when nothing (a shell given
-    a script, a file, or `-c` code, which is read as a line of its own; xargs' input to a
-    shell's `-c` code, its arguments); a plain file's (`cat setup.sh | sh`: as `sh setup.sh`,
-    what a file holds is not read here, SECURITY.md); a heredoc's body (`bash <<'EOF'`,
-    `cat <<'EOF' | sh`: read as the lines the shell runs); None when anything else (a pipe from
-    another program, a here-string, a process substitution, `source /dev/stdin`); in what it
-    runs in turn too (`sh -c`, substitutions)."""
-    if depth > MOST_NESTED:
-        return None
-    if depth == 0 and not FED_NAMED.search(squashed(line)):
-        return []
-    unheredoc, bodies = heredocs(line)
-    plain, inside = without_substitutions(without_comments(unheredoc).replace("\\\n", ""))
-    try:
-        tokens = shell_words(plain)
-    except (ValueError, TooComplexError):
-        return None if FED_NAMED.search(squashed(line)) else []
-    segments: list[tuple[list[str], bool, bool]] = []
-    current: list[str] = []
-    piped = False
-    for token in [*tokens, Separator(";")]:
-        if isinstance(token, Separator):
-            last = current[-1] if current else ""
-            process = (  # (`<(…)`: a process substitution.)
-                token.startswith("(")
-                and isinstance(last, Redirecting)
-                and last[last.at :].strip("0123456789") == "<"
-            )
-            if current:
-                segments.append((current, piped, process))
-            current, piped = [], "|" in token.replace("||", "")
-        else:
-            current.append(token)
-    found: list[str] = []
-    body_at = 0
-    producer: tuple[list[str], list[str]] = ([], [])  # (The command before: its words, bodies.)
-    for words, piped_in, process in segments:
-        redirections = [w[w.at :] for w in words if isinstance(w, Redirecting)]
-        here_strings = any(r.lstrip("0123456789").startswith("<<<") for r in redirections)
-        heredoc_count = sum(
-            1 for r in redirections if "<<" in r and not r.lstrip("0123456789").startswith("<<<")
-        )
-        own_bodies = [body for body, _ in bodies[body_at : body_at + heredoc_count]]
-        body_at += heredoc_count
-        plain_words = redirection_free(words)
-        rest, xargs = unwrapped(plain_words)
-        fed = piped_in or bool(own_bodies) or here_strings
-        kind, script = code_of(rest, fed, False)
-        shell = bool(rest) and (program_of(rest[0]) in FED_SHELLS or rest[0] in {".", "source"})
-        if kind == "fed" or (process and shell):
-            return None
-        if kind == "stdin" and fed and not xargs:
-            if here_strings:
-                return None
-            if own_bodies and not piped_in:
-                found += own_bodies  # (`bash <<'EOF'`: read as its lines.)
-            elif piped_in and not own_bodies:
-                words_before, bodies_before = producer
-                if words_before[:1] != ["cat"]:
-                    return None
-                files = words_before[1:]
-                if bodies_before and not files:
-                    found += bodies_before  # (`cat <<'EOF' | sh`.)
-                elif (
-                    not files
-                    or bodies_before
-                    or not all(
-                        PLAIN_NAME.fullmatch(f) and f[:1] != "-" and not FED_DEVICE.match(f)
-                        for f in files
-                    )
-                ):
-                    return None
-            else:
-                return None
-        producer = (redirection_free(words), own_bodies)
-        for text in [*([] if script is None else [script]), *inner_scripts(plain_words)]:
-            nested = fed_scripts(text, depth + 1)
-            if nested is None:
-                return None
-            found += nested
-    for body in inside:
-        nested = fed_scripts(body, depth + 1)
-        if nested is None:
-            return None
-        found += nested
-    return found
 
 
 def spoken(command: str) -> str:

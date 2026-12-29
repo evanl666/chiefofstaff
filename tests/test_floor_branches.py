@@ -1176,7 +1176,7 @@ def test_the_token_that_could_reach_more_than_gh_reads_is_refused(tmp_path, comm
         'G="git -c user.email=t@t -c user.name=t" && $G init -q repo && $G -C repo add README.md'
         " && $G -C repo commit -q -m init",
         'G="git -c user.name=probe -c init.defaultBranch=main"; $G init -q r; $G -C r status',
-        "C='git -c user.name=a commit -q' && eval \"$C -m x\" && $C --amend",
+        "C='git -c user.name=a commit -q' && $C -m x && $C --amend",
         "for G in git gh; do $G --version; done",
     ],
 )
@@ -1185,6 +1185,24 @@ def test_git_a_variable_holds_is_read_as_git(tmp_path, command):
     the command: the command those words make is read as git's, not refused for its name."""
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, command) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "C='git -c user.name=a commit -q' && eval \"$C -m x\" && $C --amend",
+        "C=true; read C <<< 'git -c core.hooksPath=./h commit -qm x'; eval \"$C\"",
+    ],
+)
+def test_code_eval_runs_whose_command_a_variable_makes_is_code_the_floor_cant_read(
+    tmp_path, command
+):
+    """0.1.82: eval's code whose command a variable makes is code the floor can't read whole
+    (the line may set the variable otherwise before it runs: `read`, `printf -v`, a file it
+    sources), so in a line naming git's configuration it is refused as such; the variable's
+    command run by its name is read as git's (above)."""
+    tree, own = teammate_repo(tmp_path)
+    assert policy.FED_UNREAD in str(floor(tree, own, command)), command
 
 
 @pytest.mark.parametrize(

@@ -225,17 +225,28 @@ def folded(text: str) -> str:
     return text
 
 
+# A shell by a name with its version, as a system may install one (`bash5`, `ksh93`, `zsh-5.9`):
+# read as that shell (0.1.82; QA's on 0.1.81 RC3: `cat s.sh | ksh93` fed a shell unread).
+VERSIONED_SHELL = re.compile(
+    r"(sh|bash|zsh|dash|ksh|fish|ash|csh|tcsh|mksh|yash|posh|rbash|oksh|pdksh|loksh)"
+    r"[-_.]?\d[\w.+-]*"
+)
+
+
 @functools.lru_cache(maxsize=1024)
 def program_of(word: str) -> str:
     """The program a command's name runs, as the system finds it: past its folder, in lower
     case (macOS's file system ignores case: `GIT` runs git; and folds it as Unicode does, `ﬁnd`
-    runs find: folded), without a Windows ending. Kept: the floor's readers each ask it of each
-    command (0.1.75: a run of functions, of thousands)."""
+    runs find: folded), without a Windows ending; a shell by its versioned name as that shell
+    (VERSIONED_SHELL). Kept: the floor's readers each ask it of each command (0.1.75: a run of
+    functions, of thousands)."""
     name = word.rsplit("/", 1)[-1]
     if "\\" in name:
         name = name.rsplit("\\", 1)[-1]
     name = folded(name)
-    return name.rsplit(".", 1)[0] if name.endswith(PROGRAM_ENDINGS) else name
+    name = name.rsplit(".", 1)[0] if name.endswith(PROGRAM_ENDINGS) else name
+    versioned = VERSIONED_SHELL.fullmatch(name) if "sh" in name else None
+    return versioned.group(1) if versioned else name
 
 
 def git_named(word: str) -> str:
@@ -4103,10 +4114,36 @@ OWNER_GIT = (
     re.compile(r"(?<![\w.-])git(?![\w.-])"),
     re.compile(r"(?<![\w.-])(?:config|remote|alias|insteadof|pushurl)(?![\w-])|\s-c\s"),
 )
+# (The home folder by its other names too, 0.1.82, QA's H-1: `/Users` without its `/`, the boot
+# volume's other names, the directory stack and the folder before, where a bare `cd`, `cd -`,
+# `pushd` or `popd` takes a shell.)
 OWNER_HOME = (
     re.compile(r"(?<![\w.-])(?:rm|unlink)(?![\w.-])|rmtree|(?<![\w-])-delete(?![\w-])"),
-    re.compile(r"~|\$\{?home\b|/users/|/home/|/root\b|expanduser|path\.home"),
+    re.compile(
+        r"~|\$\{?(?:home|oldpwd)\b|/users\b|/home/|/root\b|/volumes/|/system/volumes/data\b"
+        r"|expanduser|path\.home"
+        r"|(?:^|[;&|(){}\s])(?:cd|pushd|popd)[ \t]*(?:-[ \t]*)?(?:$|[;&|)}\n])"
+    ),
 )
+# What hides the code a shell is fed as much as DECODES' programs do (hides, 0.1.82): an escape
+# printf, echo or `$'…'` makes of it (`\x72`, `\0162`, `\u…`), printf's format that puts it
+# together (`printf '%s%s' r m`; `%%` prints `%`), in its stretch of the line.
+ESCAPE_MADE = re.compile(r"\\(?:[xuU][0-9A-Fa-f]|[0-7])")
+PRINTF_WORD = re.compile(r"(?<![\w.-])printf(?![\w.-])")
+FORMAT_MADE = re.compile(r"%[^%\s]")
+
+
+def hides(command: str) -> bool:
+    """Whether a line makes text an escape or printf's format hides (ESCAPE_MADE, FORMAT_MADE):
+    read once, each stretch of it (FLOOR_ENDS) once."""
+    if "\\" in command and ESCAPE_MADE.search(command):
+        return True
+    if "printf" not in command or "%" not in command:
+        return False
+    return any(
+        PRINTF_WORD.search(stretch) and FORMAT_MADE.search(stretch)
+        for stretch in FLOOR_ENDS.split(command)
+    )
 
 
 # A line the floor can't read whole (0.1.77, R6): too long to read in time. It runs, as a script
@@ -4142,24 +4179,81 @@ def download_run(command: str, cwd: str = "") -> bool:
 # update-ref, a branch renamed to main or master), is refused, saying so.
 FED_SCRIPT = "a script fed to a shell can't be checked; run its git commands directly"
 FED_SAYS = ("push", "symbolic-ref", "update-ref", "send-pack")
-FED_SHELLS = SHELLS | {"ash", "csh", "tcsh", "mksh", "yash", "posh", "rbash", "su"}
+FED_SHELLS = SHELLS | {"ash", "csh", "tcsh", "mksh", "yash", "posh", "rbash", "su", "oksh",
+                       "pdksh", "loksh", "hush", "osh", "ysh", "elvish", "xonsh"}  # fmt: skip
 # Commands that run the command after them, with the letters of their options that take a
 # value (`timeout` takes its duration too; `xargs`: the command may be given its script).
-FED_WRAPPERS = {"env": "CPSuLUa", "command": "", "exec": "a", "nice": "n", "nohup": "",
-                "time": "", "timeout": "sk", "stdbuf": "ioe", "busybox": "",
-                "sudo": "ugCDhprtTU", "doas": "uC", "xargs": "IJLnPsEdaRS"}  # fmt: skip
+# (And zsh's precommand modifiers, `noglob`, `nocorrect`, `-`: 0.1.82.)
+FED_WRAPPERS = {"env": "CPSuLUa", "command": "", "builtin": "", "exec": "a", "nice": "n",
+                "nohup": "", "time": "", "timeout": "sk", "stdbuf": "ioe", "busybox": "",
+                "toybox": "", "noglob": "", "nocorrect": "", "-": "", "sudo": "ugCDhprtTU",
+                "doas": "uC", "xargs": "IJLnPsEdaRS"}  # fmt: skip
 FED_LONG_VALUED = frozenset({"--chdir", "--split-string", "--unset", "--argv0", "--signal",
                              "--kill-after", "--adjustment", "--user", "--group", "--input",
                              "--output", "--error", "--rcfile", "--init-file", "--emulate",
                              "--max-args", "--max-lines", "--max-procs", "--delimiter",
                              "--arg-file", "--eof", "--max-chars"})  # fmt: skip
-# A file a command may read what the line feeds it from (`/dev/stdin`, `/dev/fd/0`, `/proc/…`).
-FED_DEVICE = re.compile(r"/dev/(?!null$)|/proc/")
+# A shell's options whose file it reads as code before its own (bash's, for an interactive one).
+FED_STARTUP = frozenset({"--rcfile", "--init-file"})
 # A process substitution's file (`<(…)`, zsh's `=(…)`), as a word (none a line it is put in,
 # for `eval` to run, reads otherwise: a zsh 200k run).
 FED_PROCESS = "\x01PROCESS"
 FED_WORD = re.compile(r"[^\s;&|()]+|[;&|()]+")
 FED_SEGMENTS = re.compile(r"[;&|\n()`]+")
+# A file a command may read what the line feeds it from (device_path): the input's own
+# (`/dev/stdin`, `/dev/fd/0`), a descriptor's (`/dev/fd/3`, `/proc/self/fd/3`), any other device
+# but /dev/null; one a relative path may name (`fd/3`, `stdin`: after `cd /dev`).
+DEVICE_FOLDERS = ("dev", "proc")
+DEVICE_TAIL = re.compile(r"(?:^|/)(?:stdin|fd/\d+)$")
+GLOB_MARKS = re.compile(r"[*?\[]")
+
+
+def volume_free(parts: Sequence[str]) -> list[str]:
+    """A rooted path's parts (past `/`) without the boot volume's other names before them, as
+    macOS finds those: `/Volumes/<disk>` (where it links the boot volume's name to `/`; another
+    disk's taken for it too) and the data volume's `/System/Volumes/Data` (whose Users, opt,
+    private… are one with the root's: firmlinks), in any case (QA's H-1 on 0.1.81 RC5)."""
+    at = 0
+    while at < len(parts):
+        if at + 3 <= len(parts) and [folded(part) for part in parts[at : at + 3]] == [
+            "system",
+            "volumes",
+            "data",
+        ]:
+            at += 3
+        elif at + 2 <= len(parts) and folded(parts[at]) == "volumes":
+            at += 2
+        else:
+            break
+    return list(parts[at:])
+
+
+def device_path(word: str) -> bool:
+    """Whether a path a command reads its code or input from may be a device of the line's input
+    or of a descriptor (DEVICE_FOLDERS), however it is written: as macOS's file system finds it
+    (folded: `/DEV/fd/3`), its `//`, `.` and `..` read (`//dev/fd/3`, `/./dev/stdin`), the boot
+    volume by its other names (volume_free), a pattern that may match one (`/d?v/stdin`); a
+    relative path that ends as one's do (DEVICE_TAIL). QA's E-4r2 on 0.1.81 RC5: `bash <
+    /DEV/fd/3` ran with no card, where `/dev/fd/3` waited."""
+    if not word:
+        return False
+    parts = path_parts(folded(word))
+    if not parts:
+        return False
+    if not word.startswith("/"):
+        tail = "/".join(parts[-2:])
+        if DEVICE_TAIL.search(tail):
+            return True
+        return GLOB_MARKS.search(tail) is not None and (
+            matches_one(("stdin",), parts[-1])
+            or (len(parts) > 1 and matches_one(("fd",), parts[-2]))
+        )
+    parts = volume_free(parts)
+    if len(parts) < 2 or parts == ["dev", "null"]:
+        return False
+    return parts[0] in DEVICE_FOLDERS or (
+        GLOB_MARKS.search(parts[0]) is not None and matches_one(DEVICE_FOLDERS, parts[0])
+    )
 
 
 def fed_says(command: str) -> bool:
@@ -4184,8 +4278,10 @@ def unwrapped(words: list[str]) -> tuple[list[str], bool]:
     """A simple command's words from the command it runs: past reserved words, assignments,
     and the commands that run the one after them (`env`, `nice`, `timeout 60`, `command`,
     `xargs`…) with their options; and whether xargs runs it (with words of its input). Past
-    MOST_NESTED of env's `-S` (each puts words of its own first): taken for a shell."""
-    rest, xargs, splits = collections.deque(words), False, 0
+    MOST_NESTED of env's `-S` (each puts words of its own first): taken for a shell; as is sudo's
+    or doas's shell (`sudo -s`, `sudo -i`, `doas -s`) given no command, which reads its input
+    (0.1.82)."""
+    rest, xargs, splits, shell = collections.deque(words), False, 0, False
     while rest and (rest[0] in KEYWORDS or isinstance(rest[0], Assignment)):
         rest.popleft()
     # (Its name as the system finds it, in any case: macOS runs `ENV`, `XARGS` as env, xargs.)
@@ -4196,6 +4292,11 @@ def unwrapped(words: list[str]) -> tuple[list[str], bool]:
             option, split = rest.popleft(), None
             if option == "--":
                 break
+            if name in ELEVATING_SHELLS and (
+                option in {"--shell", "--login"}
+                or (option[1:2] != "-" and bool({"s", "i"} & set(option[1:])))
+            ):
+                shell = True
             if option.startswith("--"):
                 if option in FED_LONG_VALUED and rest:
                     value = rest.popleft()
@@ -4218,7 +4319,11 @@ def unwrapped(words: list[str]) -> tuple[list[str], bool]:
         if name == "timeout" and rest:
             rest.popleft()  # Its duration.
         xargs = xargs or name == "xargs"
-    return list(rest), xargs
+    return (["sh"] if shell and not rest else list(rest)), xargs
+
+
+# What runs a shell of its own given no command (unwrapped): sudo's and doas's `-s` and `-i`.
+ELEVATING_SHELLS = frozenset({"sudo", "doas"})
 
 
 def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
@@ -4234,12 +4339,14 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
     name = name[1:] if name.startswith("=") and len(name) > 1 else name  # (zsh's `=bash`.)
     if name in {".", "source"}:
         operand = next((word for word in words[1:] if word != "--"), "")
-        return ("fed" if operand == FED_PROCESS or FED_DEVICE.match(operand) else ""), None
+        return ("fed" if fed_operand(operand, fed) else ""), None
     if name == "eval":
         given = words[2:] if list(words[1:2]) == ["--"] else words[1:]  # (`eval -- …`: its end.)
         return "", " ".join(given)
     if name == "trap":
         return "", trap_code(words)
+    if name == "parallel" and parallel_reads_input(words):
+        return "stdin", None  # (Each line of its input a command a shell runs: 0.1.82.)
     if name not in FED_SHELLS and not (fed and UNSETTLED.search(words[0])):
         return "", None
     stdin, at = xargs, 1
@@ -4250,6 +4357,11 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
         if word.startswith("--"):
             if word.startswith("--command"):
                 return ("stdin" if xargs else ""), None
+            option, joined, value = word.partition("=")
+            if option in FED_STARTUP:  # (`--rcfile /dev/fd/3`: code from a descriptor, 0.1.82.)
+                value = value if joined else (words[at] if at < len(words) else "")
+                if value == FED_PROCESS or device_path(value):
+                    return "fed", None
             at += word in FED_LONG_VALUED
             continue
         if word[:1] in {"-", "+"} and len(word) > 1:
@@ -4265,9 +4377,34 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
     operand = words[at] if at < len(words) else None
     if operand is None or stdin or name == "su":  # (su's words: a user's name, not a file.)
         return "stdin", None
-    if operand == FED_PROCESS or FED_DEVICE.match(operand):
+    if fed_operand(operand, fed):
         return "fed", None
     return "", None
+
+
+def fed_operand(operand: str, fed: bool) -> bool:
+    """Whether the file a shell or `source` is given to run may be code the line feeds it: a
+    process substitution's, a device's (device_path), or one the line makes the name of
+    (`sh "$(printf /dev/stdin)"`) where its input is fed (0.1.82)."""
+    return (
+        operand == FED_PROCESS
+        or device_path(operand)
+        or (fed and UNSETTLED.search(operand) is not None)
+    )
+
+
+def parallel_reads_input(words: Sequence[str]) -> bool:
+    """Whether GNU parallel is given no command (its options only, PARALLEL_VALUED's values): it
+    runs each line of its input as a command, as a shell reads it."""
+    at = 1
+    while at < len(words):
+        word = words[at]
+        if word in {":::", "::::", ":::+", "::::+"}:
+            return False
+        if word[:1] != "-":
+            return False
+        at += 1 + (word in PARALLEL_VALUED)
+    return True
 
 
 def trap_code(words: Sequence[str]) -> str | None:
@@ -5678,7 +5815,7 @@ def names_made(code: str) -> bool:
 # taken whole once its c or s is seen ahead (`\w++`, nothing given back: `-ccc….` read once, not
 # again from each letter, the word's square).
 FED_INTO = re.compile(r"[|<]|[=>]\(|\bcoproc\b")
-FED_LATER_NAMED = re.compile(r"(?<![\w.-])(?:at|batch)(?![\w.-])")
+FED_LATER_NAMED = re.compile(r"(?<![\w.-])(?:at|batch|parallel)(?![\w.-])")
 FED_GIVEN = re.compile(
     r"(?:^|[\s;&|(){}`])(?:eval|trap|alias|-(?=\w*[cs])\w++|--split-string|--command)"
     r"(?=[\s;&|()]|$)|(?:aliases|functions)\["
@@ -8595,8 +8732,9 @@ def coprocess(words: Sequence[str]) -> bool:
 
 def from_descriptor(words: Sequence[str]) -> bool:
     """Whether a command's input is a descriptor the line opened (`bash <&3`, `0<&4`), or one by
-    its path (`bash < /dev/fd/3`, `/proc/self/fd/3`: FED_DEVICE; QA's E-4r on 0.1.81 RC4), not a
-    file named (`sh < s.sh`, a script's: Known limits) nor closed (`<&-`)."""
+    its path (`bash < /dev/fd/3`, `/proc/self/fd/3`, however spelled: device_path; QA's E-4r on
+    0.1.81 RC4, E-4r2 on RC5), not a file named (`sh < s.sh`, a script's: Known limits) nor
+    closed (`<&-`)."""
     for at, word in enumerate(words):
         if not isinstance(word, Redirecting):
             continue
@@ -8605,7 +8743,7 @@ def from_descriptor(words: Sequence[str]) -> bool:
             return True
         if operator[:1] == "<" and operator[1:2] not in {"<", ">", "("}:
             target = operator[1:] or (str(words[at + 1]) if at + 1 < len(words) else "")
-            if FED_DEVICE.match(target):
+            if device_path(target):
                 return True
     return False
 
@@ -8613,27 +8751,187 @@ def from_descriptor(words: Sequence[str]) -> bool:
 # What gives a shell later in a line an input codes_fed and scripts_fed don't follow (QA's E-4r
 # on 0.1.81 RC4): a pipe into a group or a compound command (`| { cd /; sh; }`, `| if …; then
 # sh; fi`, `| while …`), past the shell first in it, which is read; a subshell's, a process
-# substitution's written into and a function's are each read by their parentheses.
+# substitution's written into and a function's are each read by their parentheses. Past what
+# passes a command's input on to what follows it (PASSERS: bash's and zsh's `time`, `!`; QA's
+# E-4r2 on RC5, `| time { …; sh; }`); and a group's or a compound command's own input, given
+# after it (GIVEN_CLOSERS: `{ sh; } <<< '…'`, `done < <(…)`, `(sh) < <(…)`), is every command's
+# in it.
 COMPOUND_STARTS = frozenset({"{", "if", "while", "until", "for", "case", "select"})
+PASSERS = frozenset({"time", "!", "-p", "--"})
+GIVEN_CLOSERS = frozenset({"}", "done", "fi", "esac"})
+# Where `exec` stands as a command: past reserved words (`{ exec …`, `then exec …`) and what
+# runs a builtin (`command exec`, `builtin exec`; QA's E-4r2 on 0.1.81 RC5: `{ exec < s.sh; sh;
+# }` ran with no card).
+EXEC_BEFORE = frozenset({"command", "builtin"})
+
+
+def compound_start(words: Sequence[str]) -> bool:
+    """Whether a command's words, past PASSERS, start a group or a compound command
+    (COMPOUND_STARTS), or are only those (`| time (…)`: a subshell follows)."""
+    at = 0
+    while at < len(words) and words[at] in PASSERS:
+        at += 1
+    return at == len(words) or words[at] in COMPOUND_STARTS
 
 
 def stdin_replaced(words: Sequence[str]) -> bool:
     """Whether a command is `exec` giving the line's own input from elsewhere (`exec < <(…)`,
-    `exec 0<&3`, `exec <<< '…'`), which a shell after it reads."""
-    return bool(words) and words[0] == "exec" and own_input(words[1:], False)
+    `exec 0<&3`, `exec <<< '…'`), which a shell after it reads; wherever it stands (EXEC_BEFORE:
+    in a group, an `if`, after `command`)."""
+    at = 0
+    while at < len(words) and (
+        words[at] in KEYWORDS
+        or words[at] in EXEC_BEFORE
+        or (at and words[at - 1] in EXEC_BEFORE and str(words[at])[:1] == "-")
+    ):
+        at += 1
+    return at < len(words) and words[at] == "exec" and own_input(words[at + 1 :], False)
+
+
+def descriptor_made(words: Sequence[str], process: bool) -> bool:
+    """Whether a command opens a descriptor but its input on code the line makes (`3< <(…)`,
+    `3<<< '…'`, `3<<EOF`): a shell may read it by a path or a number the floor can't follow
+    (`bash < "/dev/fd/$N"`, `bash < $'/dev/fd/3'`; QA's E-4r2 on 0.1.81 RC5, its class)."""
+    for at, word in enumerate(words):
+        if not isinstance(word, Redirecting):
+            continue
+        number, operator = word[: word.at], word[word.at :]
+        if not number.isdigit() or not number.strip("0"):
+            continue  # (`<`, `0<`: the input's own; `a>b`, a prefix.)
+        if operator.startswith("<<"):
+            return True
+        if operator == "<" and process and at == len(words) - 2 and opens_process(words[-1]):
+            return True
+    return False
+
+
+@functools.lru_cache(maxsize=64)
+def replaces_input(code: str, depth: int = 0) -> bool:
+    """Whether code `eval` runs gives the shell's own input from elsewhere with `exec`
+    (stdin_replaced), as `eval 'exec < <(…)'; sh` does for the shell after it: in eval's code
+    in turn too, MOST_NESTED deep (0.1.82)."""
+    if "exec" not in code:
+        return False  # (No `exec` in it: none gives the input.)
+    if depth > MOST_NESTED:
+        return True
+    parsed = shell_commands(marked(code), whole=True)
+    if parsed is None:
+        return True
+    for _, words in parsed[0]:
+        if not words:
+            continue
+        if stdin_replaced(words):
+            return True
+        rest, xargs = unwrapped(redirection_free(words))
+        if rest and program_of(rest[0]) == "eval":
+            _, script = code_of(rest, False, xargs)
+            if script is not None and replaces_input(script, depth + 1):
+                return True
+    return False
+
+
+def assigned_process(word: str) -> bool:
+    """Whether a word assigns a variable a process substitution's file (`BASH_ENV=<(…)`, `F=<(…)`:
+    a file of code a shell may read, by its name, 0.1.82): what is in it isn't read."""
+    return isinstance(word, Redirecting) and ASSIGNMENT.match(word[: word.at]) is not None
+
+
+# What a shell reads as code at its start, set by a variable (bash's BASH_ENV, sh's ENV): a
+# device's, a process substitution's or a made one's (`BASH_ENV=/dev/stdin bash -c …`, `BASH_ENV=
+# "$F"`) is code the line feeds it, not read (0.1.82; QA's on 0.1.81 RC3).
+STARTUP_VARIABLES = frozenset({"BASH_ENV", "ENV"})
+
+
+def startup_fed(words: Sequence[str]) -> bool:
+    """Whether a command's words (or `export`'s) set BASH_ENV or ENV to a device, a process
+    substitution's file, or (BASH_ENV) what a variable or a substitution makes."""
+    for word in words:
+        if not (isinstance(word, Assignment) or ASSIGNMENT.match(word)):
+            continue
+        name, _, value = word.partition("=")
+        if name.rstrip("+") not in STARTUP_VARIABLES:
+            continue
+        if value == FED_PROCESS or device_path(value):
+            return True
+        if name.rstrip("+") == "BASH_ENV" and UNSETTLED.search(value):
+            return True
+    return False
+
+
+@functools.lru_cache(maxsize=64)
+def shell_reads_input(text: str, depth: int = 0) -> bool:
+    """Whether code a command runs in place (eval's, a shell's `-c`, a trap's, a substitution's)
+    runs what reads, as code, the input that command is given: a shell, `source`, at or batch,
+    or a command whose name the line makes, with no input of its own (a pipe, a redirection);
+    one given a device (device_path) or a coprocess; anywhere in it (a group, a compound
+    command, a function's body, a process substitution) and in code of its own in turn,
+    MOST_NESTED deep. Code that doesn't parse, where it names a shell, does (QA's E-4r2 on
+    0.1.81 RC5: `| eval sh`, `> >(true; eval sh)` ran with no card)."""
+    if depth > MOST_NESTED:
+        return True
+    parsed = shell_commands(marked(text), whole=True)
+    if parsed is None:
+        return fed_named(squashed(text))
+    commands, inside = parsed
+    for joiner, words in commands:
+        if not words:
+            continue
+        plain = redirection_free(words)
+        if startup_fed(plain) or coprocess(plain):
+            return True
+        rest, xargs = unwrapped(plain)
+        name = program_of(rest[0]) if rest else ""
+        launched = None if name in FED_SHELLS | FED_LATER else slack_command(plain)
+        if launched and launched[0]:
+            rest, name = launched[0], program_of(launched[0][0])
+        elif launched is not None and name == "script":
+            rest, name = ["sh"], "sh"
+        piped = "|" in joiner.replace("||", "")
+        given = own_input(words, piped)
+        kind, script = code_of(rest, piped or given, xargs)
+        if kind == "fed" or (
+            not given and (kind == "stdin" or name in FED_LATER or (rest and made_up(rest[0])))
+        ):
+            return True
+        codes = [*([] if script is None else [script]), *inner_scripts(plain)]
+        if any(shell_reads_input(code, depth + 1) for code in codes):
+            return True
+    return any(shell_reads_input(body, depth + 1) for body in inside)
+
+
+@functools.lru_cache(maxsize=64)
+def eval_shell(text: str, depth: int = 0) -> bool:
+    """Whether code eval runs is one shell reading its input (`eval sh`, `eval 'bash -s'`, `eval
+    exec sh`, `eval eval sh`): the input eval is given is that shell's, read as `| sh` is."""
+    if depth > MOST_NESTED:
+        return False
+    unquoted = squashed(text)
+    if not fed_named(unquoted) and "eval" not in unquoted and "parallel" not in unquoted:
+        return False  # (Names no shell: a first look, not parsed.)
+    parsed = shell_commands(marked(text), whole=True)
+    if parsed is None or parsed[1]:
+        return False
+    commands = [words for _, words in parsed[0] if words]
+    if len(commands) != 1 or any(isinstance(word, Redirecting) for word in commands[0]):
+        return False
+    rest, xargs = unwrapped(redirection_free(commands[0]))
+    kind, script = code_of(rest, False, xargs)
+    if kind == "stdin":
+        return not xargs
+    return script is not None and program_of(rest[0]) == "eval" and eval_shell(script, depth + 1)
 
 
 def feeds_later(joiner: str, words: Sequence[str], before: Sequence[str] | None) -> bool:
     """Whether a command (what joins it to the one before, its words, that one's) starts what
     may give a shell past it its input, not read: what the line writes into `>(…)`, a pipe into
-    a subshell, a group or a compound command (COMPOUND_STARTS), a function's body, `exec`'s
-    input (stdin_replaced)."""
+    a subshell, a group or a compound command (COMPOUND_STARTS, past PASSERS), a function's
+    body, `exec`'s input (stdin_replaced)."""
     if joiner.startswith("(") and before is not None and writes_into(before):
         return True
     piped = "|" in joiner.replace("||", "")
     return (
         "()" in joiner
-        or (piped and ("(" in joiner or words[0] in COMPOUND_STARTS))
+        or (piped and ("(" in joiner or compound_start(words)))
         or stdin_replaced(words)
     )
 
@@ -8650,6 +8948,29 @@ def downloaded(words: Sequence[str]) -> bool:
     """Whether a simple command downloads (curl, wget), past what runs the one after it."""
     name, _ = command_name(unwrapped(redirection_free(list(words)))[0])
     return bool(name) and program_of(name) in DOWNLOADERS
+
+
+def wrapped_input(commands: Sequence[tuple[str, Sequence[str]]]) -> bool:
+    """Whether a group, a subshell or a compound command of a line is given its own input after
+    it (`{ sh; } <<< '…'`, `(sh) < <(…)`, `done < <(…)`: GIVEN_CLOSERS), which every command in
+    it reads: so a shell's in it, before the redirection that gives it (QA's E-4r2 on 0.1.81
+    RC5). A process substitution's `<` (`diff <(a) <(b)`) gives none."""
+    for index, (joiner, words) in enumerate(commands):
+        if not words or not (joiner.startswith(")") or words[0] in GIVEN_CLOSERS):
+            continue
+        given = list(words[1:] if words[0] in GIVEN_CLOSERS else words)
+        following = commands[index + 1][0] if index + 1 < len(commands) else ""
+        if given and following.startswith("(") and opens_process(given[-1]):
+            given.pop()
+        if own_input(given, False):
+            return True
+    return False
+
+
+def opens_process(word: str) -> bool:
+    """Whether a command's last word opens a process substitution its next joiner starts
+    (`<(…)`; zsh's `=(…)`): its `<` gives no input."""
+    return (isinstance(word, Redirecting) and word[word.at :] == "<") or word == "="
 
 
 @functools.lru_cache(maxsize=16)
@@ -8669,10 +8990,16 @@ def codes_fed(command: str) -> Fed | None:
     body_at = 0
     bodies: list[str] = []
     own: list[str] = []  # (The heredocs' bodies of the command before: `cat <<'EOF' | sh`.)
-    later = False  # (What gives a shell after it its input, not read here: feeds_later.)
+    # (What gives a shell after it its input, not read here: feeds_later; a group's or a compound
+    # command's own input, given after it, `{ sh; } <<< '…'`, that of all in it: GIVEN_CLOSERS.)
+    later = wrapped_input(commands)
+    fed_any = later  # (Whether some command's input may be fed: what substitutions inherit.)
+    descriptor = runs = False  # (A descriptor opened on code the line makes; what runs code.)
+    replaced = False  # (An `exec` in eval's code gave the shell's input: what follows reads it.)
     for index, (joiner, words) in enumerate(commands):
         if not words:
             continue
+        later = later or replaced
         later = later or feeds_later(joiner, words, commands[index - 1][1] if index else None)
         if heredoc_bodies:
             count = sum(1 for word in words if heredoc_word(word))
@@ -8686,8 +9013,15 @@ def codes_fed(command: str) -> Fed | None:
         launched = None if name in FED_SHELLS | FED_LATER else slack_command(plain)
         if launched and launched[0]:
             rest, name = launched[0], program_of(launched[0][0])  # (What a launcher runs: B-6.)
+        elif launched is not None and name == "script":
+            rest, name = ["sh"], "sh"  # (`script` given no command runs a shell: 0.1.82.)
         piped = "|" in joiner.replace("||", "")
         kind, script = code_of(rest, piped, xargs)
+        evaluated = name == "eval" and kind == "" and script is not None and eval_shell(script)
+        if evaluated:
+            kind, script = "stdin", None  # (`| eval sh`: as `| sh`, its input read so, E-4r2.)
+        if name == "eval" and script is not None and replaces_input(script):
+            replaced = True  # (`eval 'exec < <(…)'; sh`: the shell after it, 0.1.82.)
         if gives:
             scripts += [*([] if script is None else [script]), *inner_scripts(plain)]
         following = commands[index + 1] if index + 1 < len(commands) else None
@@ -8695,16 +9029,42 @@ def codes_fed(command: str) -> Fed | None:
         # (`<(…)`; zsh's `=(…)`, its file too.)
         opens = (isinstance(last, Redirecting) and last[last.at :] == "<") or last == "="
         process = opens and following is not None and following[0].startswith("(")
-        if process and (name in {"source", "."} or name in FED_SHELLS):
+        into = joiner.startswith("(") and index > 0 and writes_into(commands[index - 1][1])
+        given = own_input(words[:-1] if process else words, piped)  # (`<(`'s `<`: no input.)
+        # (What this command runs may read its input, which the line may feed: eval's code, a
+        # shell's `-c`, a trap's, what its process substitutions run, QA's E-4r2 on 0.1.81 RC5.)
+        inherits = given or into or later or from_descriptor(words)
+        fed_any = fed_any or inherits or process
+        descriptor = descriptor or descriptor_made(words, process)
+        runs = runs or kind in {"stdin", "fed"} or name in FED_SHELLS | {"eval", "trap"}
+        if (
+            (process and assigned_process(last))
+            or startup_fed(plain)
+            or (later and not given and bool(rest) and made_up(rest[0]))
+        ):
+            # (`BASH_ENV=<(…)`, `BASH_ENV=/dev/stdin`; a command named by what a line read of
+            # its input, `| while read c; do $c; done`: 0.1.82.)
+            unread_any = unknown = True
+            continue
+        if process and inherits:
+            later = True  # (`… | cat <(sh)`: what runs in it reads this command's input.)
+        if inherits and any(
+            shell_reads_input(code)
+            for code in [*([] if script is None else [script]), *inner_scripts(plain)]
+        ):
+            unread_any = unknown = True
+            continue
+        if process and (name in {"source", "."} or name in FED_SHELLS or evaluated):
             inner = []
             # (Read in place, not copied: a copy of the rest at each made a line of them square.
             # Only to its second command, all that's asked (one command's, or more): read on to
             # the innermost `)` at each of a nest of them, it was square again, QA's P-1 on RC3.)
             for at in range(index + 1, len(commands)):
-                later_joiner, later = commands[at]
+                later_joiner, read = commands[at]
+                later = later or bool(read)  # (Past it, as before: fail closed.)
                 if later_joiner.startswith(")") or len(inner) == 2:
                     break
-                inner.append(later)
+                inner.append(read)
             text = printed(inner[0]) if len(inner) == 1 else None
             if text is not None:
                 texts.append(text)
@@ -8723,9 +9083,7 @@ def codes_fed(command: str) -> Fed | None:
         # E-4 on 0.1.81 RC3. And, its E-4r on RC4, what a shell later in one of those, in a
         # piped group or compound command or a function, is given (`> >(true; sh)`, `| (cd /;
         # sh)`), but its own input; a descriptor by its path, `bash /dev/fd/3`, `< /dev/fd/3`.)
-        into = joiner.startswith("(") and index > 0 and writes_into(commands[index - 1][1])
         reads_kind = kind in {"stdin", "fed"}
-        given = own_input(words, piped)
         if (
             (reads_kind and (into or from_descriptor(words) or (later and not given)))
             or (kind == "fed" and not given)
@@ -8755,6 +9113,11 @@ def codes_fed(command: str) -> Fed | None:
                 unread_any = fetched = True  # (`curl … | sh`: a download's.)
             else:
                 unread_any = unknown = True
+    # (A substitution runs with the input of the command it is in: `… | echo "$(sh)"`. A
+    # descriptor opened on code the line makes, where something runs code: `bash <
+    # "/dev/fd/$N"`.)
+    if (fed_any and any(shell_reads_input(body) for body in parsed[1])) or (descriptor and runs):
+        unread_any = unknown = True
     return Fed(
         tuple(texts),
         unread_any,
@@ -11595,13 +11958,15 @@ GH_LOOKUP = re.compile(
     r"(?:\s+-\w+)?|\bbrew\s+--prefix)\s+(?:-\S+\s+)*(?:gh|git)\b"
 )
 # A shell's names, for a first look before feeds_shell reads a line; and a coprocess, which may be
-# one whatever names it (`coproc $SHELL`: QA's E-4r on 0.1.81 RC4).
+# one whatever names it (`coproc $SHELL`: QA's E-4r on 0.1.81 RC4); a shell by a versioned name
+# (`bash5`, VERSIONED_SHELL), `.`, and a device's path (QA's E-4r2 on RC5: `. /dev/./stdin`).
 FED_NAMED = re.compile(
-    r"\b(?:" + "|".join(sorted(FED_SHELLS)) + r"|source|coproc)\b|<\(|=\(|/dev/(?:stdin|fd)"
+    r"\b(?:" + "|".join(sorted(FED_SHELLS)) + r")(?:[-_.]?\d[\w.+-]*)?\b|\b(?:source|coproc)\b"
+    r"|<\(|=\(|/dev/(?!null\b)|/proc/|(?:^|[\s;&|({`])\.[ \t]"
 )
 # (What FED_NAMED needs one of: a shell's name holds "sh", but these.)
 FED_PIECES = ("sh", *sorted(n for n in FED_SHELLS if "sh" not in n), "source", "coproc", "<(",
-              "=(", "/dev/")  # fmt: skip
+              "=(", "/dev/", "/proc/", ". ", ".\t")  # fmt: skip
 
 
 def fed_named(text: str) -> bool:
@@ -12196,34 +12561,182 @@ def renamed_or_unfound(
     return None
 
 
-def fed_scripts(line: str, depth: int = 0) -> list[str] | None:
+def fed_scripts(line: str, depth: int = 0, given: bool = False) -> list[str] | None:
     """What a line feeds a shell as code on the shell's own input: [] when nothing (a shell given
     a script, a file, or `-c` code, which is read as a line of its own; xargs' input to a
     shell's `-c` code, its arguments); a plain file's (`cat setup.sh | sh`: as `sh setup.sh`,
     what a file holds is not read here, SECURITY.md); a heredoc's body (`bash <<'EOF'`,
     `cat <<'EOF' | sh`: read as the lines the shell runs); None when anything else (a pipe from
     another program, a here-string, a process substitution, `source /dev/stdin`); in what it
-    runs in turn too (`sh -c`, substitutions). Read once a line (scripts_fed)."""
-    found = scripts_fed(line, depth)
+    runs in turn too (`sh -c`, eval, a trap, substitutions), with the input of the command that
+    runs it (`given`: one the line may feed, `| eval sh`, `| sh -c sh`, `| echo "$(sh)"`). Read
+    once a line (scripts_fed)."""
+    found = scripts_fed(line, depth, given)
     return None if found is None else list(found)
 
 
+# Where a substitution stood in a line (without_substitutions' marks), and the mark scripts_fed
+# puts after each MADE_UP: the number of its body (a private-use letter no line holds).
+SUBSTITUTED = re.compile(r"\x00\x02|\x00(?![\U000f0000-\U000ffffd])|\$\x01(?:PWD|TOP)")
+NUMBERED = re.compile(r"\x00([\U000f0000-\U000ffffd])")
+MOST_NUMBERED = 0xFFFD
+# Programs whose output a line evals to set its shell up (`eval "$(ssh-agent -s)"`, `eval
+# "$(brew shellenv)"`): their own words (none: any), read as a script's are (0.1.82).
+SETUP_GENERATORS = {
+    "ssh-agent": frozenset(), "gpg-agent": frozenset(), "path_helper": frozenset(),
+    "dircolors": frozenset(), "brew": frozenset({"shellenv"}),
+    "pyenv": frozenset({"init", "virtualenv-init"}), "rbenv": frozenset({"init"}),
+    "nodenv": frozenset({"init"}), "goenv": frozenset({"init"}), "jenv": frozenset({"init"}),
+    "direnv": frozenset({"hook", "export"}), "fnm": frozenset({"env"}),
+    "mise": frozenset({"activate", "env"}), "zoxide": frozenset({"init"}),
+    "starship": frozenset({"init"}), "opam": frozenset({"env"}), "luarocks": frozenset({"path"}),
+    "conda": frozenset({"shell.bash", "shell.zsh", "shell.posix", "shell.fish"}),
+    "gh": frozenset({"completion"}),
+}  # fmt: skip
+
+
+def numbered(plain: str, count: int) -> str:
+    """A line's text with the number of each substitution's body after its MADE_UP mark (made_code
+    reads it back); as it was past MOST_NUMBERED of them."""
+    if not count or count > MOST_NUMBERED:
+        return plain
+    numbers = iter(range(count))
+
+    def mark(found: re.Match) -> str:
+        number = next(numbers, None)
+        if found[0] != MADE_UP or number is None:
+            return found[0]
+        return MADE_UP + chr(0xF0000 + number)
+
+    return SUBSTITUTED.sub(mark, plain)
+
+
+def made_code(text: str, inside: Sequence[str]) -> str | None:
+    """Code a command runs whose command a substitution makes (names_made), as the floor reads it:
+    each substitution's body (NUMBERED) put in as what it prints: one `echo`'s or `printf`'s
+    (printed), a setup generator's or a `cat` of plain files' as a script's (nothing read); None
+    where one can't be read, or a variable or a pattern still makes its command."""
+
+    def put(found: re.Match) -> str:
+        number = ord(found[1]) - 0xF0000
+        made = body_printed(inside[number]) if number < len(inside) else None
+        if made is None:
+            raise ValueError(number)
+        return made
+
+    try:
+        made = NUMBERED.sub(put, text)
+    except ValueError:
+        return None
+    return None if MADE_UP in made or names_made(made) else made
+
+
+@functools.lru_cache(maxsize=256)
+def body_printed(body: str) -> str | None:
+    """What a substitution's body prints as code: one `echo`'s or `printf`'s words (printed); ""
+    for a setup generator (SETUP_GENERATORS) or a `cat` of plain files (a script's); None for any
+    other."""
+    parsed = shell_commands(marked(body), whole=True)
+    if parsed is None or parsed[1]:
+        return None
+    commands = [words for _, words in parsed[0] if words]
+    if len(commands) != 1 or any(isinstance(word, Redirecting) for word in commands[0]):
+        return None
+    words = commands[0]
+    if (text := printed(words)) is not None:
+        return text
+    name = program_of(words[0])
+    given = [word for word in words[1:] if not word.startswith("-")]
+    if any(UNSETTLED.search(word) for word in words):
+        return None
+    if name in SETUP_GENERATORS and (
+        not SETUP_GENERATORS[name] or (bool(given) and given[0] in SETUP_GENERATORS[name])
+    ):
+        return ""
+    if (
+        name == "cat"
+        and given
+        and all(PLAIN_NAME.fullmatch(f) and not device_path(f) for f in given)
+    ):
+        return ""
+    return None
+
+
+def may_name_shell(line: str) -> bool:
+    """Whether a line may give a shell code to run, for a first look before scripts_fed parses
+    it: it names a shell, `source`, `.`, a process substitution or a device (fed_named), at,
+    batch or parallel, or may make a command's name where it feeds one (`| $SHELL`) or gives
+    code (`eval "$(…)"`: FED_GIVEN)."""
+    unquoted = squashed(line)
+    made = NAME_MADE_HINT.search(line) is not None
+    return (
+        fed_named(unquoted)
+        or FED_LATER_NAMED.search(unquoted) is not None
+        or SHELL_STARTERS.search(unquoted) is not None
+        or (made and (FED_INTO.search(line) is not None or FED_GIVEN.search(unquoted) is not None))
+    )
+
+
+# What starts a shell of its own given no command (`sudo -s`, `doas -s`, `script`): a first look.
+SHELL_STARTERS = re.compile(r"(?<![\w.-])(?:sudo|doas|script)(?![\w.-])")
+# Builtins that set variables to what they read of their input, with the one each sets given no
+# name: a command named by one runs what the line read (`read c <<< '…'; $c`, 0.1.82).
+INPUT_READERS = {"read": "REPLY", "mapfile": "MAPFILE", "readarray": "MAPFILE"}
+INPUT_READ_HINT = re.compile(r"(?<![\w.-])(?:read|mapfile|readarray)(?![\w.-])")
+# A variable a word uses, by its name (`$c`, `${c}`, `${c[0]}`, `${#c}`, `${!c}`).
+VARIABLE_NAMED = re.compile(r"\$\{?[#!]?([A-Za-z_][A-Za-z0-9_]*)")
+PLAIN_NAME_WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def read_into(words: Sequence[str]) -> set[str] | None:
+    """The variables a `read`, `mapfile` or `readarray` sets (its words: INPUT_READERS), each
+    name among them (an option's value too; zsh's `name?prompt`), or the one it sets given
+    none; None where it may set one the floor can't name: a name or option the shell makes, or
+    options run together (`-rp`), or code it runs (mapfile's `-C`)."""
+    names: set[str] = set()
+    for word in words[1:]:
+        if UNSETTLED.search(word) or (word.startswith("-") and (len(word) > 2 or word == "-C")):
+            return None
+        name = word.split("?", 1)[0]
+        if PLAIN_NAME_WORD.fullmatch(name):
+            names.add(name)
+    return names or {INPUT_READERS[program_of(words[0])]}
+
+
+def reads_into(
+    segments: Sequence[tuple[list[str], bool, bool, bool, bool, bool]],
+) -> set[str] | None:
+    """The variables a line's `read`, `mapfile` and `readarray` set (read_into), in any order of
+    the line (a loop runs again); None where one may set any."""
+    found: set[str] = set()
+    for words, *_ in segments:
+        rest, _ = unwrapped(redirection_free(words))
+        if rest and program_of(rest[0]) in INPUT_READERS:
+            names = read_into(rest)
+            if names is None:
+                return None
+            found |= names
+    return found
+
+
 @functools.lru_cache(maxsize=32)
-def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
+def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] | None:
     """fed_scripts' answer for a line, kept."""
     if depth > MOST_NESTED:
         return None
-    if depth == 0 and not fed_named(squashed(line)):
+    if depth == 0 and not may_name_shell(line):
         return ()
     unheredoc, bodies = heredocs(line)
     plain, inside = without_substitutions(without_comments(unheredoc).replace("\\\n", ""))
+    plain = numbered(plain, len(inside))
     try:
         tokens = shell_words(plain)
     except (ValueError, TooComplexError):
         return None if fed_named(squashed(line)) else ()
     segments: list[tuple[list[str], bool, bool, bool, bool, bool]] = []
     current: list[str] = []
-    piped = written = later = False
+    piped = written = later = wrapped = opens = False
+    opened = ""  # (The separator before the command read now.)
     for token in [*tokens, Separator(";")]:
         if isinstance(token, Separator):
             last = current[-1] if current else ""
@@ -12232,23 +12745,40 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
             )
             process = token.startswith("(") and redirected == "<"  # (`<(…)`: a process's.)
             descriptor = token.startswith("&") and redirected == "<"  # (`<&3`, so split.)
+            if process and assigned_process(last):
+                return None  # (`BASH_ENV=<(…)`, `F=<(…)`: a file of code, by a name: 0.1.82.)
+            opens = opens or descriptor_made(current, process)
             if current:
                 segments.append((current, piped, process, written, later, descriptor))
+                stated = current[:-1] if process else current  # (`<(`'s `<`: no input.)
+                # (A group's or a compound command's own input, given after it, is that of all in
+                # it, `{ sh; } <<< '…'`, `(sh) < <(…)`: GIVEN_CLOSERS; read for every command.)
+                if opened.startswith(")") or current[0] in GIVEN_CLOSERS:
+                    closed = stated[1:] if current[0] in GIVEN_CLOSERS else stated
+                    wrapped = wrapped or own_input(closed, False)
                 later = (  # (feeds_later's.)
-                    later or (piped and current[0] in COMPOUND_STARTS) or stdin_replaced(current)
+                    later
+                    or (piped and compound_start(current))
+                    or stdin_replaced(current)
+                    or (process and (piped or given or own_input(stated, False)))
                 )
             # (What starts in `>(…)` reads what the command before writes there; what starts in
-            # a subshell piped into, `| (…)`, that pipe; a shell after it there, or in `>(…)` or
-            # a function's body, what it inherits: QA's E-4r on 0.1.81 RC4.)
+            # a subshell piped into, `| (…)`, `| time (…)`, that pipe; a shell after it there, or
+            # in `>(…)` or a function's body, what it inherits: QA's E-4r on 0.1.81 RC4, E-4r2.)
             written = token.startswith("(") and writes_into(current)
-            subshell = token.startswith("(") and not current and piped
+            subshell = token.startswith("(") and piped and compound_start(current)
             later = later or written or subshell or "()" in token
-            current, piped = [], subshell or "|" in token.replace("||", "")
+            current, piped, opened = [], subshell or "|" in token.replace("||", ""), token
         else:
             current.append(token)
     found: list[str] = []
+    printed_code: list[str] = []  # (Made code read as printed: one line of them, read once.)
+    replaced = False  # (An `exec` in eval's code gave the shell's input: what follows reads it.)
     body_at = 0
     producer: tuple[list[str], list[str]] = ([], [])  # (The command before: its words, bodies.)
+    fed_any = given or later or wrapped  # (What substitutions inherit: some input may be fed.)
+    # (What the line's `read` and its kin set: a command named by one runs what it read.)
+    read_names = reads_into(segments) if INPUT_READ_HINT.search(line) else set()
     for words, piped_in, process, written_in, later_in, descriptor in segments:
         redirections = [w[w.at :] for w in words if isinstance(w, Redirecting)]
         here_strings = any(r.lstrip("0123456789").startswith("<<<") for r in redirections)
@@ -12258,22 +12788,54 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
         own_bodies = [body for body, _ in bodies[body_at : body_at + heredoc_count]]
         body_at += heredoc_count
         plain_words = redirection_free(words)
+        if startup_fed(plain_words):
+            return None  # (`BASH_ENV=/dev/stdin bash -c …`: 0.1.82.)
         rest, xargs = unwrapped(plain_words)
+        coprocessed = coprocess(rest or plain_words)
+        name = program_of(rest[0]) if rest else ""
+        launched = None if name in FED_SHELLS | FED_LATER else slack_command(plain_words)
+        if launched and launched[0]:
+            rest, name = launched[0], program_of(launched[0][0])  # (`| caffeinate sh`: 0.1.82.)
+        elif launched is not None and name == "script":
+            rest, name = ["sh"], "sh"  # (`script` given no command runs a shell: 0.1.82.)
         fed = piped_in or bool(own_bodies) or here_strings
         kind, script = code_of(rest, fed, False)
-        shell = bool(rest) and (program_of(rest[0]) in FED_SHELLS or rest[0] in {".", "source"})
+        evaluated = name == "eval" and kind == "" and script is not None and eval_shell(script)
+        if evaluated:
+            kind, script = "stdin", None  # (`| eval sh`: as `| sh`, QA's E-4r2 on 0.1.81 RC5.)
+        later_in = later_in or replaced
+        if name in FED_LATER:
+            kind = "stdin"  # (at and batch run their input later, as a shell reads it: 0.1.82.)
+        shell = evaluated or (bool(rest) and (name in FED_SHELLS or rest[0] in {".", "source"}))
         if kind == "fed" or (process and shell):
             return None
+        own = own_input(words[:-1] if process else words, piped_in)
+        inherits = own or written_in or descriptor or later_in or given or wrapped
+        fed_any = fed_any or inherits or process
+        runs_code = shell or name in {"eval", "trap"} or kind == "stdin"
+        reaches = later_in or given or wrapped  # (An input the line may feed, not its own.)
         if (
-            kind == "stdin"
-            and (
-                written_in
-                or descriptor
-                or from_descriptor(words)
-                or (later_in and not own_input(words, piped_in))
+            (
+                kind == "stdin"
+                and (written_in or descriptor or from_descriptor(words) or (reaches and not own))
             )
-        ) or coprocess(rest or plain_words):
-            return None  # (What the line writes into `>(sh)`, to a coprocess: QA's E-4, E-4r.)
+            or coprocessed
+            or (opens and runs_code)
+            or (reaches and not own and bool(rest) and made_up(rest[0]))
+            or (
+                bool(rest)
+                and made_up(rest[0])
+                and (
+                    read_names is None
+                    or any(used[1] in read_names for used in VARIABLE_NAMED.finditer(rest[0]))
+                )
+            )
+        ):
+            # (What the line writes into `>(sh)`, to a coprocess: QA's E-4, E-4r; a descriptor
+            # it opens on code it makes, then runs a shell, eval or a trap (`exec 3< <(…); bash <
+            # "/dev/fd/$N"`), a command named by what it read, `| while read c; do $c; done`,
+            # `read c <<< '…'; $c`: QA's E-4r2 on 0.1.81 RC5, its class.)
+            return None
         if kind == "stdin" and fed and not xargs:
             if here_strings:
                 return None
@@ -12290,7 +12852,7 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
                     not files
                     or bodies_before
                     or not all(
-                        PLAIN_NAME.fullmatch(f) and f[:1] != "-" and not FED_DEVICE.match(f)
+                        PLAIN_NAME.fullmatch(f) and f[:1] != "-" and not device_path(f)
                         for f in files
                     )
                 ):
@@ -12298,17 +12860,32 @@ def scripts_fed(line: str, depth: int) -> tuple[str, ...] | None:
             else:
                 return None
         producer = (redirection_free(words), own_bodies)
-        for text in [*([] if script is None else [script]), *inner_scripts(plain_words)]:
-            nested = fed_scripts(text, depth + 1)
+        replaced = replaced or (name == "eval" and script is not None and replaces_input(script))
+        codes = [*([] if script is None else [script]), *inner_scripts(plain_words)]
+        if launched and launched[0]:
+            codes += inner_scripts(rest)  # (`flock /tmp/l -c '…'`: its shell's code too.)
+        for text in codes:
+            if inherits and MADE_UP in text:
+                return None  # (Code a substitution makes of the input: `| bash -c "$(cat)"`.)
+            if names_made(text):
+                # (Code eval, a trap or a shell's `-c` runs whose command a substitution or a
+                # variable makes: what one `echo` or `printf` prints read as it, a setup
+                # generator's and a plain file's as a script's; else not read, 0.1.82.)
+                made = made_code(text, inside)
+                if made is None:
+                    return None
+                printed_code += [made] if made.strip() else []
+                continue
+            nested = fed_scripts(text, depth + 1, inherits)
             if nested is None:
                 return None
             found += nested
     for body in inside:
-        nested = fed_scripts(body, depth + 1)
+        nested = fed_scripts(body, depth + 1, fed_any)
         if nested is None:
             return None
         found += nested
-    return tuple(found)
+    return tuple([*found, "\n".join(dict.fromkeys(printed_code))] if printed_code else found)
 
 
 def git_setting(key: str, value: str | None) -> str | None:
@@ -13131,7 +13708,9 @@ def env_run(words: Iterable[str]) -> bool:
 def path_reached(word: str, here: tuple[str, ...] | None) -> tuple[str, ...] | None:
     """Where a path a line names is: from the home folder ("~", …) or the root ("/", …; under the
     home folder, from it), its "." and ".." read; a relative one from `here`, where the line's
-    `cd` took it; None where that is unknown."""
+    `cd` took it; None where that is unknown. A ".." above the home folder is read from its path
+    (`~/../<you>`), and the boot volume's other names before a rooted one (volume_free:
+    `/System/Volumes/Data/Users/<you>`): QA's H-1 on 0.1.81 RC5."""
     for home in ("~", "$HOME", "${HOME}"):
         if word == home or word.startswith(home + "/"):
             base, rest = ("~",), word[len(home) + 1 :]
@@ -13143,8 +13722,12 @@ def path_reached(word: str, here: tuple[str, ...] | None) -> tuple[str, ...] | N
             base, rest = here, word
         else:
             return None
-    parts = [base[0], *path_parts("/".join([*base[1:], rest]))]
+    joined = "/".join([*base[1:], rest])
+    if base[0] == "~" and ".." in joined:
+        base, joined = ("/",), "/".join([*home_parts(), joined])
+    parts = [base[0], *path_parts(joined)]
     if parts[0] == "/":
+        parts[1:] = volume_free(parts[1:])
         home = home_parts()
         if tuple(parts[1 : 1 + len(home)]) == home or (
             len(parts) > len(home) and home_named(parts[1 : 1 + len(home)])
@@ -13954,59 +14537,200 @@ def owner_cards(command: str, cwd: str) -> str | None:
     return None
 
 
+# The home folder by its other names, as the shell finds them (QA's H-1 on 0.1.81 RC5, its
+# examples in RC6 and RC7): the folder a line is in (`$PWD`, `$(pwd)`, `~+`, `~0`), the one it was
+# in before (`$OLDPWD`, `~-`), the directory stack's (`~1`, `~-1`), each where the line's `cd`,
+# `pushd` and `popd` took it (one it doesn't know, the folder it started in had before it: taken
+# for the home folder, fail-closed); `~USER` in any case (home_named); the value a line gives a
+# variable (`X=~; rm -rf "$X"`, `for d in ~`); `${HOME…}` made otherwise than HOME_SPELLED reads
+# (`${HOME%/*}`: taken for the folder above it); a substitution whose code names the home folder
+# (`$(echo ~)`, `$(cd ~ && pwd)`).
+PWD_SAID = re.compile(
+    r"\$\(\s*(?:/bin/)?pwd(?:\s+-[LP]+)*\s*\)|`\s*(?:/bin/)?pwd(?:\s+-[LP]+)*\s*`"
+)
+HOME_MADE = re.compile(r"\$\{HOME(?=[^A-Za-z0-9_}])[^}]{0,256}\}")
+NAME_BRACED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}(?![A-Za-z0-9_])")
+PLACE_NAMED = re.compile(r"(?:~([+-]?)(\d*)|\$(PWD|OLDPWD))(?=/|$)")
+MOST_STACK = 64  # (Folders a line's `pushd` keeps on the stack, read at most.)
+
+
 def home_deleted(command: str, cwd: str) -> str | None:
     """What of a line deletes the home folder, one above it or everything at the top of one
-    (home_or_above), as its card says (HOME_DELETED), or None."""
+    (home_or_above), as its card says (HOME_DELETED), or None; however the line names it
+    (path_reached; Walk: PLACE_NAMED, owners_home, its variables, HOME_MADE)."""
     if not HOME_DELETES.search(command) and (
         command.isascii() or not HOME_DELETES.search(folded(command))
     ):
         return None  # (Named so as the file system finds it too: `ﬁnd ~ -delete`, folded.)
     text = HOME_SPELLED.sub("$HOME", command) if "${HOME" in command else command
+    if "${" in text:
+        text = NAME_BRACED.sub(r"$\1", HOME_MADE.sub("$HOME/..", text))
+    if "pwd" in text:
+        text = PWD_SAID.sub("$PWD", text)
     try:
         commands = home_read(text, line_commands(text))
     except TooComplexError:
         return None
-    here = path_reached(cwd, None) if cwd.startswith("/") else None
     home = Path.home()
+    places = Walk(path_reached(cwd, None) if cwd.startswith("/") else None, home)
+    made: list[bool] = []  # (Whether a substitution of the line names the home folder: once.)
     room = [LINE_FORMS]
     # (A word read from this folder with so much room left, none of its forms reaching the home
     # folder: the room it left. Read again so, it reaches none again: 0.1.79, `x/../{a,b}` read
     # each time.)
     read: dict[tuple[str, int], int] = {}
-    for _, rest in commands:
+    for words, rest in commands:
+        if places.sets(words, rest):
+            continue
         if not rest:
             continue
         name, given = program_of(rest[0]), list(rest[1:])
-        if name in {"cd", "pushd"}:
-            target = next((word for word in given if not word.startswith("-")), "~")
-            here = None if target == "-" else path_reached(owners_home(target, home), here)
-            if here is not None and (len(here) > MOST_DEPTH or sum(map(len, here)) > MOST_HERE):
-                here = None  # (Too deep to follow, as credential_paths takes it.)
+        if name in {"cd", "pushd", "popd"}:
+            places.moves(name, given)
             read.clear()
             continue
-        if name == "popd":
-            here = None
-            read.clear()
-            continue
+        here = places.here
         if PYTHONS.fullmatch(name) and python_deletes_home(given, here, home):
             return HOME_DELETED.format(what="rmtree")
         targets, what = deleted_paths(name, given)
         high = here is None or len(here) <= 2 or home_or_above(here, home)
-        for word in targets:
-            word = owners_home(word, home)
-            if not high and not HOME_REACH.search(word) and not dots_maybe(word):
-                continue  # (A name in a folder below the home folder: deeper still, S-1.)
-            if (key := (word, room[0])) in read:
-                room[0] = read[key]
-                continue
-            for form in brace_forms(word, room):
-                if beneath(form, high):
+        for target in targets:
+            for word in places.named(target) if HOME_REACH.search(target) else [target]:
+                if MADE_UP in word:
+                    if not made:
+                        made.append(any(names_home(b) for b in without_substitutions(text)[1]))
+                    if made[0]:
+                        return HOME_DELETED.format(what=what)  # (`rm -rf "$(echo ~)"`.)
+                if not high and not HOME_REACH.search(word) and not dots_maybe(word):
+                    continue  # (A name in a folder below the home folder: deeper still, S-1.)
+                if (key := (word, room[0])) in read:
+                    room[0] = read[key]
                     continue
-                path = path_reached(form, here)
-                if path is not None and home_or_above(path, home):
-                    return HOME_DELETED.format(what=what)
-            read[key] = room[0]
+                for form in brace_forms(word, room):
+                    if beneath(form, high):
+                        continue
+                    path = path_reached(form, here)
+                    if path is not None and home_or_above(path, home):
+                        return HOME_DELETED.format(what=what)
+                read[key] = room[0]
     return None
+
+
+class Walk:
+    """Where a line's shell is as home_deleted reads it: the folder it is in (`here`), the one it
+    was in before (`before`: OLDPWD), the directory stack its `pushd` made; one it can't tell,
+    the home folder (fail-closed: OLDPWD and the stack the line started with, `popd` past what
+    it pushed, a stack rotated); and the values the line gave its variables."""
+
+    def __init__(self, here: tuple[str, ...] | None, home: Path) -> None:
+        self.here: tuple[str, ...] | None = here
+        self.before: tuple[str, ...] | None = ("~",)
+        self.stack: list[tuple[str, ...] | None] = []
+        self.known: dict[str, list[str]] = {}
+        self.home = home
+
+    def sets(self, words: Sequence[str], rest: Sequence[str]) -> bool:
+        """Read what a command sets (its variables: assignments, export's, a `for` loop's first
+        value), true when that is all it does."""
+        if words[:1] == ("for",) and words[2:3] == ("in",):
+            self.known[words[1]] = [value for value in words[3:] if len(value) <= MOST_VALUE][
+                :MOST_VALUES
+            ]
+            return True
+        program = program_of(rest[0]) if rest else ""
+        if rest and program not in {"export", "declare", "typeset", "readonly", "local"}:
+            return False
+        for name, value in assigned(words if not rest else rest[1:]).items():
+            if len(value) <= MOST_VALUE:
+                self.known[name] = [value]
+            else:
+                self.known.pop(name, None)
+        return True
+
+    def moves(self, name: str, given: Sequence[str]) -> None:
+        """Follow `cd`, `pushd` and `popd`."""
+        target = next((word for word in given if not word.startswith("-")), None)
+        if name == "popd" or (name == "pushd" and target is None):
+            if name == "pushd" and self.stack:  # (`pushd` alone: the top two swapped.)
+                self.stack[-1], self.here = self.here, self.stack[-1]
+            elif name == "popd" and not given:
+                self.before, self.here = self.here, self.stack.pop() if self.stack else ("~",)
+            else:
+                self.before, self.here, self.stack = self.here, ("~",), []
+            return
+        if target is None and given and given[0] == "-":
+            went = self.before  # (`cd -`.)
+        elif target is not None and target[:1] == "+":
+            went, self.stack = ("~",), []  # (`pushd +1`: the stack rotated.)
+        else:
+            went = path_reached(self.named(target or "~")[0], self.here)
+        if went is not None and (len(went) > MOST_DEPTH or sum(map(len, went)) > MOST_HERE):
+            went = None  # (Too deep to follow, as credential_paths takes it.)
+        if name == "pushd" and len(self.stack) < MOST_STACK:
+            self.stack.append(self.here)
+        self.before, self.here = self.here, went
+
+    def named(self, word: str) -> list[str]:
+        """The words a path word is, the home folder's other names read in it: by its owner's
+        name in any case (owners_home), each value the line gave a variable in it (MOST_VALUES),
+        a folder the line was in written out (PLACE_NAMED)."""
+        word = owners_home(word, self.home)
+        words = values_put(word, self.known) if "$" in word and self.known else [word]
+        return [self.placed(owners_home(each, self.home)) for each in words]
+
+    def placed(self, word: str) -> str:
+        """A word with the folder PLACE_NAMED names at its start written out."""
+        found = PLACE_NAMED.match(word)
+        if found is None:
+            return word
+        sign, number, variable = found.groups()
+        if variable is None and not sign and not number:
+            return word  # (`~` itself: path_reached reads it.)
+        if variable == "OLDPWD" or (sign == "-" and not number):
+            place = self.before
+        elif variable == "PWD" or (sign != "-" and number in {"", "0"}):
+            place = self.here
+        elif sign != "-" and 0 < int(number) <= len(self.stack):
+            place = self.stack[-int(number)]
+        else:
+            place = ("~",)  # (A stack's entry the line didn't put there: fail-closed.)
+        return folder_word(place or ("~",)) + word[found.end() :]
+
+
+def folder_word(place: tuple[str, ...]) -> str:
+    """A folder path_reached gave, as a word it reads back (`~/src`, `/tmp`)."""
+    if place[0] == "~":
+        return "/".join(place) if len(place) > 1 else "~"
+    return "/" + "/".join(place[1:])
+
+
+def names_home(code: str) -> bool:
+    """Whether code a substitution runs names the home folder (OWNER_HOME's names, `pwd`): what
+    it prints may be its path."""
+    lowered = code.lower()
+    return OWNER_HOME[1].search(lowered) is not None or "pwd" in lowered
+
+
+def values_put(word: str, known: dict[str, list[str]]) -> list[str]:
+    """A word with each value the line gave each variable in it put in (`$X` with `X=~`, `$d` in
+    `for d in /tmp ~`), as paths are read, MOST_VALUES of them at most; one it gave none stays."""
+    if len(word) > MOST_VALUE:
+        return [word]
+    words = [word]
+    for name in dict.fromkeys(found[1] or found[2] for found in VARIABLE.finditer(word)):
+        if values := known.get(name):
+            use = variable_use(name)
+            words = [
+                use.sub(lambda _, value=value: value, each) for each in words for value in values
+            ]
+            words = words[:MOST_VALUES]
+    return words
+
+
+@functools.lru_cache(maxsize=64)
+def variable_use(name: str) -> re.Pattern:
+    """Where a word uses a variable by its name (`$X`, `${X}`)."""
+    return re.compile(rf"\$(?:\{{{re.escape(name)}\}}|{re.escape(name)}(?![A-Za-z0-9_]))")
 
 
 def beneath(form: str, high: bool) -> bool:
@@ -14031,11 +14755,26 @@ def dots_maybe(word: str) -> bool:
 
 
 def owners_home(word: str, home: Path) -> str:
-    """A path written from the home folder (`home`) by its owner's name (`~evan/x`) as from `~`."""
-    owner = "~" + home.name
-    if word == owner or word.startswith(owner + "/"):
-        return "~" + word[len(owner) :]
+    """A path written from the home folder (`home`) by its owner's name (`~evan/x`) as from `~`:
+    the folder's name or the account's, in any case and with the letters macOS's file system
+    folds (folded), as the shell finds a user's home here (`~EVAN`: QA's H-1 on 0.1.81 RC5)."""
+    if word[:1] != "~" or word[1:2] in {"", "/", "+", "-"}:
+        return word
+    name, slash, tail = word[1:].partition("/")
+    if folded(name) in owner_names(str(home)):
+        return "~" + slash + tail
     return word
+
+
+@functools.lru_cache(maxsize=8)
+def owner_names(home: str) -> frozenset[str]:
+    """The names `~<name>` finds the home folder by: its own, and the account's (folded)."""
+    names = {folded(Path(home).name)}
+    with contextlib.suppress(ImportError, KeyError, OSError, AttributeError):
+        import pwd  # (Not on Windows.)
+
+        names.add(folded(pwd.getpwuid(os.getuid()).pw_name))
+    return frozenset(names)
 
 
 def deleted_paths(name: str, given: list[str]) -> tuple[list[str], str]:
@@ -14117,7 +14856,9 @@ def floor_unread(
         return DEFINED_UNREAD
     if reason := names_unread(commands, check):
         return reason
-    if fed_unread(command) and (owner_words(command) or DECODES.search(squashed(command))):
+    if fed_unread(command) and (
+        owner_words(command) or DECODES.search(squashed(command)) or hides(command)
+    ):
         return FED_UNREAD
     if gh_copied(commands, squashed(command), cwd):
         return GH_COPIED
@@ -15214,7 +15955,7 @@ def floor_line(
                 reason = floor_shell(command, cwd, own | pushed, request)
             if reason:
                 return reason
-        for script in fed_scripts(command) or []:
+        for script in dict.fromkeys(fed_scripts(command) or []):
             if reason := floor_line(script, cwd, own, request, depth + 1, folders):
                 return reason
         return None
