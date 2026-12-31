@@ -854,6 +854,11 @@ def create_app(
     async def autopilot_undo(entry_id: str):
         return {"said": runtime.autopilot.undo(entry_id)}
 
+    @app.post("/api/autopilot/entries/{entry_id}/cancel")
+    async def autopilot_cancel(entry_id: str):
+        """A Slack reply Autopilot would send for the owner: it won't (its card is theirs)."""
+        return {"said": runtime.autopilot.cancel(entry_id)}
+
     @app.post("/api/autopilot/entries/{entry_id}/change")
     async def autopilot_change(entry_id: str):
         card = runtime.autopilot.change(entry_id)

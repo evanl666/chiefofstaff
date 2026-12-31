@@ -5651,6 +5651,8 @@ class Runtime:
             prompt = prompts.CONNECTOR  # Not a worker with tasks to report.
         elif self.special(row) == "messenger":
             prompt = prompts.MESSENGER
+        if row["role"] == SLACK and settings.autopilot:
+            prompt = prompts.with_slack_autopilot_rule(prompt)  # What Autopilot may send.
         if row["role"] != ROUTER:
             return prompt
         prompt = prompts.with_fork_rule(prompt)
@@ -13271,6 +13273,9 @@ class Runtime:
         if row["role"] == WORKER and ingress.current() == ingress.PAGE:
             # Written in the page: its work is the owner's again, not Autopilot's (origin.py).
             self.autopilot.handed_back(row)
+        if row["role"] in {WORKER, SLACK} and ingress.current() == ingress.PAGE:
+            # And what it drafted for Slack: Autopilot sends none of it (autopilot/replies.py).
+            self.autopilot.owner_typed(row)
         # The task this is about: the one whose question it answers, the one the owner looks
         # at, the one it is on… (see chat_task).
         about = self.chat_task(session_id, task_id) if row["role"] == WORKER else None

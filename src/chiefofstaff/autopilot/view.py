@@ -16,7 +16,8 @@ if TYPE_CHECKING:
 
 # Shown as actions (one line each); the rest are states of them, or of the run.
 SHOWN = ("answered", "decided", "allowed", "repeated", "accepted", "released", "nudged",
-         FOLLOWED, PARKED, "not-done", "stopping", "handed-back")  # fmt: skip
+         FOLLOWED, PARKED, "not-done", "stopping", "handed-back", "replying",
+         "replied")  # fmt: skip
 STATES = {"withdrawn": "withdrawn", "undone": "undone", "unknown": "not known whether it went "
           "out", "done": "done", "failed": "failed"}  # fmt: skip
 
@@ -56,6 +57,10 @@ def actions(autopilot: Autopilot, run_id: str) -> list[dict]:
     for entry in reversed(entries):
         if entry["kind"] not in SHOWN:
             continue
+        if entry["kind"] == "replying" and any(
+            e["kind"] == "replied" for e in later.get(entry["id"], [])
+        ):
+            continue  # Sent: its `replied` line says so.
         after = [e for e in later.get(entry["id"], []) if e["kind"] == "after"]
         states = [e for e in later.get(entry["id"], []) if e["kind"] in STATES]
         undone = any(e["kind"] == UNDONE for e in states)

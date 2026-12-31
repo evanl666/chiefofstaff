@@ -10,8 +10,8 @@ flag, `ticked`).
   note goes out from the outbox once it commits).
 - **Stop** (Home, `autopilot off`, unticking the line) is a brake: in one transaction the run's
   `stopping` entry and the generation's bump, so nothing it queued goes out (each a `withdrawn`
-  entry), and an Allow once it gave that wasn't used yet is taken back (its card the owner's
-  again); then the run ends, with its summary.
+  entry: a Slack reply it would have sent too, replies.py), and an Allow once it gave that wasn't
+  used yet is taken back (its card the owner's again); then the run ends, with its summary.
 - **A restart** resumes a timed run silently and an open-ended one with a line in the Router's
   chat; a run whose time passed while Chief of Staff was not running ends at start."""
 
@@ -47,6 +47,7 @@ from .logbook import (
 )
 from .origin import Origins
 from .permissions import Permissions, take_back_oks
+from .replies import CREDITS, KIND, REPLIED, REPLYING, RUN_OVER, WATCHING, Replies
 from .results import Results
 
 if TYPE_CHECKING:
@@ -66,6 +67,7 @@ ACTIONS = (
     "picked-folder",
     "allowed",
     FOLLOWED,
+    REPLIED,
 )
 # Said of anything done while the line is unticked.
 OFF_WORDS = "Autopilot is off: tick it in Settings → General first."
@@ -76,8 +78,8 @@ class AutopilotLog(BaseModel):
     until: str = Field(default="", description="ISO time or date to end at (default: now)")
     kind: str = Field(
         default="",
-        description="Only these: answered, decided, allowed, accepted, released, nudged, "
-        "followed-up, parked, not-done, after, started, ended (comma separated)",
+        description="Only these: answered, decided, allowed, replied, accepted, released, "
+        "nudged, followed-up, parked, not-done, after, started, ended (comma separated)",
     )
 
 
@@ -226,7 +228,7 @@ def said_receipts(done: dict) -> str:
     return ", ".join(parts) or "nothing more"
 
 
-class Autopilot(Answers, Results, Permissions, FollowUps):
+class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
     """The switch and its runs, the outbox, and the hooks (inert while the line is unticked)."""
 
     def __init__(self, runtime: Runtime):
@@ -244,6 +246,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
             "summary": self.deliver_summary,
             "worker": self.deliver_worker,
             "accepted": self.deliver_accepted,
+            KIND: self.deliver_slack_reply,
         }
         self.dispatch_lock = asyncio.Lock()
         self.run_lock = asyncio.Lock()
@@ -477,7 +480,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
     async def end(self, run: dict, *, by: str, at_its_time: bool):
         """The run's end: its `ended` entry, the head kept, the summary card, the Router told; an
         Allow once it gave that wasn't used yet taken back, as Stop takes it back (0.1.80 RC2,
-        QA's L-timed: one ran after its run ended at its time)."""
+        QA's L-timed: one ran after its run ended at its time); a Slack reply queued, too."""
         self.abandon()
         with self.store.transaction():
             if not self.book.move_run(
@@ -485,6 +488,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
             ):
                 return
             taken = take_back_oks(self.store, self.book)
+            # A Slack reply it would have sent: its card the owner's again (replies.py).
+            self.take_replies_back(RUN_OVER)
             actions, _ = self.counted(run["id"])
             entry = self.book.append(
                 run["id"],
@@ -807,6 +812,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
         if self.book.outbox(QUEUED) and not self.dispatch_lock.locked():
             self.runtime.background(self.dispatch())
         if self.run() is not None:
+            # Pause (today's credits) or *Pause watching*: Slack replies queued taken back.
+            self.check_replies()
             if not self.questioning:
                 self.questioning = True
                 self.runtime.background(self.question_pass())
@@ -825,7 +832,10 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
             self.questioning = False
 
     async def settings_changed(self, old: Settings, new: Settings):
-        """Ticked: its tables (once). Unticked: a run on stops as Stop stops it."""
+        """Ticked: its tables (once). Unticked: a run on stops as Stop stops it. *Pause
+        watching*: Slack replies queued taken back (replies.py)."""
+        if new.paused and not old.paused and self.ticked and self.book.exists():
+            self.take_replies_back(WATCHING)
         if old.autopilot == new.autopilot:
             if self.ticked:
                 self.runtime.publish_state()
@@ -960,6 +970,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
         key = f"autopilot:spent:{local_now().date().isoformat()}"
         with self.store.transaction():
             self.store.set(key, str(round(float(self.store.get(key) or 0) + used, 3)))
+        if self.paused() and self.book.exists():
+            self.take_replies_back(CREDITS)  # Pause: what it would send waits for the owner.
         self.runtime.publish_state()
 
     def counted(self, run_id: str, since: str = "") -> tuple[int, int]:
@@ -970,7 +982,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
                                                            limit=100000))  # fmt: skip
         done = sum(1 for e in entries if e["kind"] in ACTIONS and e["id"] not in withdrawn)
         left = sum(1 for e in entries if e["kind"] in {PARKED, "not-done"}
-                   or (e["id"] in withdrawn and summary.gives_back(e)))  # fmt: skip
+                   or (e["id"] in withdrawn and summary.gives_back(e)
+                       and (e["kind"] != REPLYING or summary.still_waits(self, e))))  # fmt: skip
         return done, left
 
     def paused(self) -> bool:
@@ -1009,4 +1022,6 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
             # What it set aside, and why (a line under its card in Needs you): a result's while
             # it waits for the owner's Accept (says_why).
             "set_aside": self.set_aside(),
+            # Slack replies it sends soon: when, with Cancel (a line under each card).
+            "sending": self.sending(),
         }

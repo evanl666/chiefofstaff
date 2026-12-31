@@ -1,6 +1,6 @@
 // Home: the conversation with the Router, and beside it what needs the owner and every task.
 
-import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, setAsideLine } from "./autopilot.js";
+import { autopilot, autopilotControl, autopilotMeta, autopilotRun, deciding as autopilotDeciding, emptyWords, openAutopilotLink, sendingLine, setAsideLine } from "./autopilot.js";
 import { $, api, checkTip, choiceOf, el, foldable, freshButton, keepChoice, keepingFocus, keepReading, moreMenu, once, placeChildren, reconcile, settledWords, submits, toast, watchPanel } from "./dom.js";
 import { clock, markdown, shortPath, slackText } from "./text.js";
 import { byId, closedWorkers, DOT_HELP, HOME, keepOverRead, loadState, ownChange, ownerQuestions, ownerUpdates, pendingDrafts, routerId, sessions, state, statusesNow, uncertainDrafts } from "./state.js";
@@ -794,13 +794,15 @@ export async function focusQuestion(questionId) {
 }
 // A worker's question to the owner, kept here until answered: its task may have been cancelled
 // or finished meanwhile (the task card shows it otherwise).
-// What Autopilot set aside says why, under its card (autopilot.js).
+// What Autopilot set aside says why, under its card; a Slack reply it sends soon, when, with
+// Cancel (autopilot.js).
 function setAside(item, ...ids) {
-  const line = setAsideLine(...ids);
+  const said = () => sendingLine(ids[0]) || setAsideLine(...ids);
+  const line = said();
   if (!line) return item;
   const build = () => {
     const node = item.build();
-    node.append(setAsideLine(...ids));
+    node.append(said());
     return node;
   };
   return { ...item, key: `${item.key}:aside:${line.textContent}`, build };

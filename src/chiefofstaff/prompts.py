@@ -1263,6 +1263,27 @@ def with_autopilot_rule(prompt: str) -> str:
     return f"{head}\n{AUTOPILOT_RULE}{end}{tail}"
 
 
+# The Slack session's, while Autopilot's line is ticked (autopilot/replies.py).
+SLACK_AUTOPILOT_RULE = (
+    "While the owner has Autopilot on, a reply you draft to someone's DM or mention of the "
+    "owner, or in a thread they handed over, goes out for them two minutes later, ending with "
+    "\U0001f916 (added for you), only if it is one line with no emoji and each sentence of it is "
+    "a greeting (their first name only right after Hi or Thanks), thanks or that they'll get "
+    "back to them, or the owner's own words exactly as they wrote them for that same "
+    "conversation (in it, or what they told you for it in Chief of Staff: on its card, or "
+    "passed on by the Router with its thread key), never what they said for another; never a "
+    "date or time, a promise, a decision, a yes or no, a question, a link or a file. Any other "
+    "reply waits for the owner, as always: write the reply they should send, and never word one "
+    "only so that it goes."
+)
+
+
+def with_slack_autopilot_rule(prompt: str) -> str:
+    """The Slack session's role while Autopilot's line is ticked: one paragraph, at its end."""
+    head, end, tail = prompt.rpartition("\n</chiefofstaff_role>")
+    return f"{head}\n\n{SLACK_AUTOPILOT_RULE}{end}{tail}"
+
+
 def with_send_rule(prompt: str) -> str:
     """The Router's role with Send to Chief's rule after its others."""
     head, end, tail = prompt.rpartition("\n</chiefofstaff_role>")

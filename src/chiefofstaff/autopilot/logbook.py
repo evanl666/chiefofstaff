@@ -91,6 +91,8 @@ ACTIVE, CHANGED = "active", "changed"
 # Why what an answer withdrawn was for is the owner's again (a line under it in Needs you).
 RETURNED = "Autopilot was stopped before its answer went out"
 RESTARTED = "Chief of Staff stopped before Autopilot's answer went out"
+# What a Slack reply it didn't send says under its card (replies.py), withdrawn as Stop withdraws.
+UNSENT = "Autopilot was stopped before it sent this"
 
 # The hash before the first entry.
 GENESIS = "0" * 64
@@ -583,8 +585,15 @@ class Logbook:
         from there only as the answer is stored for its worker), set aside with why; a decision
         no worker was told of is withdrawn and its card pending again, unless the owner is
         changing it already (their Change card is the one card). Returns the card's id ("" for
-        none)."""
+        none). A Slack reply it didn't send (replies.py): its card, pending still, says why under
+        it ("" says nothing: the owner answered it, or it is gone)."""
         payload = row.get("payload") or {}
+        if row.get("kind") == "slack-reply":
+            said = UNSENT if why in {RETURNED, RESTARTED} else why
+            if said and (card := payload.get("draft")):
+                self.store.set(f"autopilot:setaside:{card}",
+                               json.dumps({"why": said, "entry": entry_id}))  # fmt: skip
+            return ""
         if row.get("kind") != "worker":
             return ""
         returned = json.dumps({"why": why, "entry": entry_id})

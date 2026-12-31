@@ -43,8 +43,9 @@ SLACK_MCP_URL = os.environ.get("CHIEFOFSTAFF_SLACK_MCP_URL", OFFICIAL_MCP_URL)
 # Slack's own MCP server; with another server (a stand-in), only one set for it.
 SLACK_API_URL = os.environ.get("CHIEFOFSTAFF_SLACK_API_URL", "")
 REACTIONS_SCOPE = "reactions:read"
-# What Chief of Staff reads with Slack's Web API (the same token): the token's scopes, and who
-# reacted to what (the owner's delegate emoji), by Slack's own JSON fields. Nothing that writes.
+# What Chief of Staff reads with Slack's Web API (the same token): the token's scopes, who
+# reacted to what (the owner's delegate emoji), and whether someone is a bot or an app (before
+# Autopilot replies to them), by Slack's own JSON fields. Nothing that writes.
 WEB_READS = frozenset(
     {
         "auth.test",
@@ -52,6 +53,7 @@ WEB_READS = frozenset(
         "conversations.replies",
         "conversations.info",
         "reactions.get",
+        "users.info",
     }
 )
 WEB_TIMEOUT = 20
@@ -622,6 +624,11 @@ MENTIONED = re.compile(r"<([@#])([UWCDG][A-Z0-9]{2,})(?:\|([^>\n]{1,80}))?>")
 # four such messages; 0.1.72 RC4 QA, R4-1).
 MENTION = re.compile(r"<@([UW][A-Z0-9]{2,})(?:\|[^>\n]{0,80})?>")
 PROFILE_TOOL = "slack_read_user_profile"
+# A profile's word on whether it is a bot ("Bot: Yes"), as Slack's MCP server writes it.
+PROFILE_BOT = re.compile(
+    r"^[ \t*\-]*(?:is[ _])?bot\W{0,3}[:=][ \t]*\"?(yes|no|true|false)\b",
+    re.IGNORECASE | re.MULTILINE,
+)
 PROFILE_NAME = re.compile(
     # Within its line: an empty "Display Name: " is not followed by the next line's text.
     r"^[ \t*\-]*(real[ _]name|full[ _]name|display[ _]name|name)\W{0,3}[:=][ \t]*"
@@ -3066,6 +3073,26 @@ class SlackSource:
         )
         raise SlackError(NO_MESSAGE)
 
+    async def read_checked(
+        self, channel_id: str, thread_ts: str = "", limit: int = 20
+    ) -> list[dict]:
+        """A thread's messages, or a conversation's latest ones (not those in threads), as Slack
+        lists them ([] for none), for a reply Autopilot sends (autopilot/replies.py): who wrote
+        what there, by Slack's own lines. Raises when the listing was made to mislead (parse)."""
+        if thread_ts:
+            tool, arguments = (
+                "slack_read_thread",
+                {"channel_id": channel_id, "message_ts": thread_ts},
+            )
+        else:
+            tool, arguments = "slack_read_channel", {"channel_id": channel_id, "limit": limit}
+        text = await asyncio.wait_for(self.mcp.call(tool, arguments), 20)
+        self.learn_names(text, channel_id)
+        found, misled = parse(text, channel_id)
+        if misled:
+            raise SlackError("Slack's listing there holds text made to look like its own.")
+        return found
+
     async def latest_message(self, channel_id: str, thread_ts: str = "") -> dict:
         """The newest message where a reply would go, as Slack shows it: what the owner checks
         a draft's destination by, rather than by what the drafting session says. {"quote":
@@ -3227,6 +3254,40 @@ class SlackSource:
             named = names_in(profile).get(user) or profile_name(profile)
             if named:
                 self.remember_names({user: named})
+
+    async def is_bot(self, user: str) -> bool | None:
+        """Whether a Slack user is a bot or an app, on Slack's own word, whatever its id: its Web
+        API's users.info (is_bot, is_app_user), else its profile's Bot line; asked once a day
+        each. None when Slack didn't say (Autopilot replies to no one it can't tell)."""
+        if not user or user.startswith("B") or user == "USLACKBOT":
+            return True
+        try:
+            kept = json.loads(self.store.get(f"slackbot:{user}") or "{}")
+        except ValueError:
+            kept = {}
+        if kept and time.time() - float(kept.get("at") or 0) < 86400:
+            return bool(kept.get("bot"))
+        found: bool | None = None
+        web = self.web_client()
+        if web is not None:
+            try:
+                data = await asyncio.wait_for(web.web("users.info", user=user), WEB_TIMEOUT)
+                info = data.get("user") or {}
+                if isinstance(info, dict) and "is_bot" in info:
+                    found = bool(info.get("is_bot") or info.get("is_app_user"))
+            except Exception as exc:
+                logger.info("Could not read whether %s is a bot: %s", user, describe(exc))
+        if found is None and PROFILE_TOOL in self.read_tools:
+            try:
+                profile = await asyncio.wait_for(self.mcp.call(PROFILE_TOOL, {"user_id": user}), 10)
+            except Exception as exc:
+                logger.info("Could not read the Slack profile of %s: %s", user, describe(exc))
+            else:
+                if said := PROFILE_BOT.search(profile or ""):
+                    found = said.group(1).lower() in {"yes", "true"}
+        if found is not None:
+            self.store.set(f"slackbot:{user}", json.dumps({"bot": found, "at": time.time()}))
+        return found
 
     def display_names(self) -> dict[str, str]:
         """Slack ids -> names, as read in what Slack listed: users (U…, W…) and conversations

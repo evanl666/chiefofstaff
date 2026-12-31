@@ -6972,6 +6972,7 @@ async def main():
                           round_autopilot_checks_a_result, round_aside_reason_on_its_row,
                           round_left_reason_goes_with_its_result,
                           round_autopilot_menu_says_its_time,
+                          round_autopilot_sends_a_slack_reply,
                           round_reads_in_order,
                           round_own_changes_kept,
                           round_kept_team_rows, round_steady_team_rows, round_live_team_rows,
@@ -21450,6 +21451,66 @@ async def round_autopilot_menu_says_its_time(runtime, browser, failures: list[st
         store.save_settings(before)
         await runtime.settings_changed(now, before)
     log("Home's Autopilot menu says the time its run will have: after a save, as time passes")
+
+
+async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[str]):
+    """0.1.81, the owner's choice slack=dms_mentions: while Autopilot is on, a Slack reply it will
+    send for them shows on its card under Needs you when it goes (*Autopilot sends this for you at
+    3:42 PM, ending with 🤖*) with Cancel; Cancel keeps it from going, and the card is theirs,
+    saying so (*Set aside: you cancelled it.*); their Send still sends it as they wrote it."""
+    from autopilot_world import ticked
+
+    from chiefofstaff.autopilot import replies
+
+    store = runtime.store
+    autopilot = runtime.autopilot
+    before = store.settings()
+    await ticked(runtime)
+    await autopilot.start(None, by="home")
+    worker = await fresh_started(runtime, "Answer Alice about the deploy notes")
+    target = {"channel_id": "D0ALICE01", "thread_ts": "", "to": "Alice Chen",
+              "latest": "Alice Chen: could you look at the deploy notes?",
+              "latest_ts": "1798369851.523348"}  # fmt: skip
+    text = "Thanks, I'll get back to you on this."
+    draft = store.create_draft(worker, "slack", target, text, "Alice asks about the notes")
+    runtime.add_message(worker, "draft", text, {"draft_id": draft["id"]})
+    delay = replies.DELAY
+    replies.DELAY = 3600.0  # (Never due while the page is looked at.)
+    try:
+        queued = autopilot.queue_reply(store.session(worker), draft,
+                                       {"kind": "dm", "key": "D0ALICE01"}, [],
+                                       autopilot.ticket())  # fmt: skip
+    finally:
+        replies.DELAY = delay
+    assert queued, "queued"
+    runtime.bus.publish("draft", store.draft(draft["id"]))
+    runtime.publish_state()
+    context, page, errors = await fresh_home(browser)
+    try:
+        card = page.locator(f'#needs .card[data-id="{draft["id"]}"]')
+        line = card.locator(".autopilot-sending")
+        await expect(line).to_contain_text("Autopilot sends this for you at ")
+        await expect(line).to_contain_text("ending with 🤖")
+        cancel = line.get_by_role("button", name="Cancel")
+        tip = "Autopilot won't send it: it waits for you"
+        await expect(cancel).to_have_attribute("data-tip", tip)
+        await cancel.click()
+        await expect(page.locator(".toast", has_text="Autopilot won't send it")).to_be_visible()
+        await expect(line).to_have_count(0)
+        await expect(card.locator(".autopilot-why")).to_have_text("Set aside: you cancelled it.")
+        assert store.draft(draft["id"])["status"] == "pending", "theirs to send"
+        assert not autopilot.queued_replies()
+        await expect(card.get_by_role("button", name="Send")).to_be_visible()
+        assert not errors, errors
+    finally:
+        await context.close()
+        store.update_draft(draft["id"], status="rejected")
+        if autopilot.run() is not None:
+            await autopilot.stop(by="you", why="you pressed Stop")
+        now = store.settings()
+        store.save_settings(before)
+        await runtime.settings_changed(now, before)
+    log("a Slack reply Autopilot sends says when on its card, and Cancel leaves it to the owner")
 
 
 async def round_reads_in_order(runtime, browser, failures: list[str]):

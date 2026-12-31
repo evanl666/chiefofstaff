@@ -13,7 +13,7 @@ import time
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
-from . import threads
+from . import ingress, threads
 from .approvals import handled_why
 from .asks import REQUEST_KINDS
 from .envelope import short, wrap
@@ -166,6 +166,15 @@ MERGING = "Merging: GitHub merges its stack in the background; this card says wh
 STILL_MERGING = "GitHub is still merging its stack: see the PR. This card goes once it's merged."
 
 
+class Unsent(ValueError):  # noqa: N818  (not an error: Autopilot's reply taken back)
+    """A reply Autopilot sends, not posted after all: what its `still` said at the very moment
+    of its post (autopilot/replies.py)."""
+
+    def __init__(self, why: str):
+        super().__init__(why)
+        self.why = why
+
+
 class Drafts:
     """The owner's decisions on drafts, and what follows from them."""
 
@@ -256,10 +265,14 @@ class Drafts:
         self, draft_id: str, decision: DraftDecision, handed: dict | None = None
     ) -> dict:
         """The owner's decision on a pending draft; the caller holds draft_lock. `handed`: sent
-        for them, in the thread of a message they handed over (resolve)."""
+        for them, in the thread of a message they handed over (resolve), or by Autopilot
+        ({"autopilot": True, "still": why it may not go now, or "": autopilot/replies.py)."""
         draft = self.store.draft(draft_id)
         if draft["status"] != "pending":
             raise ValueError(handled_why(draft) or "This draft was already handled.")
+        if handed is None and draft["kind"] == "slack":
+            # Their own answer: a reply Autopilot would have sent is theirs, at once.
+            self.runtime.autopilot.owner_answered(draft)
         if draft["kind"] == "workspace":
             return await self.answer_workspace(draft, decision)
         if draft["kind"] == "command":
@@ -393,6 +406,10 @@ class Drafts:
             draft = self.store.update_draft_target(
                 draft_id, {**draft["target"], "verdict": verdict}
             )
+        if handed and (still := handed.get("still")) and (why := still()):
+            # Autopilot's reply: Stop, Pause, Cancel or the owner came first, during the reads
+            # above. Checked with nothing awaited between here and its post.
+            raise Unsent(why)
         self.store.update_draft(draft_id, status="sending", final_text=final)
         # When it began to go out: what a check after a restart reads back from (check_uncertain).
         self.store.set(f"sendingat:{draft_id}", now())
@@ -448,11 +465,12 @@ class Drafts:
         self.settle_question(draft)
         if handed:
             # Not the owner's decision: nothing is learned from it, its session was told in its
-            # tool's answer, and the owner finds it under Handled for you.
+            # tool's answer, and the owner finds it under Handled for you (Autopilot's in its
+            # record, told by Autopilot: replies.py).
             await self.settle_task(draft)
             if draft["kind"] == "github":
                 self.github_sent(draft, outcome or "")
-            else:
+            elif not handed.get("autopilot"):
                 self.handed_sent(draft, handed, outcome or "")
             return draft
         if comments_edited and (task := self.task_of(draft)):
@@ -1647,6 +1665,10 @@ class Drafts:
             draft["id"], status="rejected", outcome=f"Redo: {reason}", resolved_at=now()
         )
         self.bus.publish("draft", draft)
+        if draft["kind"] == "slack" and ingress.current() == ingress.PAGE:
+            # Typed on this conversation's card: Autopilot may repeat them there, only
+            # (autopilot/replies.py).
+            self.runtime.autopilot.said_on_card(draft, reason)
         self.runtime.learning.record(
             "draft-rejected",
             context=self.about(draft),
@@ -2342,10 +2364,18 @@ class Drafts:
             parts.append(f"from {found['from']}")
         return ", ".join(parts)
 
-    def tell_router(self, draft: dict, outcome: str, detail: str = "", display: str = ""):
+    def tell_router(
+        self,
+        draft: dict,
+        outcome: str,
+        detail: str = "",
+        display: str = "",
+        meta: dict | None = None,
+    ):
         """What became of a reply or review the owner was shown (sent, rejected, withdrawn):
         the Router hears it with its next message, so it never says it still waits. `display`:
-        the outcome as the owner reads it in the Router's chat ("Sent")."""
+        the outcome as the owner reads it in the Router's chat ("Sent"); `meta`: on its line
+        (Autopilot's reply says so: autopilot/replies.py)."""
         if draft["kind"] not in {"slack", "github", "reply"}:
             return
         try:
@@ -2361,7 +2391,7 @@ class Drafts:
             wrap("system", "draft-outcome", text, draft=draft["id"]),
             kind="notice",
             display=f"{shown}: {self.shown(draft)}"[:300],
-            meta={"session_id": draft["session_id"], "draft_id": draft["id"]},
+            meta={"session_id": draft["session_id"], "draft_id": draft["id"], **(meta or {})},
         )
 
     def shown(self, draft: dict) -> str:

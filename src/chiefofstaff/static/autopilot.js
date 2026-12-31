@@ -143,6 +143,14 @@ export function setAsideLine(...ids) {
   // (data-tip-cut, dom.js), not again where it shows whole.
   return el("div", { class: "why-line autopilot-why", text, "data-tip": text, "data-tip-cut": true });
 }
+// A Slack reply it sends for the owner two minutes after it was drafted: when, with Cancel
+// (Autopilot won't send it; the card stays theirs).
+export function sendingLine(draftId) {
+  const sending = autopilot()?.sending?.[draftId];
+  if (!sending) return null;
+  const cancel = el("button", { type: "button", class: "link quiet", text: "Cancel", title: "Autopilot won't send it: it waits for you", onclick: (event) => { event.stopPropagation(); entryAction(sending.entry, "cancel"); } });
+  return el("div", { class: "why-line autopilot-why autopilot-sending" }, `Autopilot sends this for you at ${clock(sending.at)}, ending with 🤖. `, cancel);
+}
 export const emptyWords = () => (autopilotRun() ? "Autopilot is on. Nothing needs you." : "Nothing needs you.");
 
 // An entry's words, the command they name shown as code.
@@ -213,6 +221,7 @@ function rowAction(row) {
     Change: () => entryAction(row.entry, "change"),
     Answer: () => select(HOME),
     Review: () => select(HOME),
+    Cancel: () => entryAction(row.entry, "cancel"),
   }[row.action];
   if (!act) return null;
   return el("button", { type: "button", class: "link quiet autopilot-action", text: row.action, onclick: (event) => { event.stopPropagation(); act(); } });

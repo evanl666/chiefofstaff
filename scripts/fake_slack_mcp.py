@@ -26,7 +26,9 @@ from starlette.responses import JSONResponse
 
 OWNER = "U0OWNER1"
 APP = "U0COSAPP1"  # Chief of Staff's Slack app, as Slack names it after what it sent.
-NAMES = {OWNER: "Owner", "U0ALICE1": "Alice Chen", "U0BOB001": "Bob Li"}
+NAMES = {OWNER: "Owner", "U0ALICE1": "Alice Chen", "U0BOB001": "Bob Li", "U0DEPBOT1": "deploy-bot"}
+# Apps that post with a user id, as Slack's bot users do (is_bot, a bot_id on their messages).
+BOTS = {"U0DEPBOT1": "B0DEPBOT1"}
 # The owner's own DM (only they are in it) and a private channel only they are in, as the live
 # runs against the owner's real Slack use (#cos-test).
 SELF_DM = "D0OWNSELF"
@@ -137,6 +139,12 @@ class Workspace:
         oldest = float(params.get("oldest") or 0)
         if method == "auth.test":
             return {"ok": True, "user_id": OWNER, "user": "owner"}
+        if method == "users.info":
+            user = str(params.get("user") or "")
+            if user not in NAMES:
+                return {"ok": False, "error": "user_not_found"}
+            found = {"id": user, "name": NAMES[user].split()[0].lower(), "real_name": NAMES[user]}
+            return {"ok": True, "user": found | {"is_bot": user in BOTS}}
         if method == "conversations.info":
             if channel.startswith("D"):
                 if channel not in DM_WITH:
@@ -193,6 +201,9 @@ class Workspace:
             "text": message["text"],
             "ts": message["ts"],
         }
+        if message["user"] in BOTS:
+            bot = BOTS[message["user"]]
+            found |= {"bot_id": bot, "bot_profile": {"id": bot, "name": NAMES[message["user"]]}}
         replies = self.replies(message)
         if message["thread_ts"]:
             found["thread_ts"] = message["thread_ts"]
@@ -595,7 +606,7 @@ def build_server(workspace: Workspace) -> FastMCP:
                 {
                     "result": f"User ID: {user_id}\nUsername: {name.split()[0].lower()}\n"
                     f"Display Name: \nReal Name: {name}\nTitle: \nEmail: {email(user_id)}\n"
-                    "Timezone: America/Los_Angeles\nBot: No\n"
+                    f"Timezone: America/Los_Angeles\nBot: {'Yes' if user_id in BOTS else 'No'}\n"
                 }
             )
         return f"User {user_id}: {NAMES.get(user_id, 'Unknown')}, timezone America/Los_Angeles"

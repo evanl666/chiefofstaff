@@ -29,6 +29,7 @@ from .asks import AnswerSession, AskSession, RecordSetup, clock
 from .autopilot.core import AutopilotLog
 from .autopilot.judge import ProposeAnswer
 from .autopilot.origin import CARRIED
+from .autopilot.replies import keys_in
 from .backend import shell_tasks
 from .checks import ProposeChecks
 from .decisions import AckDecision, AskDecision, RecordDecision
@@ -3043,6 +3044,9 @@ class Tools:
         if joins:
             self.runtime.teams_lite.record_part_of(task["id"], request, joins)
         self.runtime.autopilot.given(task["id"], refs)  # (Its scope, while ticked: basis.py.)
+        if slack:
+            # And its Slack replies, in the conversations it was given (autopilot/replies.py).
+            self.runtime.autopilot.given_slack(session_id, refs, [*follow, *keys_in(given)])
         if params.review:
             self.store.set(f"reviewreq:{task['id']}", "1")
         if context_from:
@@ -3413,6 +3417,12 @@ class Tools:
         if self.runtime.special(target):
             raise ValueError("That is Chief of Staff's own helper, not a worker to give work to.")
         self.runtime.check_follow(target, [threads.normalize(key) for key in params.follow])
+        if target["role"] == SLACK or target["slack"]:
+            # The owner's own words, passed on with a conversation's key (in follow, or in the
+            # Router's own words): Autopilot may repeat them in this session's Slack replies
+            # there, and only there (autopilot/replies.py).
+            keys = [threads.normalize(key) for key in params.follow] + keys_in(given)
+            self.runtime.autopilot.given_slack(target["id"], refs, keys)
         if (
             params.task in {"new", "continue"}
             and target["role"] == WORKER
@@ -6777,18 +6787,30 @@ class Tools:
             draft = self.store.draft(draft["id"])
             if held:
                 draft = self.store.update_draft(draft["id"], outcome=f"Not sent for you: {held}.")
+        # While Autopilot is on: sent for the owner two minutes from now, unless they cancel it,
+        # when it says only what they said (autopilot/replies.py); else theirs, as before.
+        sending = None if handed else await self.runtime.autopilot.slack_reply(row, draft)
         self.bus.publish("draft", draft)
         self.runtime.alert(
             params.note or params.text,
             session_id=caller,
             needs_action=True,
-            title="Slack reply to approve",
+            title=f"Autopilot replies for you at {clock(sending['at'])}"
+            if sending
+            else "Slack reply to approve",
             draft_id=draft["id"],
         )
         result = (
             f"Draft {draft['id']} is waiting for the owner's approval. You will be told if "
             "they edit or reject it. Do not send it any other way."
         )
+        if sending:
+            result = (
+                f"Draft {draft['id']} is on the owner's card: Autopilot sends it for the owner at "
+                f"{clock(sending['at'])}, two minutes from now, ending with \U0001f916, unless "
+                "they cancel it or answer it first. You will be told what becomes of it. Do not "
+                "send it any other way."
+            )
         if held:
             result += f" It was not sent at once for the owner: {held}."
         if place["thread_ts"] != params.thread_ts:

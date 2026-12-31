@@ -3,7 +3,8 @@ ends, stored with its message (the same in every tab), drawn by the daily summar
 
 What it did and left, in a few groups (P1: *Done*, *Decided for you*, *Waiting for you*; since
 0.1.80 *Allowed once*: each command it allowed, its worker and why its card asked; since 0.1.81
-*Followed up*: each time it told a worker to go on, with the steps it added), one line each
+*Followed up*: each time it told a worker to go on, with the steps it added; *Replied on
+Slack*: each reply it sent for the owner, where), one line each
 with one action, under each answer or acceptance one quiet *then:* line with what its worker did
 next; the credits it spent; one line on how workers ran (as the owner's setting for workers has
 them). A daily summary or a Focus summary due during the run is folded into it:
@@ -27,13 +28,15 @@ GROUPS = (
     ("Decided for you", ("answered", "decided")),
     ("Allowed once", ("allowed",)),
     ("Followed up", (FOLLOWED,)),
+    ("Replied on Slack", ("replied",)),
     ("Waiting for you", ("parked", "not-done")),
 )
-ACTION = {"accepted": "Undo", "decided": "Change", "parked": "Answer", "not-done": "Review"}
+ACTION = {"accepted": "Undo", "decided": "Change", "parked": "Answer", "not-done": "Review",
+          "replying": "Cancel"}  # fmt: skip
 # What a withdrawal gives back to the owner (Logbook.give_back; an Allow once taken back as it
-# stopped: permissions.take_back_oks): their question or card again; a follow-up only where it
-# answered one (gives_back).
-GIVEN_BACK = ("answered", "decided", "allowed", FOLLOWED)
+# stopped: permissions.take_back_oks; a Slack reply it didn't send: replies.py): their question
+# or card again; a follow-up only where it answered one (gives_back).
+GIVEN_BACK = ("answered", "decided", "allowed", FOLLOWED, "replying")
 # Rows a group shows before *View all*.
 SHOWN = 3
 
@@ -82,7 +85,7 @@ def still_waits(autopilot: Autopilot, entry: dict) -> bool:
         draft = store.one("SELECT session_id, kind, status FROM drafts WHERE id=?", (ref,))
         if not draft:
             return False
-        if draft["kind"] in {"decision", "command"}:
+        if draft["kind"] in {"decision", "command", "slack"}:
             return draft["status"] == "pending"
         # A question card answered for its turn: it waits as a question under Needs you.
         return bool(store.get(f"ownerq:{draft['session_id']}:{entry.get('task_id') or ''}"))
@@ -106,7 +109,11 @@ def withdrawn_of(entries: list[dict]) -> dict[str, str]:
 
 def action_of(autopilot: Autopilot, entry: dict) -> str:
     """What its row offers: Undo only while the task holds the result it accepted (the owner's
-    later acceptance, a later result, is never undone from here)."""
+    later acceptance, a later result, is never undone from here); Cancel while a Slack reply
+    waits to go out or is being sent."""
+    if entry["kind"] == "replying":
+        waiting = any(item["entry"] == entry["id"] for item in autopilot.pending_replies())
+        return "Cancel" if waiting else ""
     if entry["kind"] == "accepted":
         task = autopilot.runtime.tasks.find(entry["task_id"]) if entry["task_id"] else None
         if not task or autopilot.accepted_entry(task) != entry["id"]:
@@ -151,6 +158,9 @@ def card(autopilot: Autopilot, run: dict) -> tuple[str, dict[str, Any]]:
                 if entry["kind"] == "allowed" and payload.get("named"):
                     worker = payload.get("worker") or "its worker"
                     text = f"`{payload['named']}` for “{worker}”: {withdrawn[entry['id']]}"
+                if entry["kind"] == "replying":
+                    where = payload.get("where") or "your Slack reply"
+                    text = f"{where[:1].upper()}{where[1:]}: {withdrawn[entry['id']]}"
             elif name == "Waiting for you":
                 text = text.removeprefix("Set aside ")
             rows.append({
