@@ -74,7 +74,9 @@ steering) against every adapter.
 
 Every ask of the owner (a decision card, a question, a blocked report, a note of the Router's)
 is filed under its subject, the one choice it is about (`ledger.py`). Sameness is decided by
-code from topic words, with no model call. Asks within one request or worker join; across
+code, with no model call: from what each ask names (`named.py`: a command, a file, a PR, a
+version, a day…) and its topic words. Every path that joins asks or reuses an answer goes through
+it, and when unsure the asks stay two. Asks within one request or worker join; across
 requests they are offered for *Merge*. Any answer settles the subject: every worker that asked
 gets it, once. Decisions are kept with the tasks that rely on them (`decisions.py`,
 `task_decisions`); changing one tells those tasks and reopens finished work that relied on it.

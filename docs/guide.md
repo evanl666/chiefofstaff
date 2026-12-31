@@ -148,7 +148,8 @@ Workers ask instead of guessing. A **decision card** says what to decide and why
 and what each means, and a recommendation; pick one or write your own.
 
 - **One choice, asked once.** Within one request, workers that hit the same choice share one
-  card, and your one answer reaches all of them, even mid-turn. Across requests, a card says
+  card, and your one answer reaches all of them, even mid-turn. A question about another command,
+  file, PR or version is a card of its own, whatever its options. Across requests, a card says
   *Possibly the same as “…”* and *Merge* joins them.
 - **Decisions are kept** with the tasks that rely on them. Tell the Router "change of plan: limit
   login attempts per IP address only" and every affected worker hears it, finished work that

@@ -976,7 +976,9 @@ once). The rows of *Prepared for you* and *Tasks* hold off a click the same way.
   one or write your own. Workers that hit the same question share the card, and one answer
   reaches all of them at once, even mid-turn. A worker that asks again in other words updates its
   card (*updated 10:42*). Answering in the worker's chat, or with *Reply* on its task, answers
-  its card too (a question back, "what does B change?", doesn't). A card whose task is cancelled
+  its card too (a question back, "what does B change?", doesn't; with several of its cards open,
+  one your words don't point to stays: say *npm test: allow once*, or *yes to both*). A card whose
+  task is cancelled
   or fails leaves, and its worker is told; one asked with a result stays when you accept that
   result, until you answer or dismiss it. A closed worker leaves its card, and reopened, waits on
   it again.
@@ -1089,8 +1091,17 @@ its *subject*, the choice it is about. Sameness is decided by Chief of Staff, no
 no model call: two asks are the same when they share most of their telling words (numbers such as
 *1.11* whole; Chinese by character pairs) and neither asks something the other doesn't. "Which
 port should the API server use?" and "…the metrics server…" are two choices, as are staging and
-prod; when unsure, it asks. Two teammates who each waited for the other and then both ask you ask
-one choice.
+prod. Two teammates who each waited for the other and then both ask you ask one choice.
+
+**What an ask names tells it apart**, in English and Chinese, also when the options are the same
+(since 0.1.82): for example a command (between backticks, after "run", or one that starts as a
+common tool does: `git push …`), a file or folder, a branch or repository, a PR or issue, a link,
+an @name, a #channel, a version, an amount, or a date or time. "Run `npm test`?" and "Run
+`npm publish`?" are two choices, and so may be "Merge the PR?" and "Merge PR 13?" (only one says
+which). The same name written another way is the same: backticks or none, other spacing or quotes
+in a command, *PR 12*, *#12* or its link, *v22* or *22*, *May 3* or *3 May*. It reads words, not
+meaning: when it can't tell, you see a second card rather than an answer you gave to something
+else.
 
 - **Within one request** (a team's workers) **or one worker's tasks**, asks of one choice are one
   card: *Asked by 2 workers + the Router: one answer reaches them all*, with each ask folded in
@@ -1116,7 +1127,8 @@ of that choice is answered where it was asked, each worker hears it once, and th
   reaches their workers too.
 
 **Asked again.** A worker that asks a choice you decided (in its request, or for its own task)
-gets your decision back, not a card; it asks again only to have you reconsider, saying why. A
+gets your decision back, not a card, with the question you answered and how to ask its own if it
+is another one; it asks again only to have you reconsider, saying why. A
 worker whose open tasks rely on a decision it wasn't told reads *Decisions in force for your
 tasks* once, with its next message. A worker that asks before reading your answer (or a newer
 message about its task) gets that instead, noted under *Handled for you*. A worker's open
