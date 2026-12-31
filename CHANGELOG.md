@@ -55,6 +55,22 @@
   busy machine for example, a file the command wrote could be left out of the task's changes (*not
   counted*), and one you saved meanwhile counted as its. It is now the time Copilot or Codex says
   it ran, or when an agent's word that gives none arrived.
+- **An *Ask first* card names what runs its command as root.** Each said "running a command with
+  sudo", for `dzdo …`, `printf 'doas …' | bash` and osascript's administrator privileges too. It
+  now names the program the line uses ("running a command as root or another user, with doas"), or
+  none where it can't tell. What waits is unchanged (page QA's HC35-L2).
+- **A card says how a look-alike name is read.** `sudo` spelled with a long s (`ſudo true`) draws
+  like "fudo" in most fonts, under a reason that says sudo. Such a card adds a line, for example
+  "“ſudo” is read as sudo." Others are as before (page QA's HC38-L1).
+- **What Autopilot did reads better on a phone.** In *While you were away* each row's mark, words
+  and button share a line at 390 px, as on a wide screen, and a command shows as code rather than
+  in backticks, in the Autopilot record and a worker's chat too; there, Autopilot's lines wrap
+  rather than being cut (page QA's HC36-I3 and HC34-L3).
+- **The floor's summaries name what is the worker's own.** Settings' line and the README said that
+  pushing to `main` and deleting wait for you; what waits is a push to `main` of a repository the
+  worker didn't create, and deleting a repository, a release or someone else's branch, for example.
+  The README also says that with *Ask before changing things* a merge waits, and its Chinese
+  version reads more naturally.
 
 ## 0.1.82 (2026-12-31)
 

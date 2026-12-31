@@ -76,14 +76,15 @@ too. The browser opens by itself.
    Stepping away? Switch on *Autopilot*: it answers only from what you already said, and accepts
    a result only after re-running its checks itself, offline.
 6. **What needs you waits for one click.** Workers do ordinary GitHub work as you at once (PRs,
-   merging them too, CI, issues, a private repository); approving a PR, a comment or reply as you,
-   pushing to `main`, force-pushing or deleting someone else's work, going public, publishing a
-   package, deleting your home folder and security settings wait on a card for your *Allow once*
-   (or a bare yes in that worker's chat), as the floor reads a line: code fed to a shell in a way
-   it doesn't see, or your home folder by some other names, may run (see
-   [Known limits](SECURITY.md#known-limits)). Slack replies and PR reviews it drafts go out when
-   you say so. The floor is enforced, not requested, on every agent, and refuses the known ways
-   of printing your credentials, as it reads a line.
+   merging them too, CI, issues, a private repository; with *Ask before changing things*, some of
+   it, such as a merge, waits for you); approving a PR, a comment or reply as you, pushing to
+   `main` of a repository they didn't create, force-pushing or deleting someone else's branch,
+   deleting a repository or release, going public, publishing a package, deleting your home folder
+   and security settings wait on a card for your *Allow once* (or a bare yes in that worker's
+   chat), as the floor reads a line: code fed to a shell in a way it doesn't see, or your home
+   folder by some other names, may run (see [Known limits](SECURITY.md#known-limits)). Slack
+   replies and PR reviews it drafts go out when you say so. The floor is enforced, not requested,
+   on every agent, and refuses the known ways of printing your credentials, as it reads a line.
 7. **Share a report offline.** Review what looks private, then copy a self-contained link or
    download an HTML file. Nothing is uploaded; anyone holding a copy can keep it.
 8. **The basics.** Copilot CLI, Codex CLI and Claude Code, mixed per task on the plans you
@@ -217,13 +218,14 @@ shows the Copilot credits each task used, and Usage every agent's.
 
 **Can it post or merge as me?** It merges, yes: a worker opens, edits and closes PRs and issues as
 you, and merges any PR its task needs merged as your branch protection allows (one that needs your
-approval waits for it; `--admin` overrides that where your account may). Approving a PR, a comment,
-reply or review as you, deleting, going public or pushing to `main` waits for your *Allow once* on
-its card, or a bare yes in its chat, as the floor reads a line (see
-[Known limits](SECURITY.md#known-limits)). A Slack reply or a review it drafts goes out when you OK
-it on its card, and Autopilot never sends anything in your name. One OK you give by gesture:
-reacting 🤖 to a Slack message lets it talk with you in that thread, as you (it says it's on it, asks
-you there, and posts the outcome).
+approval waits for it; `--admin` overrides that where your account may); with *Ask before changing
+things*, some of that, such as a merge, waits for you. Approving a PR, a comment, reply or review as
+you, going public, pushing to `main` of a repository it didn't create, or deleting a repository, a
+release or someone else's branch waits for your *Allow once* on its card, or a bare yes in its chat,
+as the floor reads a line (see [Known limits](SECURITY.md#known-limits)). A Slack reply or a review
+it drafts goes out when you OK it on its card, and Autopilot never sends anything in your name. One
+OK you give by gesture: reacting 🤖 to a Slack message lets it talk with you in that thread, as you
+(it says it's on it, asks you there, and posts the outcome).
 
 **Do I need all three agents?** No. One is enough, any of them. Add more in Settings → Agents &
 models, and pick one for a task by typing `@codex` or `@claude`.

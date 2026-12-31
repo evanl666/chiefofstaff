@@ -999,7 +999,8 @@ async def test_the_settings_line_on_yolo_says_what_holds_either_way(harness):
     )
     assert found and found.group(1) == (
         "When they act on their own, ordinary GitHub work runs at once, merging PRs too; either "
-        "way, approving a PR, a comment or reply as you, pushing to main, force-pushing someone "
-        "else's branch, deleting, going public and security settings wait for your OK on a card, "
-        "as far as the floor can read the command."
+        "way, approving a PR, a comment or reply as you, pushing to main of a repository they "
+        "didn't create, force-pushing or deleting someone else's branch, deleting a repository or "
+        "release, going public and security settings wait for your OK on a card, as far as the "
+        "floor can read the command."
     ), found and found.group(1)
