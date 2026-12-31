@@ -348,6 +348,14 @@ function inline(text, keyed = false) {
 export const inlineHtml = (text) => inline(withoutBidi(text));
 // Only its `code`, for words inside a button (a link there would be a link in a button).
 export const codeHtml = (text) => escapeHtml(withoutBidi(text)).replace(/`([^`\n]+)`/g, "<code>$1</code>");
+// A line that names commands in backticks, in parts: words, code, words… (every second one code).
+// Whole, as one part, where its backticks don't pair up plainly (a command with its own), so that
+// none of a command goes missing.
+const CODE_SPAN = /(?<![^\s(“])`([^\s`](?:[^`]*[^\s`])?)`(?![^\s.,;:)”])/g;
+export function codeParts(text) {
+  const spans = text.match(CODE_SPAN) || [];
+  return spans.length * 2 === text.split("`").length - 1 ? text.split(CODE_SPAN) : [text];
+}
 // Any info string ("python", "c#", "objective-c", "shell title=x"), not a backtick in it.
 const FENCE = /^\s*(```+|~~~+)[^`]*$/;
 const HEADING = /^\s*(#{1,6})\s+(.*)$/;

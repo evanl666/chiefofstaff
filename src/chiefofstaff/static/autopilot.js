@@ -3,7 +3,7 @@
 // is unticked (the snapshot has no `autopilot` then), nor the record before the first run.
 
 import { $, api, el, keepFold, moreMenu, toast } from "./dom.js";
-import { clock } from "./text.js";
+import { clock, codeParts } from "./text.js";
 import { HOME, noteView, ownChange, state } from "./state.js";
 import { select, setLayout } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
@@ -145,12 +145,15 @@ export function setAsideLine(...ids) {
 }
 export const emptyWords = () => (autopilotRun() ? "Autopilot is on. Nothing needs you." : "Nothing needs you.");
 
+// An entry's words, the command they name shown as code.
+const entryWords = (text) => codeParts(text).map((part, index) => (index % 2 ? el("code", { text: part }) : part));
+
 // A line in a chat that is Autopilot's (an answer it gave, its on line): marked as its own (the
 // mark is its name: "Autopilot answered: …" reads [Autopilot] answered: …), with its entry, or
 // Stop while it is on.
 export function autopilotNotice(meta, text) {
   const mark = el("span", { class: "autopilot-mark", text: "Autopilot" });
-  const said = el("span", { class: "autopilot-said" }, mark, ` ${/^Autopilot [a-z]/.test(text) ? text.slice("Autopilot ".length) : text}`);
+  const said = el("span", { class: "autopilot-said" }, mark, " ", ...entryWords(/^Autopilot [a-z]/.test(text) ? text.slice("Autopilot ".length) : text));
   const { entry, run } = meta.autopilot || {};
   if (entry) {
     return [said, el("button", { type: "button", class: "link quiet", text: "Why", title: "Its entry in the Autopilot record", onclick: (event) => { event.stopPropagation(); showRecord({ entry, run }); } })];
@@ -187,7 +190,7 @@ export function summaryCard(summary, at) {
         el(
           "div",
           { class: "autopilot-row" },
-          el("button", { type: "button", class: "autopilot-what", text: row.undone ? `${row.text} (undone)` : row.text, title: "Its entry in the Autopilot record", onclick: () => showRecord({ run: summary.run, entry: row.entry }) }),
+          el("button", { type: "button", class: "autopilot-what", title: "Its entry in the Autopilot record", onclick: () => showRecord({ run: summary.run, entry: row.entry }) }, ...entryWords(row.undone ? `${row.text} (undone)` : row.text)),
           row.then ? el("div", { class: "autopilot-then", text: `then: ${row.then}` }) : null,
         ),
         rowAction(row),
@@ -373,7 +376,7 @@ function actionRow(row) {
     "button",
     { type: "button", class: "autopilot-line", "aria-expanded": String(unfolded), "aria-label": `${clock(row.at)}: ${words}`, onclick: () => { if (unfolded) view.unfolded.delete(row.id); else view.unfolded.add(row.id); renderRecord(); } },
     el("time", { text: clock(row.at) }),
-    el("span", { class: "autopilot-text", text: words }),
+    el("span", { class: "autopilot-text" }, ...entryWords(words)),
   );
   const item = el("li", { class: `autopilot-item${row.unverified ? " unverified" : ""}`, "data-entry": row.id }, el("div", { class: "autopilot-head" }, toggle, rowAction({ ...row, entry: row.id })));
   for (const then of row.then) item.append(el("div", { class: "autopilot-then", text: `then: ${then}` }));

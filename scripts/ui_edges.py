@@ -19547,8 +19547,26 @@ async def round_autopilot(runtime, browser, failures: list[str]):
                 options=[{"choice": "Postgres"}, {"choice": "Redis"}], choice="Postgres",
                 basis=basis, askers=first["target"]["askers"])  # fmt: skip
     runtime.store.update_draft(first["id"], status="answered", outcome="Decided by Autopilot")
+    command = "gh label delete stale --yes -R acme/api"
+    book.append(run_id, "allowed", f"Allowed once for “Pick the cache store”: `{command}`")
     await runtime.autopilot.stop(by="you", why="UI check")
     await settle(runtime)
+    # Its card on a phone (0.1.83, HC36-I3): each row's mark, words and button on one line, a
+    # command as code, nothing wider than the card.
+    phone = await browser.new_context(viewport={"width": 390, "height": 844})
+    narrow = await phone.new_page()
+    narrow.on("pageerror", lambda error: failures.append(str(error)))
+    await narrow.goto(f"{BASE}/#token={TOKEN}")
+    away = narrow.locator(".card.autopilot-summary", has_text="Pick the cache store").last
+    await expect(away.locator(".autopilot-what code")).to_have_text(command)
+    placed = await away.locator("li").evaluate_all(
+        """rows => rows.map((row) => ({ wide: row.scrollWidth - row.clientWidth,
+          tops: [...row.children].map((part) => Math.round(part.getBoundingClientRect().top)) }))"""
+    )
+    for row in placed:
+        assert row["wide"] <= 0 and max(row["tops"]) - min(row["tops"]) <= 2, placed
+    await away.screenshot(path=shots / "away-390.png")
+    await phone.close()
     await call_tool(
         runtime, "ask_decision", asker["session_id"], question="Cache store: Postgres or Redis?",
         options=[{"choice": "Postgres", "effect": "One database to run"},

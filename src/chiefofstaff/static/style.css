@@ -2931,8 +2931,9 @@ ul.memory.shared-links li.confirming .confirm p { margin: 0; flex: 1 1 280px; li
 .autopilot-row { flex: 1 1 auto; min-width: 0; }
 .autopilot-what {
   display: block; width: 100%; padding: 2px 0; background: none; color: var(--text); font-weight: 400;
-  text-align: left; line-height: 20px; border-radius: 4px;
+  text-align: left; line-height: 20px; border-radius: 4px; overflow-wrap: anywhere;
 }
+:is(.autopilot-what, .autopilot-text, .autopilot-said) code { font: 0.92em var(--mono); background: var(--bubble); padding: 0 4px; border-radius: 4px; }
 .autopilot-what:not(:disabled):hover { color: var(--accent); opacity: 1; }
 .autopilot-then { color: var(--muted); font-size: var(--small); line-height: 18px; overflow-wrap: anywhere; }
 .autopilot-action { flex: none; line-height: 24px; }
@@ -2981,8 +2982,7 @@ ul.memory.shared-links li.confirming .confirm p { margin: 0; flex: 1 1 280px; li
   .autopilot-line { flex-wrap: wrap; }
   .autopilot-head { flex-wrap: wrap; }
   .autopilot-head > .autopilot-action { margin-left: 12px; }
-  .autopilot-group li { flex-wrap: wrap; }
-  .autopilot-group .autopilot-action { margin-left: 22px; }
+  .line.notice.autopilot-notice .autopilot-said { white-space: normal; overflow-wrap: anywhere; }
 }
 @media (prefers-reduced-motion: reduce) {
   .autopilot-run > summary::before { transition: none; }

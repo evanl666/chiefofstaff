@@ -48,6 +48,29 @@ def run_js(body: str, *flags: str):
     return json.loads(done.stdout.strip().splitlines()[-1])
 
 
+def test_a_command_named_in_a_line_shows_as_code_and_loses_none_of_its_own_backticks():
+    """HC36-I3: "While you were away" showed a command's backticks as they are. In pairs, what
+    they hold is code; a command with backticks of its own (`echo `date``) stays as written."""
+    lines = [
+        "`gh pr close 9` for “Ship”: only you can allow that",
+        "Allowed once for “Ship”: `gh label delete x` · `gh label delete`: deleting a label",
+        "Accepted “Fix the login test”: its checks pass",
+        "`echo `date`` for “Ship”: only you can allow that",
+        '`x="`date`"` for “Ship”: only you can allow that',
+        "`a `b` c` for “Ship”",
+        "`a`b`c` for “Ship”",
+        "one ` alone",
+    ]
+    found = run_js(f"return {json.dumps(lines)}.map((line) => t.codeParts(line));")
+    assert found[:3] == [
+        ["", "gh pr close 9", " for “Ship”: only you can allow that"],
+        ["Allowed once for “Ship”: ", "gh label delete x", " · ", "gh label delete",
+         ": deleting a label"],
+        ["Accepted “Fix the login test”: its checks pass"],
+    ]  # fmt: skip
+    assert found[3:] == [[line] for line in lines[3:]]
+
+
 def test_an_agent_typed_in_one_go_is_picked_but_never_a_workers_name():
     """QA U8 (0.1.61): "@claude compare two date libraries" typed in one go, never picked from
     @'s list, went as text with no agent. Typed so (start, middle, before punctuation, any case,
