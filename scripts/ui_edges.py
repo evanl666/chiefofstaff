@@ -6972,6 +6972,7 @@ async def main():
                           round_autopilot_checks_a_result, round_aside_reason_on_its_row,
                           round_left_reason_goes_with_its_result,
                           round_autopilot_menu_says_its_time,
+                          round_autopilot_follows_up,
                           round_autopilot_sends_a_slack_reply,
                           round_reads_in_order,
                           round_own_changes_kept,
@@ -21453,8 +21454,140 @@ async def round_autopilot_menu_says_its_time(runtime, browser, failures: list[st
     log("Home's Autopilot menu says the time its run will have: after a save, as time passes")
 
 
+async def four_ways(browser, name: str, shows: str, open_it=None):
+    """What a round shows, at 1280 and 390 px, light and dark: `shows` in sight and inside the
+    screen (opened by `open_it`, given the page, where it isn't on Home), each a screenshot."""
+    for width, height in ((1280, 1000), (390, 844)):
+        for scheme in ("light", "dark"):
+            context = await browser.new_context(
+                viewport={"width": width, "height": height}, color_scheme=scheme
+            )
+            try:
+                page = await context.new_page()
+                await page.goto(f"{BASE}/#token={TOKEN}")
+                await expect(page.locator("#application")).to_be_visible(timeout=15000)
+                if open_it:
+                    await open_it(page)
+                elif width == 390:
+                    await page.locator("#home-tabs [data-tab=needs]").click()
+                found = page.locator(shows).first
+                await found.scroll_into_view_if_needed()
+                await expect(found).to_be_visible()
+                box = await found.bounding_box()
+                assert box and box["x"] >= 0 and box["x"] + box["width"] <= width + 1, (name, box)
+                await page.screenshot(path=SHOTS / f"{name}-{width}-{scheme}.png")
+            finally:
+                await context.close()
+
+
+async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
+    """0.1.82: Autopilot tells a worker to go on (its line in the chat, with *Why*: why, and the
+    owner's words its step was learned from); one it withdrew says why on its row in the record
+    and in the copy, and isn't among the run's actions; a worker it left to the owner is a card
+    under Needs you saying why; Stop's toast names a follow-up as one."""
+    from autopilot_world import ticked
+
+    from chiefofstaff import ingress
+    from chiefofstaff.autopilot import followups
+
+    store, autopilot = runtime.store, runtime.autopilot
+    before = store.settings()
+    await ticked(runtime)
+    await autopilot.start(None, by="home")
+    told = await fresh_started(runtime, "Convert the config files")
+    held = await fresh_started(runtime, "Tidy the changelog")
+    kept = await fresh_started(runtime, "Speed up the export")
+    left = await fresh_started(runtime, "Clean up the users store")
+    earlier = await fresh_started(runtime, "Earlier work of theirs")
+    with ingress.through(ingress.PAGE):
+        for words in ("Run the tests.", "Looks good, run the tests again."):
+            await runtime.owner_send(earlier, words)
+    store.execute(
+        "INSERT INTO commands(session_id, call_id, command, kind, exit_code, started_at) "
+        "VALUES (?,?,?,?,?,?)",
+        (told, "c-follow", "git commit -am 'Part one'", "", 0, datetime.now(UTC).isoformat()),
+    )
+    wants, run = runtime.workers.wants_slot, autopilot.run()
+
+    def follow(session: str):
+        row = store.session(session)
+        task = runtime.tasks.current(session)
+        return autopilot.follow_up(row, task, "idle", autopilot.reading(row, task),
+                                   autopilot.ticket())  # fmt: skip
+
+    try:
+        assert follow(told)
+        await autopilot.dispatch()
+        runtime.workers.wants_slot = lambda row: True  # Held: the owner's work first.
+        assert follow(held) and follow(kept)
+        [item, _] = autopilot.book.outbox("queued")
+        autopilot.book.withdraw_item(item, followups.GONE)
+        words = "Part one is done. Next I'll drop the users table and recreate it."
+        runtime.add_message(left, "assistant", words)
+        why = f"{followups.RISKY} (\u201cdrop the users table\u201d)"
+        autopilot.leave(run, store.session(left), runtime.tasks.current(left), why)
+        runtime.publish_state()
+        await settle(runtime)
+        context, page, errors = await fresh_home(browser)
+        try:
+            card = page.locator("#needs .card", has_text="drop the users table")
+            await expect(card.first).to_contain_text("Set aside: its next step may need your OK")
+
+            async def record(page):
+                await page.evaluate("location.hash = ''")
+                await page.evaluate("import('/static/autopilot.js').then((m) => m.showRecord({}))")
+                await expect(page.locator(".autopilot-item").first).to_be_visible()
+
+            async def chat(page):
+                await page.evaluate(
+                    "(id) => import('/static/session.js').then((m) => m.select(id))", told
+                )
+                await expect(page.locator(".autopilot-mark").first).to_be_visible()
+
+            await record(page)
+            rows = page.locator(".autopilot-item")
+            withdrawn = rows.filter(has_text="Tidy the changelog")
+            await expect(withdrawn).to_contain_text("(withdrawn)")
+            await expect(withdrawn.locator(".autopilot-then")).to_have_text(followups.GONE)
+            line = rows.filter(has_text="Convert the config files")
+            await line.locator(".autopilot-line").click()
+            detail = page.locator(".autopilot-detail")
+            await expect(detail).to_contain_text("Because you said")
+            await expect(detail).to_contain_text("Looks good, run the tests again.")
+            await expect(detail).to_contain_text(followups.BECAUSE["idle"])
+            await expect(page.locator(".autopilot-run summary").first).to_contain_text("2 actions")
+            assert not errors, errors
+        finally:
+            await context.close()
+        await four_ways(browser, "autopilot-left-to-you",
+                        '#needs .card:has-text("drop the users table")')  # fmt: skip
+        await four_ways(browser, "autopilot-record-withdrawn",
+                        '.autopilot-item:has-text("Tidy the changelog")', record)  # fmt: skip
+        await four_ways(browser, "autopilot-followed-up", ".autopilot-mark", chat)
+        said = (await autopilot.stop(by="you", why="you pressed Stop"))["said"]
+        assert "1 follow-up not yet sent withdrawn" in said and "answer" not in said, said
+    finally:
+        runtime.workers.wants_slot = wants
+        if autopilot.run() is not None:
+            await autopilot.stop(by="you", why="you pressed Stop")
+        now = store.settings()
+        store.save_settings(before)
+        await runtime.settings_changed(now, before)
+        for session in (told, held, kept, left, earlier):
+            await runtime.workers.close(session)
+
+    async def line(page):
+        await page.evaluate(
+            "import('/static/settings.js').then((m) => m.openSettings('autopilot'))"
+        )
+        await expect(page.locator("#autopilot-help")).to_contain_text("keeps them going")
+
+    await four_ways(browser, "autopilot-settings-line", "#autopilot-line", line)
+    log("a follow-up says why and whose words; one withdrawn, why; one left, on its card")
+
+
 async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[str]):
-    """0.1.81, the owner's choice slack=dms_mentions: while Autopilot is on, a Slack reply it will
+    """0.1.82, the owner's choice slack=dms_mentions: while Autopilot is on, a Slack reply it will
     send for them shows on its card under Needs you when it goes (*Autopilot sends this for you at
     3:42 PM, ending with 🤖*) with Cancel; Cancel keeps it from going, and the card is theirs,
     saying so (*Set aside: you cancelled it.*); their Send still sends it as they wrote it."""
@@ -21478,8 +21611,10 @@ async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[s
     replies.DELAY = 3600.0  # (Never due while the page is looked at.)
     try:
         queued = autopilot.queue_reply(store.session(worker), draft,
-                                       {"kind": "dm", "key": "D0ALICE01"}, [],
-                                       autopilot.ticket())  # fmt: skip
+                                       {"kind": "dm", "key": "D0ALICE01",
+                                        "names": frozenset({"Alice Chen"}),
+                                        "newest": {"ts": target["latest_ts"], "text": "notes?"}},
+                                       [], autopilot.ticket())  # fmt: skip
     finally:
         replies.DELAY = delay
     assert queued, "queued"
@@ -21494,6 +21629,7 @@ async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[s
         cancel = line.get_by_role("button", name="Cancel")
         tip = "Autopilot won't send it: it waits for you"
         await expect(cancel).to_have_attribute("data-tip", tip)
+        await four_ways(browser, "autopilot-slack-reply", "#needs .card .autopilot-sending")
         await cancel.click()
         await expect(page.locator(".toast", has_text="Autopilot won't send it")).to_be_visible()
         await expect(line).to_have_count(0)
