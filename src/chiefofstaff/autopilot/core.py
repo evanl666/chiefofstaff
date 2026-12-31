@@ -228,6 +228,23 @@ def said_receipts(done: dict) -> str:
     return ", ".join(parts) or "nothing more"
 
 
+def withdrawn_words(items: list[dict]) -> list[str]:
+    """What Stop took back before it went out, by what it was, as its toast says it."""
+    counts = {"answer": 0, "follow-up": 0, "Slack reply": 0}
+    for item in items:
+        if item["kind"] == KIND:
+            counts["Slack reply"] += 1
+        elif item["kind"] == "worker":  # (Not a note to the Router, nor a card.)
+            counts["follow-up" if (item.get("payload") or {}).get("followup") else "answer"] += 1
+    many = {"answer": "answers", "follow-up": "follow-ups", "Slack reply": "Slack replies"}
+    return [
+        f"{count} {what if count == 1 else many[what]} not yet "
+        f"{'delivered' if what == 'answer' else 'sent'} withdrawn"
+        for what, count in counts.items()
+        if count
+    ]
+
+
 class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
     """The switch and its runs, the outbox, and the hooks (inert while the line is unticked)."""
 
@@ -437,9 +454,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
             )
         if turns:
             parts.append(f"{turns} turn{'s' if turns != 1 else ''} it had continued stopped")
-        if withdrawn:
-            count = len(withdrawn)
-            parts.append(f"{count} answer{'s' if count != 1 else ''} not yet delivered withdrawn")
+        parts += withdrawn_words(withdrawn)
         if taken:
             count = len(taken)
             parts.append(

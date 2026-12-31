@@ -2014,7 +2014,7 @@ function showAutopilotLine() {
 }
 function autopilotWords() {
   const form = $("#settings-form");
-  if (!form.autopilot.checked) return "Answers your workers from what you said, and accepts results it checked itself, while it's on.";
+  if (!form.autopilot.checked) return "While it's on, it answers your workers from what you said, keeps them going, accepts results it checked itself, and sends short Slack replies you can cancel.";
   const settings = state.snapshot.settings;
   const credits = form.autopilot_credits ? Number(form.autopilot_credits.value || 0) : settings.autopilot_credits ?? 100;
   const run = autopilotRun();

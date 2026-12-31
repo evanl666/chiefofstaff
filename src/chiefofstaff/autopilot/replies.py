@@ -758,7 +758,7 @@ class Replies:
                 f"Queued {shown} to send for you at {when}: \u201c{draft['text']}{ROBOT}\u201d",
                 state=QUEUED, subject=f"card:{draft['id']}",
                 task_id=draft["target"].get("task_id") or "",
-                why={"rule": "slack", "place": place["kind"], "basis": cited},
+                why=why_sent(place, cited),
                 payload={"text": draft["text"], "label": ROBOT, "where": shown,
                          "place": place["key"], "session_id": row["id"], "due": at},
             )  # fmt: skip
@@ -962,7 +962,7 @@ class Replies:
             f"\u201c{sent['final_text'] or sent['text']}\u201d",
             of=item["entry"], subject=f"card:{draft['id']}",
             task_id=draft["target"].get("task_id") or "",
-            why={"rule": "slack", "place": place["kind"], "basis": cited},
+            why=why_sent(place, cited),
             payload={"text": sent["final_text"], "outcome": sent["outcome"]},
         )  # fmt: skip
         self.told_sent(sent, replied)
@@ -1136,6 +1136,17 @@ class Replies:
             payload = item["payload"]
             found[payload["draft"]] = {"at": payload["at"], "entry": item["entry"]}
         return found
+
+
+def why_sent(place: dict, cited: list[dict]) -> dict:
+    """What a reply's entry says of why (*Why*): the owner's words it repeats, or that it has
+    none to repeat."""
+    reason = (
+        "it says only what you said there"
+        if cited
+        else "it only greets or thanks them, or says you'll get back to them"
+    )
+    return {"rule": "slack", "place": place["kind"], "basis": cited, "reason": reason}
 
 
 def environment() -> list[str]:

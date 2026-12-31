@@ -73,6 +73,15 @@ TOO_LONG = "it said more than Autopilot can read whole"
 ASKS = "it asks you something else"
 ASKED_TOO = "another question of its own waits for you"
 
+# Why it told a worker to go on, as its entry says it.
+BECAUSE = {
+    "asked": "its task isn't done, and it asked only whether to go on",
+    "idle": "its turn was over and its task isn't done",
+    "stalled": "nothing had happened on its task for hours",
+    "question": "its task isn't done, and it asked only whether to go on",
+    "card": "its task isn't done, and it asked only whether to go on",
+}
+
 # What asks whether to go on (its words flat: no case, simplified Chinese), and nothing more
 # (asks_to_go_on reads the rest).
 ON = (r"(?:continue|proceed|go on|go ahead|keep going|carry on|move on|start (?:on )?(?:the next|"
@@ -512,7 +521,7 @@ class FollowUps:
                 return False
             entry = self.book.append(
                 ticket[0], NUDGED if nudge else FOLLOWED, title, subject=f"task:{task['id']}",
-                task_id=task["id"], why={"rule": RULE, "trigger": trigger, "steps": given},
+                task_id=task["id"], why=why_followed(trigger, given),
                 payload={"session_id": row["id"], "text": text},
             )  # fmt: skip
             if nudge:
@@ -579,7 +588,7 @@ class FollowUps:
                 ticket[0], FOLLOWED, f"Followed up on “{text[:120]}”: {answer.lower()}"
                 + (f", then {then}" if then else ""),
                 subject=f"question:{question['id']}", task_id=task["id"],
-                why={"rule": RULE, "trigger": "question", "steps": given},
+                why=why_followed("question", given),
                 payload={"question": text, "answer": answer, "text": go_on},
             )  # fmt: skip
             self.book.queue(ticket[0], entry["id"], "worker", {
@@ -618,7 +627,7 @@ class FollowUps:
                 ticket[0], FOLLOWED, f"Followed up on “{question[:120]}”: {choice}"
                 + (f", then {then}" if then else ""),
                 subject=f"card:{draft['id']}", task_id=task["id"],
-                why={"rule": RULE, "trigger": "card", "steps": given},
+                why=why_followed("card", given),
                 payload={"question": question, "answer": choice},
             )  # fmt: skip
             self.store.update_draft(draft["id"], status="answered", resolved_at=now(),
@@ -680,6 +689,14 @@ class FollowUps:
             why = MOVED
         if why:
             raise Withdrawn(why, f"{why[0].lower()}{why[1:]}" if why != PAUSED else why)
+
+
+def why_followed(trigger: str, given: list[dict]) -> dict:
+    """What its entry says of why (*Why*): what its worker did, and the owner's words each step
+    was learned from."""
+    basis = list({step["basis"]["id"]: step["basis"] for step in given}.values())
+    return {"rule": RULE, "trigger": trigger, "reason": BECAUSE[trigger], "steps": given,
+            **({"basis": basis} if basis else {})}  # fmt: skip
 
 
 def named(texts: Sequence[str]) -> tuple[str, str] | None:

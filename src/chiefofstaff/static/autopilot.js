@@ -388,6 +388,7 @@ function actionRow(row) {
     el("span", { class: "autopilot-text" }, ...entryWords(words)),
   );
   const item = el("li", { class: `autopilot-item${row.unverified ? " unverified" : ""}`, "data-entry": row.id }, el("div", { class: "autopilot-head" }, toggle, rowAction({ ...row, entry: row.id })));
+  if (row.state_why) item.append(el("div", { class: "autopilot-then", text: row.state_why }));
   for (const then of row.then) item.append(el("div", { class: "autopilot-then", text: `then: ${then}` }));
   if (row.unverified) item.append(el("div", { class: "autopilot-then", text: "Unverified: the record was changed outside Chief of Staff before this." }));
   if (unfolded) item.append(entryDetail(row.id));
@@ -412,7 +413,7 @@ function entryDetail(entryId) {
     for (const item of entry.evidence?.checked || []) parts.push(el("p", { class: "autopilot-checked" }, el("strong", { text: `${item.holds ? "✓" : "✗"} ${item.criterion}: ` }), String(item.found || "")));
     if (entry.payload?.answer) parts.push(el("p", {}, el("strong", { text: "Exactly what: " }), entry.payload.answer));
     if (entry.payload?.choice) parts.push(el("p", {}, el("strong", { text: "Decided: " }), entry.payload.choice));
-    for (const later of entry.later || []) parts.push(el("p", { class: "autopilot-later" }, el("time", { text: clock(later.at) }), ` ${later.text}`));
+    for (const later of entry.later || []) parts.push(el("p", { class: "autopilot-later" }, el("time", { text: clock(later.at) }), ` ${later.kind === "withdrawn" && later.why ? `Withdrawn: ${later.why}` : later.text}`));
     node.replaceChildren(...(parts.length ? parts : [el("p", { text: "Nothing more was recorded for it." })]));
   };
   if (details.has(entryId)) fill(details.get(entryId));

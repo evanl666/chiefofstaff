@@ -19167,8 +19167,8 @@ async def round_autopilot(runtime, browser, failures: list[str]):
     line = page.locator("#autopilot-line")
     await expect(line.locator("label.name")).to_have_text("Autopilot")
     await expect(line.locator(".help")).to_have_text(
-        "Answers your workers from what you said, and accepts results it checked itself, "
-        "while it's on."
+        "While it's on, it answers your workers from what you said, keeps them going, accepts "
+        "results it checked itself, and sends short Slack replies you can cancel."
     )
     await expect(line.locator("input")).not_to_be_checked()
     options = page.locator("#autopilot-options")

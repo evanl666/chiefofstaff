@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 from .core import ACTIONS
 from .followups import FOLLOWED
 from .logbook import PARKED, UNDONE, sources_of
-from .summary import ACTION, action_of, still_waits
+from .summary import ACTION, action_of, still_waits, withdrawn_of
 
 if TYPE_CHECKING:
     from .core import Autopilot
@@ -29,10 +29,12 @@ def runs(autopilot: Autopilot, limit: int = 50) -> dict[str, Any]:
     found = []
     for run in book.runs(limit):
         entries = book.entries(run_id=run["id"], limit=100000)
+        withdrawn = withdrawn_of(entries)  # Never went out: nothing it did.
         found.append({
             "id": run["id"], "started_at": run["started_at"], "until": run["until"],
             "ended_at": run["ended_at"], "ended_by": run["ended_by"], "state": run["state"],
-            "actions": sum(1 for e in entries if e["kind"] in ACTIONS),
+            "actions": sum(1 for e in entries
+                           if e["kind"] in ACTIONS and e["id"] not in withdrawn),
             "left": sum(1 for e in entries if e["kind"] in {PARKED, "not-done"}
                         and still_waits(autopilot, e)),
         })  # fmt: skip
@@ -71,6 +73,7 @@ def actions(autopilot: Autopilot, run_id: str) -> list[dict]:
             "id": entry["id"], "at": entry["at"], "kind": entry["kind"], "text": entry["title"],
             "task_id": entry["task_id"], "subject": entry["subject"], "action": action,
             "state": STATES.get(states[-1]["kind"], "") if states else "",
+            "state_why": reason_of(states[-1]) if states else "",
             "then": [e["title"].removeprefix("then: ") for e in after[-3:]],
             "unverified": bool(broken and entry["seq"] >= broken),
         })  # fmt: skip
@@ -89,7 +92,7 @@ def entry(autopilot: Autopilot, entry_id: str) -> dict:
         "text": found["title"], "task_id": found["task_id"], "subject": found["subject"],
         "why": found["why"],
         "evidence": book.whole(found["evidence"]), "payload": book.whole(found["payload"]),
-        "later": [{"at": e["at"], "kind": e["kind"], "text": e["title"],
+        "later": [{"at": e["at"], "kind": e["kind"], "text": e["title"], "why": reason_of(e),
                    "evidence": book.whole(e["evidence"])}
                   for e in later_of(book, entry_id)],
     }  # fmt: skip
@@ -103,15 +106,23 @@ def later_of(book: Any, entry_id: str) -> list[dict]:
     return sorted(found.values(), key=lambda e: e["seq"])
 
 
+def reason_of(entry: dict) -> str:
+    """Why an entry says it is so (a withdrawal's: what came first), without its stop."""
+    return str((entry.get("why") or {}).get("reason") or "").rstrip(".")
+
+
 def markdown(autopilot: Autopilot, run_id: str) -> str:
-    """*Copy as Markdown*: a run, each action with what it rested on."""
+    """*Copy as Markdown*: a run, each action with what it rested on and what became of it."""
     run = autopilot.book.run(run_id)
     if not run:
         raise LookupError("No such run.")
     lines = [f"# Autopilot · {run['started_at']} to {run['ended_at'] or 'now'}", ""]
     for item in reversed(actions(autopilot, run_id)):
         full = entry(autopilot, item["id"])
-        lines.append(f"- {item['at']} · {item['text']}")
+        state = f" ({item['state']})" if item["state"] else ""
+        lines.append(f"- {item['at']} · {item['text']}{state}")
+        if item["state_why"]:
+            lines.append(f"  - {item['state']}: {item['state_why']}")
         for cite in (full["why"] or {}).get("basis") or []:
             lines.append(f"  - because you said “{cite.get('quote', '')}” ({cite.get('id', '')})")
         if reason := (full["why"] or {}).get("reason"):
