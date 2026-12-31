@@ -171,9 +171,10 @@ jobs:
           PY
 
   npm-launcher:
-    # `npx chiefofstaff` (npm/): its tests on each system and the oldest Node it allows, what
-    # `npm publish` would ship, and (off Windows) a real run with no uv: the pinned uv download,
-    # checked against its checksum, then Chief of Staff from PyPI.
+    # `npx chiefofstaff` (npm/): its tests on each system and the oldest Node it allows, the
+    # package `npm publish` would ship, and (off Windows) that package run as users run it, by npx
+    # in an empty folder with no uv: the pinned uv download, checked against its checksum, then
+    # Chief of Staff from PyPI.
     name: npm launcher (Node ${{ matrix.node }}, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
@@ -197,15 +198,17 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
       - run: npm test
-      - name: What npm publish would ship
-        run: npm pack --dry-run
-      - name: A first run with no uv downloads it and starts Chief of Staff
+      - name: Pack what npm publish would ship
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - name: npx runs the packed launcher in an empty folder, with no uv; it downloads uv and starts Chief of Staff
         if: runner.os != 'Windows'
         run: |
-          node="$(command -v node)"
-          mkdir -p "$RUNNER_TEMP/home"
-          env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin CHIEFOFSTAFF_YES=1 \
-            "$node" bin/chiefofstaff.js --version | tee "$RUNNER_TEMP/version.txt"
+          tgz="$(compgen -G "$RUNNER_TEMP/chiefofstaff-*.tgz")"
+          node_bin="$(dirname "$(command -v node)")"
+          mkdir -p "$RUNNER_TEMP/home" "$RUNNER_TEMP/empty"
+          cd "$RUNNER_TEMP/empty"
+          env -i HOME="$RUNNER_TEMP/home" PATH="$node_bin:/usr/bin:/bin" CHIEFOFSTAFF_YES=1 \
+            npx --yes --package="$tgz" chiefofstaff --version | tee "$RUNNER_TEMP/version.txt"
           grep -Eq '^chiefofstaff [0-9]' "$RUNNER_TEMP/version.txt"
           cache="$RUNNER_TEMP/home/.cache"
           if [ "$RUNNER_OS" = macOS ]; then cache="$RUNNER_TEMP/home/Library/Caches"; fi
