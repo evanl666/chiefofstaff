@@ -13,6 +13,7 @@ import signal
 import sys
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -2600,6 +2601,32 @@ def commands(harness, worker) -> list[tuple]:
         (worker,),
     )
     return [(row["command"], row["exit_code"], bool(row["ended"])) for row in rows]
+
+
+async def test_a_codex_commands_times_are_when_codex_ran_it(tmp_path, monkeypatch):
+    """Not when Chief of Staff came to handle it (the loop may be behind): which files a
+    command wrote in the owner's folder is told by when it ran."""
+    harness, runtime = await brief(tmp_path, monkeypatch)
+    try:
+        worker = await spawn(runtime, harness, "Wait 30 s. Then reply with just: on")
+        await until(lambda: (h := runtime.states.handle(worker)) is not None and h.turn, 30)
+        session = runtime.states.handle(worker)
+        began = int(time.time() * 1000) - 60_000
+        item = {"type": "commandExecution", "id": "c1", "command": "make gen"}
+        about = {"threadId": session.session_id, "turnId": session.turn}
+        started = {**about, "item": item | {"status": "inProgress"}, "startedAtMs": began}
+        ended = {**about, "item": item | {"status": "completed", "exitCode": 0},
+                 "completedAtMs": began + 5000}  # fmt: skip
+        await session.handle("item/started", started, session.session_id)
+        await session.handle("item/completed", ended, session.session_id)
+        await until(lambda: ("make gen", 0, 1) in commands(harness, worker))
+        ran = harness.store.one(
+            "SELECT started_at, ended_at FROM commands WHERE session_id=?", (worker,)
+        )
+        times = [datetime.fromisoformat(ran[key]).timestamp() for key in ran]
+        assert times == pytest.approx([began / 1000, began / 1000 + 5], abs=0.001)
+    finally:
+        await runtime.stop()
 
 
 async def test_its_report_is_taken_once_what_codex_said_before_it_is_read(

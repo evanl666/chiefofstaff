@@ -9369,6 +9369,9 @@ class Runtime:
 
         def forward(event: Any):
             # The SDK calls this from its reader thread; events are handled on the loop.
+            if getattr(event, "timestamp", None) is None:
+                with suppress(AttributeError):
+                    event.timestamp = datetime.now(UTC)  # As it comes (see events.happened).
             loop.call_soon_threadsafe(self.events.on_event, session_id, event, session)
 
         session.on(forward)

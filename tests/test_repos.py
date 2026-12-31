@@ -45,6 +45,7 @@ from chiefofstaff.runtime import GITHUB_HOSTS, home_shown
 from chiefofstaff.store import Store
 from chiefofstaff.task_actions import MayHoldWorkError, moved
 from chiefofstaff.tasks import TaskBook
+from chiefofstaff.workspaces import RUN_SLACK_SECONDS
 
 # Root reads any file and lists any folder, whatever its mode (Linux CI's containers).
 AS_ROOT = hasattr(os, "geteuid") and os.geteuid() == 0
@@ -6107,6 +6108,58 @@ async def test_in_the_owners_folder_the_owners_edits_and_another_tasks_are_not_i
     assert "OWNER_TODO.md" not in found["diff"] and "y_notes.txt" not in found["diff"]
     changed = (await receipts_of(runtime, task_of(harness, y)))["changed"]
     assert changed["files"] == 2, changed
+
+
+@pytest.mark.parametrize("told", ["on time", "late, with its time"])
+async def test_what_a_command_wrote_is_its_own_though_the_loop_was_behind(tmp_path, told):
+    """CI on Windows: a task's file was not counted (0 files changed, wanted 1). When a command
+    ran was when Chief of Staff handled its events: with the loop over a second behind, after
+    what it wrote, and past what the owner wrote once it had ended. It is when its agent says
+    it ran, or else when that reached Chief of Staff."""
+    _, app = published(tmp_path, "app")
+    commit(app, "money.py", "def money():\n    return 1\n")
+    harness = Harness(tmp_path / "data", Settings(projects=[str(app)]))
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, title="Marks", instructions="x",
+                         project=str(app))  # fmt: skip
+    session_id = worker["session_id"]
+    task = task_of(harness, session_id)
+    await settle(runtime)
+    for _ in range(200):
+        if runtime.store.get(f"taskbase:{task}"):
+            break
+        await asyncio.sleep(0.05)
+    session = harness.session(session_id)
+    waiting = []
+
+    def emit(kind: str, **data):
+        event = SimpleNamespace(type=SimpleNamespace(value=kind), data=SimpleNamespace(**data),
+                                timestamp=datetime.now(UTC))  # fmt: skip
+        if told == "on time":
+            event.timestamp = None
+            for handler in session.handlers:
+                handler(event)
+        else:
+            waiting.append(event)
+
+    # The loop is busy all along: it handles the events after this.
+    command = "./mark.sh && echo '# end' >> money.py"
+    emit("tool.execution_start", tool_name="bash", tool_call_id="c", arguments={"command": command})
+    with (app / "money.py").open("a") as file:
+        file.write("# end\n")
+    done = SimpleNamespace(content="\n<exited with exit code 0>")
+    emit("tool.execution_complete", tool_call_id="c", success=True, result=done)
+    time.sleep(RUN_SLACK_SECONDS + 0.3)  # noqa: ASYNC251  (Busy: what this is about.)
+    (app / "OWNER_TODO.md").write_text("mine\n")
+    for event in waiting:
+        for handler in session.handlers:
+            handler(event)
+    await settle(runtime)
+    await call_tool(runtime, "report", session_id, status="done", summary="Marked.")
+    changed = (await receipts_of(runtime, task))["changed"]
+    assert changed["files"] == 1 and changed["not_counted"] == 1, changed
+    [found] = await runtime.task_actions.diff(task)
+    assert "# end" in found["diff"] and "OWNER_TODO.md" not in found["diff"]
 
 
 async def test_a_question_in_chat_is_news_though_others_changed_the_folder(tmp_path):

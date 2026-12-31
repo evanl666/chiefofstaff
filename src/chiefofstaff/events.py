@@ -14,7 +14,7 @@ import re
 import time
 from collections.abc import Callable, Iterable
 from contextlib import suppress
-from datetime import datetime
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -431,6 +431,16 @@ def tool_opened_pr(output: str) -> str | None:
 LINES_KEPT = 32
 
 
+def happened(event: Any) -> str:
+    """When an event happened: as its agent stamped it, else as it reached Chief of Staff
+    (Runtime's forward stamps it then). Not when it is handled, which waits for the loop, for
+    seconds at times: which files a command wrote is told by when it ran (Scope.named)."""
+    at, moment = getattr(event, "timestamp", None), datetime.now(UTC)
+    if not isinstance(at, datetime) or at.tzinfo is None:
+        return moment.isoformat()
+    return min(at.astimezone(UTC), moment).isoformat()
+
+
 class LineAsked:
     """Copilot's ask for an address its call's command line names, as the line's own shell
     ask (Events.line_of): that line, which may reach that address."""
@@ -456,6 +466,8 @@ class Events:
         self.tasks = runtime.tasks
         self.delivery = runtime.delivery
         self.workspaces = runtime.workspaces
+        # When the event being handled happened (see happened); "" outside one.
+        self.happened = ""
         # Sessions whose turn Copilot said it would not run: their tools do not fit the model
         # (its warning compaction_static_context_blocked, before the turn's error).
         self.blocked: set[str] = set()
@@ -522,7 +534,7 @@ class Events:
                 call_id or "",
                 command[:2000],
                 receipts.kind(command),
-                now(),
+                self.happened or now(),
             ),
         )
         if run and "gh pr create" in command:
@@ -567,7 +579,7 @@ class Events:
             message = str(getattr(error, "message", "") or error)
             self.store.execute(
                 "UPDATE commands SET kind='', exit_code=NULL, output=?, ended_at=? WHERE id=?",
-                (message[-600:], now(), ran["id"]),
+                (message[-600:], self.happened or now(), ran["id"]),
             )
             for key in ("create-refs", "create-pr", "create-repo", "post-comment"):
                 self.store.delete(f"{key}:{ran['id']}")
@@ -633,7 +645,7 @@ class Events:
             return
         self.store.execute(
             "UPDATE commands SET kind=?, exit_code=?, output=?, ended_at=? WHERE id=?",
-            (kind, code, output[-600:], ran["ended_at"] or now(), ran["id"]),
+            (kind, code, output[-600:], ran["ended_at"] or self.happened or now(), ran["id"]),
         )
         self.runtime.checks.on_command(session_id, ran["call_id"])
         if row := self.store.find_session(session_id):
@@ -766,7 +778,7 @@ class Events:
         elif ran["ended_at"] is None and tool in receipts.SHELL_STOPPERS:
             self.store.execute(
                 "UPDATE commands SET output=?, ended_at=? WHERE id=?",
-                (text[-600:], now(), ran["id"]),
+                (text[-600:], self.happened or now(), ran["id"]),
             )
             self.states[session_id].moved.discard(ran["id"])
             self.command_changed(ran)  # Stopped: no result.
@@ -811,10 +823,13 @@ class Events:
             # belong to no live turn.
             logger.debug("Ignoring %s from a detached session.", getattr(event.type, "value", ""))
             return
+        self.happened = happened(event)
         try:
             self.handle_event(session_id, event)
         except Exception:
             logger.exception("Failed to handle session event")
+        finally:
+            self.happened = ""
 
     def handle_event(self, session_id: str, event: Any):
         kind = getattr(event.type, "value", str(event.type))
@@ -1181,7 +1196,7 @@ class Events:
             task = self.runtime.turn_task(row["id"]) or (
                 (self.tasks.current(row["id"]) or {}).get("id") or ""
             )
-            self.runtime.task_actions.touched(task, paths)
+            self.runtime.task_actions.touched(task, paths, self.happened)
 
     def observe_shell(self, row: dict, name: str, call: str, arguments: Any):
         """A worker's shell command is recorded for receipts; reading, typing into or stopping

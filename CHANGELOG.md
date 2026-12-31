@@ -49,6 +49,12 @@
   waits on the floor's card, as `rm -rf ~` does. Still known limits, an open class: a name made as
   the line runs otherwise, such as a variable set by `read` or an earlier line, a command's output
   that doesn't name it, or a link the line makes.
+- **A changed file in your folder is matched to when the worker's command ran.** In a
+  folder of yours, which changed files are a task's is told partly by when its commands ran. That
+  was when Chief of Staff came to handle the agent's word of it: more than a second late, on a
+  busy machine for example, a file the command wrote could be left out of the task's changes (*not
+  counted*), and one you saved meanwhile counted as its. It is now the time Copilot or Codex says
+  it ran, or when an agent's word that gives none arrived.
 
 ## 0.1.82 (2026-12-31)
 

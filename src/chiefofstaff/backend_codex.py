@@ -900,8 +900,17 @@ def trust_answered(layers: Any) -> dict[str, str]:
     return answered
 
 
-def event(kind: str, /, **data: Any) -> SimpleNamespace:
-    return SimpleNamespace(type=SimpleNamespace(value=kind), data=SimpleNamespace(**data))
+def event(kind: str, /, timestamp: datetime | None = None, **data: Any) -> SimpleNamespace:
+    return SimpleNamespace(
+        type=SimpleNamespace(value=kind), data=SimpleNamespace(**data), timestamp=timestamp
+    )
+
+
+def item_time(milliseconds: Any) -> datetime | None:
+    """When an item started or completed, as Codex says it (`startedAtMs`, `completedAtMs`)."""
+    if not isinstance(milliseconds, int | float) or milliseconds <= 0:
+        return None
+    return datetime.fromtimestamp(milliseconds / 1000, UTC)
 
 
 def release(version: str) -> tuple[int, ...] | None:
@@ -2755,7 +2764,7 @@ class CodexSession:
         self.child_turns_had: set[str] = set()
         # What such a script started since (a command, an edit, an MCP call), by item id, with
         # its thread: shown only if it runs all the same (stale_item); and those declined.
-        self.stale_items: dict[str, tuple[dict, str]] = {}
+        self.stale_items: dict[str, tuple[dict, str, datetime | None]] = {}
         self.stale_declined: set[str] = set()
         # The MCP calls an approval request was read as being about (turn_of), until they end.
         self.mcp_asked: set[str] = set()
@@ -3225,9 +3234,11 @@ class CodexSession:
             else:
                 await self.turn_ended(turn)
         elif method == "item/started":
-            self.item_started(params.get("item") or {}, thread)
+            at = item_time(params.get("startedAtMs"))
+            self.item_started(params.get("item") or {}, thread, at)
         elif method == "item/completed":
-            await self.item_completed(params.get("item") or {}, thread)
+            at = item_time(params.get("completedAtMs"))
+            await self.item_completed(params.get("item") or {}, thread, at)
         elif method == "thread/tokenUsage/updated":
             usage = params.get("tokenUsage") or {}
             self.account(
@@ -3394,7 +3405,7 @@ class CodexSession:
             if self.closed:
                 self.backend.release_if_idle()  # Let go of meanwhile: its process may end.
 
-    def item_started(self, item: dict, thread: str):
+    def item_started(self, item: dict, thread: str, at: datetime | None = None):
         kind, item_id = item.get("type"), item.get("id", "")
         parent = self.parent_call(thread)
         if kind == "userMessage" and not parent:
@@ -3435,6 +3446,7 @@ class CodexSession:
                 tool_call_id=item_id,
                 tool_name="bash",
                 arguments={"command": command, **({"cwd": item["cwd"]} if item.get("cwd") else {})},
+                timestamp=at,
                 **parent,
             )
         elif kind == "fileChange":
@@ -3484,7 +3496,7 @@ class CodexSession:
         else:
             self.items.pop(item_id, None)
 
-    async def item_completed(self, item: dict, thread: str):
+    async def item_completed(self, item: dict, thread: str, at: datetime | None = None):
         kind, item_id = item.get("type"), item.get("id", "")
         parent = self.parent_call(thread)
         if (
@@ -3525,14 +3537,16 @@ class CodexSession:
             kind_ = SimpleNamespace(
                 type="shell_completed", shell_id=item_id, exit_code=None if stopped else code
             )
-            self.emit("system.notification", kind=kind_)
+            self.emit("system.notification", kind=kind_, timestamp=at)
             self.after_background()
             return
         if self.items.pop(item_id, None) is None:
             return
-        self.completed(item, parent, stopped=asked)
+        self.completed(item, parent, stopped=asked, at=at)
 
-    def completed(self, item: dict, parent: dict, stopped: bool = False):
+    def completed(
+        self, item: dict, parent: dict, stopped: bool = False, at: datetime | None = None
+    ):
         kind, item_id, status = item.get("type"), item.get("id", ""), item.get("status")
         declined = status == "declined"
         error = SimpleNamespace(message="Refused.") if declined else None
@@ -3550,6 +3564,7 @@ class CodexSession:
                 if code is None or stopped
                 else SimpleNamespace(exit_code=code),
                 error=error,
+                timestamp=at,
                 **parent,
             )
         elif kind == "fileChange":
@@ -3777,7 +3792,7 @@ class CodexSession:
         if method == "item/started":
             if (params.get("turnId") or "") not in self.stopped_turns or item_id in self.items:
                 return False
-            self.stale_items[item_id] = (item, thread)
+            self.stale_items[item_id] = (item, thread, item_time(params.get("startedAtMs")))
             if item_id not in self.stale_declined:
                 asyncio.get_running_loop().call_later(STALE_SHOWN_AFTER, self.stale_runs, item_id)
             return True

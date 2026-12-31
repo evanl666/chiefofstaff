@@ -2069,9 +2069,9 @@ class TaskActions:
         self.store.set(f"followup:{task_id}", "chat")
         return task
 
-    def touched(self, task_id: str, paths: list[str]):
+    def touched(self, task_id: str, paths: list[str], at: str = ""):
         """Files a worker's edits wrote for a task (in a folder of the owner's, only those are
-        its changes)."""
+        its changes), `at` that time (as its commands' are: Events.happened)."""
         if not task_id or not paths:
             return
         known = json.loads(self.store.get(f"touched:{task_id}") or "[]")
@@ -2083,7 +2083,7 @@ class TaskActions:
             # When it changed code: a test run before then passed on other code, and a failing
             # one before then and passing after was made to pass (receipts.summarize).
             times = json.loads(self.store.get(f"editsat:{task_id}") or "[]")
-            self.store.set(f"editsat:{task_id}", json.dumps([*times, now()][-EDITS_KEPT:]))
+            self.store.set(f"editsat:{task_id}", json.dumps([*times, at or now()][-EDITS_KEPT:]))
 
     async def read_prs(
         self,
