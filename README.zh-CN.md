@@ -56,7 +56,7 @@ npx chiefofstaff          # 正式使用：先登录 Copilot CLI、Codex CLI 或
 3. **每件事跟到底。** 帮你推着 PR 往前走：CI 挂了或有人留了 review 意见，同一个 worker 准备好修复或回复，等你点头。它跟着的讨论和 PR 有新动静直接交给对应的 worker，长时间的任务会定时回来看，Watchdog 会推一把卡住的工作。
 4. **在哪都能找到它。** 在 Slack 消息上点 🤖，这个讨论串就成了你和它的对话：它先说一声在办，用带编号的选项问你，最后把结果贴在那里。只认你自己的表情和回复。在任何 app 里按快捷键就能发任务；你不在电脑前时，需要你的事会送到你那里（比如 Slack 私信）。
 5. **只有决定来找你。** 一个问题，一张卡片，答一次，问过的 agent 都收到。每个结果都附带证据，而不是自述：它跑了哪些命令、退出码、diff。要走开一会儿？打开 *Autopilot*：它只根据你已经说过的话作答，并且要自己离线重跑一遍检查，才验收结果。
-6. **需要你的，只等你点一下。** 日常的 GitHub 工作（PR，包括合并、CI、issue、私有仓库）worker 以你的身份直接做（选了 *Ask before changing things*，其中一些也要等你，比如合并）；批准 PR、以你的身份评论或回复、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、发布包、删除你的主文件夹和改安全设置，会在卡片上等你点 *Allow once*（或在那个 worker 的对话里回一句“可以”；有些卡片还有 *Allow for this task*：这个任务里同类操作、同一个仓库不再问）。不过，这以底线能读懂的命令为限：用它看不出的方式喂给 shell 的代码，或者用某些别的写法指向你主文件夹的命令，可能直接运行（见 [Known limits](SECURITY.md#known-limits)）。它起草的 Slack 回复和 PR review，你说发才发。底线写在代码里，不靠嘱咐，在每个 agent 上都一样；已知会打印你凭据的做法，只要它读得出来，就会拒绝。
+6. **需要你的，只等你点一下。** 日常的 GitHub 工作（PR，包括合并、CI、issue、私有仓库）worker 以你的身份直接做（选了 *Ask before changing things*，其中一些也要等你，比如合并）；批准 PR、以你的身份评论或回复、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、发布包、删除你的主文件夹和改安全设置，会在卡片上等你点 *Allow once*（或在那个 worker 的对话里回一句“可以”；有些卡片还有 *Allow for this task*：这个任务里同类操作、同一个仓库不再问）。不过，这以底线能读懂的命令为限：用它看不出的方式喂给 shell 的代码，或者用某些别的写法指向你主文件夹的命令，可能直接运行（见 [Known limits](SECURITY.md#known-limits)）。它起草的 Slack 回复和 PR review，你说发才发；只有一种例外：开着 Autopilot 时，回复私信或 @你的简短 Slack 回复，起草两分钟后会替你发出，末尾带 🤖，你可以取消。底线写在代码里，不靠嘱咐，在每个 agent 上都一样；已知会打印你凭据的做法，只要它读得出来，就会拒绝。
 7. **离线分享报告。** 先确认哪些私密内容要移除，再复制自包含链接或下载 HTML 文件。无需账号，不上传；收到副本的人可以一直保留它。
 8. **基本功能。** Copilot CLI、Codex CLI、Claude Code 按任务混着用，用你已有的订阅；某个 agent 用到上限时，新任务在下一个上开始。能接着做你在终端里开的 session。跑在你自己的电脑上，开源（MIT）。
 
@@ -93,7 +93,7 @@ npx chiefofstaff          # 正式使用：先登录 Copilot CLI、Codex CLI 或
 
 | 自己就会做 | 需要你点头 | 绝不：任何模式下，任何 worker 都不能 |
 | --- | --- | --- |
-| 在自己的文件夹和 git worktree 里干活；你自己的 checkout 原样不动 | 以你的名义发它起草的 Slack 回复、PR review | 用底线知道的方式打印或交出你的凭据（`gh auth token`、git 的 credential helper、保存凭据的文件和钥匙串条目、打印整个环境）：检查的是命令的文字，因为它以你的身份运行，能读你能读的；用底线看不出的方式喂给 shell 的代码可能运行（见 SECURITY.md 的 *Known limits*） |
+| 在自己的文件夹和 git worktree 里干活；你自己的 checkout 原样不动 | 以你的名义发它起草的 Slack 回复、PR review（开着 Autopilot 时，回复私信或 @你的简短 Slack 回复，起草两分钟后发出，末尾带 🤖，可以取消） | 用底线知道的方式打印或交出你的凭据（`gh auth token`、git 的 credential helper、保存凭据的文件和钥匙串条目、打印整个环境）：检查的是命令的文字，因为它以你的身份运行，能读你能读的；用底线看不出的方式喂给 shell 的代码可能运行（见 SECURITY.md 的 *Known limits*） |
 | 跑测试和构建；推送自己的 `chief/…` 分支；开、关 PR 和 issue，改 issue 和它自己的 PR；任务需要时合并任何 PR（仍由你的分支保护规则把关，除非 `--admin` 越过它）；启动、重跑和取消 CI；建私有仓库（包括它的 `main`） | 改不是它开的 PR（你自己仓库里你自己开的 PR，只改标题和描述不用等）、批准 PR、以你的身份发评论、回复或 review（卡片上显示它要说的话）、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、以你的身份发布包或镜像、删除你的主文件夹、改安全设置：在卡片上点一次 *Allow once*，或在它的对话里回一句“可以”；以底线能读懂的命令为限（用它看不出的方式喂给 shell 的代码，或者用某些别的写法指向你主文件夹的命令，可能直接运行：见 SECURITY.md 的 *Known limits*） | 拿到你的 Slack token（任何 agent 都拿不到） |
 | 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选了 *Ask before changing things*，还有更多事要等你：强推别人的分支、`sudo` 及同类命令、GitHub 写操作、写到自己文件夹之外（认得出哪些写法，见 [SECURITY.md](SECURITY.md#known-limits)；其他写法属于那里写明的已知局限） | 运行写明要打印你的凭据的命令行，底线读不全的也一样（读不全的命令行，如果写明了底线把守的其他操作，比如 `npm publish`，就出一张卡片等你；什么都没写明就照常运行，就像脚本一样；命令行没写明的操作可能运行：见 SECURITY.md 的 *Known limits*） |
 
@@ -148,7 +148,7 @@ uv tool install chiefofstaff && chiefofstaff
 
 **要花钱吗？** 它本身不收费。每个 agent 的用量算在你在那边的订阅里：Home 上显示每个任务用了多少 Copilot credits，Usage 里有每个 agent 的用量。
 
-**它会以我的名义发消息或合并吗？** 合并会：worker 以你的身份开、改、关 PR 和 issue，并按你的分支保护规则合并任务需要合并的任何 PR（需要你批准的，等你批准后才会合并；你的账号有权限时，`--admin` 能越过这条）；选了 *Ask before changing things*，其中一些就要等你，比如合并。批准 PR，以你的身份评论、回复或 review，公开发布，推到不是它建的仓库的 `main`，删除仓库、release 或别人的分支，都要等你在卡片上点 *Allow once*，或在它的对话里回一句“可以”，以底线能读懂的命令为限（见 [Known limits](SECURITY.md#known-limits)）。它起草的回复和 review 要你在卡片上点头才会发出，Autopilot 也从不以你的名义发任何东西。还有一种同意不用点卡片：在 Slack 消息上点 🤖，就等于同意它以你的身份在那个讨论串里和你对话（说一声在办、在那里问你、贴出结果）。
+**它会以我的名义发消息或合并吗？** 合并会：worker 以你的身份开、改、关 PR 和 issue，并按你的分支保护规则合并任务需要合并的任何 PR（需要你批准的，等你批准后才会合并；你的账号有权限时，`--admin` 能越过这条）；选了 *Ask before changing things*，其中一些就要等你，比如合并。批准 PR，以你的身份评论、回复或 review，公开发布，推到不是它建的仓库的 `main`，删除仓库、release 或别人的分支，都要等你在卡片上点 *Allow once*，或在它的对话里回一句“可以”，以底线能读懂的命令为限（见 [Known limits](SECURITY.md#known-limits)）。它起草的回复和 review 要你在卡片上点头才会发出，只有一种例外：开着 Autopilot 时，回复私信、@你的消息或你交出去的讨论串的简短 Slack 回复，起草两分钟后会替你发出，末尾带 🤖，你可以取消（只有问候、感谢、说你稍后回复，或你为那段对话说过的原话；每天最多 20 条）。除此之外，Autopilot 不以你的名义发任何东西。还有一种同意不用点卡片：在 Slack 消息上点 🤖，就等于同意它以你的身份在那个讨论串里和你对话（说一声在办、在那里问你、贴出结果）。
 
 **三个 agent 都要装吗？** 不用，任意一个就够。更多的可以在 Settings → Agents & models 里加，单个任务用 `@codex` 或 `@claude` 指定。
 

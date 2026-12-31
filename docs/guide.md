@@ -246,9 +246,10 @@ token if it changed. Without it a 🤖 is picked up within seconds only where no
 (your own DM), and within a few minutes elsewhere.
 
 Messages that need a reply get one **drafted in your voice**, on a card with *Send*; nothing goes
-out until you approve it. Messages that need work become tasks. **Delegate by reaction:** react
-🤖 to any message, yours or someone else's, to hand it over as your request; react to a note to
-yourself to delegate from your phone. Only your own reaction counts.
+out until you approve it (while [Autopilot](#autopilot) is on, it may send a short one for you, two
+minutes later, ending with 🤖). Messages that need work become tasks. **Delegate by reaction:**
+react 🤖 to any message, yours or someone else's, to hand it over as your request; react to a note
+to yourself to delegate from your phone. Only your own reaction counts.
 
 No Slack app? A watch can read Slack through a tool your agent already has (see
 [Watches](#watches)). More: [Reference → Slack](reference.md#slack).
@@ -265,7 +266,7 @@ Your 🤖 makes that thread your conversation with Chief of Staff:
 - Your later replies need no emoji. Only yours count; others' messages are context for the
   worker. When others are in the thread, questions come to your own DM instead, with a link.
 - The outcome is posted in the thread. It is short and plain to you. Nothing goes to someone
-  else as you without your OK: a reply to others is drafted in your own Slack style and waits on
+  else as you without your OK, or [Autopilot](#autopilot)'s while it is on: a reply to others is drafted in your own Slack style and waits on
   its card, and *Send* posts it in their thread. A worker can't post to Slack as you itself, even
   with a Slack server of its own: what it tried to send becomes such a card. Only in a thread of
   your own does the reply go out at once (one that may hold a secret, or comes after someone
@@ -386,7 +387,12 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   words wait for you under *Needs you*. At most 3 times per task, further apart each time.
 - Workers it keeps going act as you set workers to act (on their own, or asking before
   changing things), within the floor.
-- Nothing goes out in your name. When it ends, *While you were away* lists what it did (with
+- It replies on Slack for you to a DM, a mention of you, or a thread you handed over with 🤖: the
+  reply your Slack session drafted goes out two minutes later, ending with 🤖, unless you press
+  **Cancel** on its card. Only a greeting, thanks, that you'll get back to them, or a fact in your
+  own words from that same conversation (or that you told the Router to tell them): it is made
+  never to give a date, promise or decide for you. At most 20 a day. Any other reply waits for you.
+- Nothing else goes out in your name. When it ends, *While you were away* lists what it did (with
   *Undo* and *Change*), each command it allowed, and what it left for you.
 
 More: [Reference → Autopilot](reference.md#autopilot).
@@ -570,8 +576,9 @@ what is refused.
 under *Pull requests*, by themselves where you chose *Automatic*; an approval always waits), and a
 worker's own comment or reply on GitHub waits for your OK on its card, as the floor reads a line
 ([Known limits](../SECURITY.md#known-limits)); no agent is ever given your Slack token. A 🤖 reaction
-is your OK for that one thread (see [Slack conversations](#slack-conversations)). Autopilot never
-sends anything as you.
+is your OK for that one thread (see [Slack
+conversations](#slack-conversations)). While [Autopilot](#autopilot) is on, it may send a short Slack
+reply for you, two minutes after it's drafted, that you can cancel; nothing else.
 
 **Your checkouts stay yours.** Workers work in their own worktrees; a worker that only reads your
 checkout can't write there, and runs its tests in a copy.

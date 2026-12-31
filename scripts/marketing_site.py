@@ -102,10 +102,12 @@ HOME = """
     long runs, and the Watchdog nudges work that gets stuck.</p><a href="@/guides/pr-follow-up/">Follow a PR through CI →</a></article>
     <article><span class="feature-number">06 / WHERE YOU ARE</span><h3>A 🤖 is a handoff.</h3>
     <p>React to a Slack message to delegate it. Answer decisions and get the outcome there.
-    Hand off work from any app with a hotkey. Replies to others wait for your OK.</p><a href="@/guides/slack/">From Slack to done →</a></article>
+    Hand off work from any app with a hotkey. Replies to others wait for your OK, but
+    Autopilot's: a short one to a DM or a mention of you, marked 🤖, that you can cancel.</p><a href="@/guides/slack/">From Slack to done →</a></article>
     <article><span class="feature-number">07 / STEP AWAY</span><h3>Your past answers keep work moving.</h3>
     <p>Autopilot answers from what you already said and accepts results only after rerunning
-    their checks offline. It never sends messages in your name.</p></article>
+    their checks offline. In your name it sends only short Slack replies to DMs and mentions of
+    you, two minutes after they're drafted, marked 🤖, unless you cancel them.</p></article>
     <article><span class="feature-number">08 / YOUR MACHINE</span><h3>Your plans. Your data.</h3>
     <p>Mix the three agents on the plans you have; new work can move to the next when one hits a
     limit. No Chief cloud or telemetry. Share reports as self-contained offline links or HTML.</p></article>
@@ -126,11 +128,13 @@ HOME = """
   Your prompts and code still go to the coding agents you choose, under their terms.
   Slack and GitHub use your own sign-ins. Chief has no cloud or telemetry.</p></details>
   <details><summary>Can it send messages or merge as me?</summary><p>Replies and PR reviews wait for your OK,
-  as far as Chief's checks can read a worker's commands.
+  as far as Chief's checks can read a worker's commands, but one: with Autopilot on, a short Slack
+  reply to a DM or a mention of you goes out two minutes after it's drafted, ending with 🤖,
+  unless you cancel it.
   Ordinary GitHub work, including PR merges, can run automatically under the worker's permissions;
   repository rules and required reviews still apply. Ask-before-changing mode adds approval prompts.
-  Your 🤖 reaction authorizes the Slack thread workflow; replies to other people still wait for approval.
-  Autopilot never sends as you. See the <a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">security model</a> for the boundaries.</p></details>
+  Your 🤖 reaction authorizes the Slack thread workflow; other replies to other people still wait
+  for approval. See the <a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">security model</a> for the boundaries.</p></details>
   <details><summary>Is it ready for everyone?</summary><p>It is early, version 0.1, and moving fast.
   It works for one owner. macOS and Linux are supported; Windows is experimental and Copilot-only.
   You need git, a way to run it (npx with Node 18+, uv, or pipx with Python 3.11+), and a supported
@@ -168,7 +172,7 @@ alt="Chief 的真实界面：Copilot、Codex、Claude 分工，右侧展示决�
 <article><span class="feature-number">04 / 越用越懂你</span><h3>不用每次重新解释。</h3><p>从 Slack、PR review 和 commit 学你的表达，把重复要求变成习惯。从错误中学到的检查，要先证明在错误版本失败、修正后通过。</p></article>
 <article><span class="feature-number">05 / 持续跟进</span><h3>CI 红了，原来的 worker 接着处理。</h3><p>PR 评论和检查结果回到有上下文的 worker。长任务到点回来查看，停滞的工作由 Watchdog 提醒。</p></article>
 <article><span class="feature-number">06 / 随处交办</span><h3>点一个 🤖，把事交出去。</h3><p>在 Slack 消息上加 reaction，就能发起任务、回答决策、收到结果。也能用快捷键从其他 app 交办。给别人的回复按你的口吻起草，等你批准。</p><a href="@/guides/slack/">了解 Slack 工作流 →</a></article>
-<article><span class="feature-number">07 / 放心离开一会</span><h3>你说过的话，让工作继续。</h3><p>Autopilot 根据已有决定答复，接受结果前自行离线重跑检查。它不会以你的名义发消息。</p></article>
+<article><span class="feature-number">07 / 放心离开一会</span><h3>你说过的话，让工作继续。</h3><p>Autopilot 根据已有决定答复，接受结果前自行离线重跑检查。以你的名义，它只发回复私信和 @你 的简短 Slack 消息：起草两分钟后发出，末尾带 🤖，你可以取消。</p></article>
 <article><span class="feature-number">08 / 你的电脑</span><h3>沿用你的 agent 和订阅。</h3><p>混用三种 agent，一种额度用完，新任务可切到下一种。Chief 无云端、无遥测；报告可用自包含链接或 HTML 离线分享。</p></article>
 </div></section>
 <section class="callout"><div><p class="eyebrow">保持简单</p><h2>一段话交代。<br>只在需要时回来。</h2></div>
@@ -179,7 +183,7 @@ alt="Chief 的真实界面：Copilot、Codex、Claude 分工，右侧展示决�
 <details><summary>需要三个 agent 都装吗？</summary><p>不用。macOS 或 Linux 上，Copilot CLI、Codex CLI、Claude Code 中任意一个已登录就能工作。</p></details>
 <details><summary>收费吗？</summary><p>Chief 免费、MIT 开源。模型使用计入你自己的 agent 订阅或用量；脚本演示无需 agent 订阅。</p></details>
 <details><summary>代码和数据会去哪里？</summary><p>Chief 在本机运行，数据留在你的电脑，没有 Chief 云端和遥测。代码和提示仍会发给你使用的 coding agent；Slack、GitHub 用你自己的登录。</p></details>
-<details><summary>会替我发消息、合并代码吗？</summary><p>回复别人和 PR review 等你批准（以 Chief 的检查能读懂 worker 命令的范围为限）。普通 GitHub 工作（包括合并 PR）可按 worker 权限自动执行，仓库规则和必要 review 仍然适用；先询问模式会增加批准提示。🤖 reaction 授权该 Slack 线程的交互，给别人的回复仍需确认，Autopilot 不会以你的名义发消息。完整边界见<a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">安全说明</a>。</p></details>
+<details><summary>会替我发消息、合并代码吗？</summary><p>回复别人和 PR review 等你批准（以 Chief 的检查能读懂 worker 命令的范围为限）；只有一种例外：开着 Autopilot 时，回复私信或 @你 的简短 Slack 消息，起草两分钟后发出，末尾带 🤖，你可以取消。普通 GitHub 工作（包括合并 PR）可按 worker 权限自动执行，仓库规则和必要 review 仍然适用；先询问模式会增加批准提示。🤖 reaction 授权该 Slack 线程的交互，给别人的其他回复仍需确认。完整边界见<a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">安全说明</a>。</p></details>
 <details><summary>有什么前提？</summary><p>支持 macOS、Linux；Windows 仅实验性支持 Copilot。需要 git，以及一种运行方式（npx 需 Node 18+；或 uv；或 pipx 加 Python 3.11+），实际工作还要一个支持的 agent。产品处于 0.1 早期，适合单个用户。</p></details>
 </section><section class="closing"><h2>把第一件事交给 Chief。</h2><a class="button" href="@/install/">开始使用 →</a><p>无需 Chief 账号，不用部署服务器。安装指南目前为英文。</p></section>
 """
@@ -283,8 +287,9 @@ with the context. CI failures and review comments on a followed PR go there too.
 check-back; the Watchdog nudges stalled work. Monitoring depends on Chief staying running and connected.</p>
 <h2>Keep your say</h2><p>Review a result and its <a href="@/guides/verified-agent-results/">execution evidence</a>,
 accept it or ask for changes. You can inspect the diff and send line comments back to the worker.
-Replies and PR reviews wait for your OK, as far as Chief's checks can read a worker's commands.
-Ordinary GitHub work, including merges, follows
+Replies and PR reviews wait for your OK, as far as Chief's checks can read a worker's commands
+(with Autopilot on, short Slack replies to DMs and mentions of you go after two minutes, marked 🤖,
+unless you cancel them). Ordinary GitHub work, including merges, follows
 worker permissions and repository rules; ask-before-changing mode adds approval prompts.</p>
 <p><a class="button" href="@/install/">Try a scripted team →</a></p>
 """
@@ -306,8 +311,9 @@ alt="A result card with verification status, test evidence, a diff and a commit"
 to its worker. Accept the result or request changes. A follow-up replaces the result with the whole
 updated answer so you do not need to piece it together from chat fragments.</p>
 <h2>Step away with Autopilot</h2><p>Autopilot uses your earlier answers for decisions it can settle.
-Before accepting a result, it reruns its checks offline in a private copy. It does not grant itself
-permission to send messages or post reviews as you. GitHub merges follow worker permissions
+Before accepting a result, it reruns its checks offline in a private copy. It posts no reviews as
+you, and sends only short Slack replies to DMs and mentions of you, two minutes after they're
+drafted, marked 🤖, unless you cancel them. GitHub merges follow worker permissions
 and repository rules, rather than requiring a separate approval card in every mode.</p>
 <h2>What the evidence does and does not prove</h2><p>An observed passing command proves that command
 passed, not that the software is bug-free or that a test covers every requirement. A worker can write
@@ -339,10 +345,11 @@ delegate work as you.</p>
 numbered options and brings the outcome back. Reply with an option or your own words. Your answer
 settles the same card on Home, wherever you answer first. Later replies do not need another emoji.</p>
 <p>In a thread with other people, decisions come to your own DM with a link. Replies to other
-people are drafted for your approval; they do not silently go out as you. A message in your own
+people are drafted for your approval; while Autopilot is on, a short one to a DM or a mention of
+you goes out two minutes later, marked 🤖, unless you cancel it. A message in your own
 thread that may contain a secret also falls back to a card.</p>
 <figure><img src="@/assets/tour-slack.png" width="782" height="602" loading="lazy"
-alt="A Slack reply drafted on a Chief card with a Send button"><figcaption>Real UI, scripted demo. Replies to others wait for your Send.</figcaption></figure>
+alt="A Slack reply drafted on a Chief card with a Send button"><figcaption>Real UI, scripted demo. Replies to others wait for your Send, but Autopilot's short ones, marked 🤖.</figcaption></figure>
 <h2>When the work becomes code</h2><p>The Router gives it to a worker in its own worktree.
 You can open Chief to read the diff and <a href="@/guides/verified-agent-results/">test evidence</a>.
 Followed PRs keep their worker's context for CI failures and review comments.</p>
@@ -409,7 +416,8 @@ PAGES = (
         "guides/slack/",
         "Delegate coding tasks from Slack with a reaction — Chief of Staff",
         "React with a robot emoji to delegate a Slack message to your coding agents. Answer "
-        "decisions and get results in Slack; replies to others wait for your approval.",
+        "decisions and get results in Slack; replies to others wait for your approval, but "
+        "Autopilot's short ones.",
         SLACK,
     ),
 )

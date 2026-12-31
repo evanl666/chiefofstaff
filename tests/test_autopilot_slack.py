@@ -8,8 +8,10 @@ owner's own answer take over at once. Against the stand-in Slack (scripts/fake_s
 
 import asyncio
 import json
+import re
 import time
 from contextlib import suppress
+from pathlib import Path
 
 import pytest
 from conftest import call_tool, settle
@@ -1304,3 +1306,22 @@ async def test_twenty_a_day_across_midnight(world, monkeypatch):
     await due(world, monkeypatch)
     assert posted(world, ALICE_DM) == []
     assert "20 Slack replies for you in a day" in set_aside(world, card(world))
+
+
+STALE = re.compile(
+    r"Autopilot never\s+sends|never\s+sends\s+(?:messages\s+)?(?:as you|in your name)"
+    r"|[Nn]othing\s+goes\s+out\s+in\s+your\s+name(?!\s+but)|do not silently go out as you"
+    r"|(?:\u4ece\u4e0d|\u4e0d\u4f1a)\u4ee5\u4f60\u7684\u540d\u4e49\u53d1(?:\u6d88\u606f|\u4efb\u4f55)"
+)
+SAY_SO = ["README.md", "README.zh-CN.md", "SECURITY.md", "docs/guide.md", "docs/reference.md",
+          "scripts/marketing_site.py", "scripts/growth_copy.py"]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", SAY_SO)
+def test_no_page_says_autopilot_never_sends_as_you(name):
+    """D-6: the README (PyPI's page), the docs and the site said it never sends in your name, and
+    that every reply waits. Each says what it may send now."""
+    text = (Path(__file__).parents[1] / name).read_text(encoding="utf-8")
+    assert not (found := STALE.search(text)), found and found.group(0)
+    says_so = r"(?:Autopilot[^.\u3002]{0,300}|It replies on Slack for you.{0,500}?)\U0001f916"
+    assert re.search(says_so, text, re.DOTALL)

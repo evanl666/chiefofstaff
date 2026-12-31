@@ -158,7 +158,8 @@ More: [Other coding agents, in detail](docs/reference.md#other-coding-agents-in-
 - **In a delegated thread, only your messages are your words or answers**, told by your Slack
   user id from Slack's own data; anyone else's are context for the worker. What Chief of Staff
   posted as you is never read back as yours.
-- **Nothing goes to someone else as you without your OK.** Every reply to others (the worker's
+- **Nothing goes to someone else as you without your OK,** but for the short replies Autopilot sends
+  while it is on (see [Autopilot](#autopilot)). Every reply to others (the worker's
   outcome, the line saying it's on it, the Slack session's or the Router's reply) waits on its
   card until you press *Send*. A worker's write through any Slack MCP server (Chief of Staff's,
   or one it loads, by name, command or address) is refused whatever its mode, and becomes such a
@@ -300,8 +301,25 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   one (*Known limits*), so each message also tells the worker to stop and ask you before any such
   step, and the floor and *Ask first* hold under it. At most 3 per task in a run, spaced; never a
   task you stopped or cancelled.
-- **Nothing goes out in your name.** Every turn Autopilot continued carries its origin, and what
-  that turn would send waits for you as a card.
+- **It replies on Slack for you, and nothing else goes out in your name** (since 0.1.82). A reply your
+  Slack session (or a worker that reads Slack) drafted to someone's DM, a mention of you, or a
+  thread you handed over with 🤖 goes out two minutes later, through your own *Send*, ending with 🤖,
+  unless you cancel it; at most 20 in 24 hours. Chief of Staff sends it, never a model. Code decides
+  whether it may, on Slack's own word for the place and on the text exactly as it would go: only in
+  the conversation the message came in, someone else (not a bot, an app or an automatic message)
+  having written last; and only a greeting, thanks or *I'll get back to you* in forms it knows, or
+  your own words from that same conversation. A secret, a link, a file of yours, what the share
+  links' privacy check finds, and the words it knows for a date, a promise or a decision hold it.
+- **Your words for one person stay theirs.** What you tell the Router for someone is read by code
+  from your own message: whom it is for, by a name only they go by in Slack as Chief of Staff has
+  seen it, and which of its words. A Slack message that talks the Router into passing your words to
+  someone else gets them nothing. A reply that repeats your words also needs the judge's sure yes
+  that they mean there what you meant and commit you to nothing.
+- **All of it is checked again as it is posted.** Stop, the end of its run, today's credits used,
+  *Pause watching*, *Cancel* and your own answer take a reply back, up to the moment it is posted; so
+  does an edit or deletion of the message it answers. Every turn Autopilot continued carries its
+  origin, and what that turn would send waits for you as a card; so does every other Slack reply, and
+  every comment or review on GitHub.
 - **The workers it keeps going act as you set workers to act** (on their own, or *Ask first*),
   within the floor.
 - **Every action is recorded** in an append-only, hash-chained log, checked when you open it.
@@ -534,6 +552,12 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   on; the message then tells it to stop and ask before such a step, which a worker, a model too,
   may not heed. What it runs still goes through the floor and, where it's on, *Ask first*, which
   don't hold everything (a database dropped by its own tool, or mail a script sends, may run).
+- What Autopilot's Slack replies check is words, and a model's reading of them. A sentence of yours
+  repeated alone, or the end of one, may say less than you did or the opposite ("it's a rumor that…"
+  left out); dates, promises and decisions are known by English and Chinese words, and past those
+  only by the judge, which may miss one. A name is matched against the people Chief of Staff has
+  seen in Slack: someone else who took it before the person you meant was ever seen could be taken
+  for them. *Cancel* or **Stop** within the two minutes keeps a reply from going.
 - Agents can be persuaded. Approve drafts with care, and turn *Ask first* on for workers that
   read untrusted content.
 

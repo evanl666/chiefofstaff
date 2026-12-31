@@ -83,7 +83,8 @@ too. The browser opens by itself.
    and security settings wait on a card for your *Allow once* (or a bare yes in that worker's
    chat; some cards also have *Allow for this task*), as the floor reads a line: code fed to a shell in a way it doesn't see, or your home
    folder by some other names, may run (see [Known limits](SECURITY.md#known-limits)). Slack
-   replies and PR reviews it drafts go out when you say so. The floor is enforced, not requested,
+   replies and PR reviews it drafts go out when you say so, but one: with Autopilot on, a short Slack reply to a DM or a mention of you goes
+   out two minutes after it's drafted, ending with 🤖, unless you cancel it. The floor is enforced, not requested,
    on every agent, and refuses the known ways of printing your credentials, as it reads a line.
 7. **Share a report offline.** Review what looks private, then copy a self-contained link or
    download an HTML file. Nothing is uploaded; anyone holding a copy can keep it.
@@ -128,7 +129,7 @@ message with who sent it, so a Slack message can't pass itself off as you.
 
 | On its own | Only with your OK | Never: no worker can, in any mode |
 | --- | --- | --- |
-| Works in its own folder and git worktree; your checkouts stay untouched | Sends a Slack reply or posts a PR review it drafted in your name | Print or hand on your credentials in the ways the floor knows (`gh auth token`, git's credential helpers, the files and keychain items that keep them, the environment): a check on its commands' text, since it runs as you and can read what you can; code fed to a shell in a way the floor doesn't see may run (see SECURITY.md's *Known limits*) |
+| Works in its own folder and git worktree; your checkouts stay untouched | Sends a Slack reply or posts a PR review it drafted in your name (with Autopilot on, a short Slack reply to a DM or a mention of you goes out two minutes after it's drafted, ending with 🤖, unless you cancel it) | Print or hand on your credentials in the ways the floor knows (`gh auth token`, git's credential helpers, the files and keychain items that keep them, the environment): a check on its commands' text, since it runs as you and can read what you can; code fed to a shell in a way the floor doesn't see may run (see SECURITY.md's *Known limits*) |
 | Runs tests and builds; pushes its own `chief/…` branches; opens and closes PRs and issues, edits issues and its own PRs; merges any PR its task needs merged (your branch protection still decides, unless `--admin` overrides it); starts, re-runs and cancels CI; makes a private repository (its `main` too) | Edits a PR it didn't open (but the title and description of your own PR in your own repository), approves a PR, posts a comment, reply or review as you (the card shows what it will say), pushes to `main` of a repository it didn't create, force-pushes or deletes someone else's branch, deletes a repository or release, makes something public, publishes a package or an image as you, deletes your home folder, changes security settings: one *Allow once* on its card, or your yes in its chat, as the floor reads a line (code fed to a shell in a way it doesn't see, or your home folder by some other names, may run: see SECURITY.md's *Known limits*) | Get your Slack token (no agent ever does) |
 | Reads what you let it: your code, Slack, the tools your agents have; asks you instead of guessing | Turns on a check or profile it learned, or a habit you said fewer than three times; with *Ask before changing things*, more waits for you, in the ways [SECURITY.md](SECURITY.md#known-limits) lists (other ways are known limits there): another's force push, `sudo` and its kin, GitHub writes, writes outside its folders | Run a command line that names printing your credentials, one the floor can't read whole too (such a line waits on a card where it names another action the floor holds, like `npm publish`, and runs where it names none, as a script does; what a line does without naming it may run: see SECURITY.md's *Known limits*) |
 
@@ -223,7 +224,10 @@ things*, some of that, such as a merge, waits for you. Approving a PR, a comment
 you, going public, pushing to `main` of a repository it didn't create, or deleting a repository, a
 release or someone else's branch waits for your *Allow once* on its card, or a bare yes in its chat,
 as the floor reads a line (see [Known limits](SECURITY.md#known-limits)). A Slack reply or a review
-it drafts goes out when you OK it on its card, and Autopilot never sends anything in your name. One
+it drafts goes out when you OK it on its card, but one: while Autopilot is on, a short Slack reply to a DM, a mention of you or a
+thread you handed over goes out two minutes after it's drafted, ending with 🤖, unless you cancel
+it (only a greeting, thanks, that you'll get back to them, or your own words for that conversation;
+at most 20 a day). Autopilot sends nothing else in your name. One
 OK you give by gesture: reacting 🤖 to a Slack message lets it talk with you in that thread, as you
 (it says it's on it, asks you there, and posts the outcome).
 

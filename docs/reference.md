@@ -1348,15 +1348,44 @@ and the sidebar *Autopilot until 6:00 PM*.
     you wrote to during the run (unless it then shows *No progress*: it is asked once where it
     stands). **Stop**, today's credits used, your own message to the worker, or anything new in its
     chat takes back one that hasn't gone out.
-- **Nothing goes out in your name**: no Slack reply, PR, comment or merge of its own (a worker
-  whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged). What
-  a turn it continued would send (a reply you handed over, a note to another session) waits for
-  you as a card.
+- **It replies on Slack for you** (since 0.1.82), in the conversation the message came in: a DM to
+  you, the thread of a message that mentions you, or a thread you handed over with 🤖. The reply
+  your Slack session, or a worker that reads Slack, drafted goes out two minutes later, as your own
+  *Send* would, ending with 🤖. Until then its card says *Autopilot sends this for you at 3:42 PM,
+  ending with 🤖*, with **Cancel**. At most 20 in 24 hours, and 2 in one conversation.
+  - **When:** someone else wrote last there, in the last 24 hours; not a bot or an app, nor a
+    message that looks automatic (one that ends with a robot, say: another person's own Autopilot).
+  - **What:** one line of plain text whose every sentence is a greeting, thanks or *I'll get back to
+    you* in one of the usual forms, or your own words exactly as you wrote them, from that same
+    conversation and the last week (at least three words of them; never words of yours that say no,
+    ask, hedge or report what someone else said). Never a link, code, a mention, an emoji but its
+    own 🤖, a file on your computer, what the privacy check of share links finds (a secret, an email
+    address, an internal address…), or English or Chinese words it knows for a date or time, a
+    promise, a decision, or what only you decide.
+  - **Which words of yours count:** your messages in that conversation, what you type on its card
+    (*Ask to redo…*), and what you tell the Router for that person: *Tell Alice in her DM: the export
+    is fixed*. Chief of Staff reads your own message for whom it is for, whatever the Router says of
+    it: one person, by a name only they go by among those it has seen in Slack. Only the sentence
+    after that address may be repeated (or all you put in quotes), and only there. Without *in her
+    DM*, it is for the conversation the Router names. What you say for one conversation never goes to
+    another, another thread of the same channel included.
+  - **Its judge reads every reply that repeats your words** (or uses a name someone gave themself),
+    with what was asked, and must be sure that it commits you to nothing and means there what you
+    meant. It is a model and may misread; without its yes, the reply waits for you.
+  - Just before it goes, all of it is checked again. It waits for you instead if someone wrote there
+    since, if the message it answers was edited or deleted, or after *Cancel*, **Stop**, the end of
+    its run, today's credits used, *Pause watching*, your answer on the card, or a message of yours
+    there or to the session that drafted it. Any other reply waits on its card, saying why (*Set
+    aside: it says something you didn't say for this conversation*).
+- **Nothing else goes out in your name**: no other Slack message, PR, comment or merge of its own (a
+  worker whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged).
+  GitHub comments and reviews stay yours. What a turn it continued would send (a reply you handed
+  over, a note to another session) waits for you as a card.
 
 **How workers act.** Autopilot handles things for you: every turn it continues, and every turn
 its work leads to (a message the Router sends from it, a note from another worker), runs as you
 set workers to act: on their own, or asking before changing things (Settings → General →
-*Workers*, or a worker's own **⋯**). The floor holds either way, and nothing goes out in your name.
+*Workers*, or a worker's own **⋯**). The floor holds either way, and nothing goes out in your name but its Slack replies (above).
 Writing to a worker yourself hands it back to you. (Before 0.1.65 its own *While Autopilot is on,
 workers ask first* put those turns under *Ask first*; that setting is gone, and is kept in the
 saved settings only for an earlier version.)
@@ -1368,7 +1397,7 @@ yet comes back under *Needs you*, saying so). An *Allow once* it gave that its w
 yet is withdrawn: its card comes back under *Needs you*, saying so, and the worker's run of it is
 refused until you allow it. A command already running on its OK runs on. A run that ends at its
 time (or that Chief of Staff, starting, finds past it) takes back such an *Allow once* the same
-way.
+way. A Slack reply it hadn't sent yet never goes: its card is yours, saying so.
 
 **Spend.** *Credits a day* is a daily limit on what Autopilot spends. Its judge and the turns it
 starts count against it, each turn once it ends (Copilot's credits as Copilot counts them; on
@@ -1378,12 +1407,14 @@ the limit it stops for the day and says so.
 **When it ends**, one card at the end of the Router's chat, *While you were away*, says what it
 did and left you: each row opens its entry in the record, with *Undo* on an acceptance and
 *Change* on a decision, and *then:* what the worker did next. *Allowed once* lists each command
-it allowed: the worker, the command, and why its card asked. A daily or Focus summary due during
-a run of a day or less is folded in; a longer run gets its part in each daily summary. *Handled
-for you* gets one row per run.
+it allowed: the worker, the command, and why its card asked. *Replied on Slack* lists each reply it
+sent, where and what it said; one it didn't send is under *Waiting for you*. A daily or Focus
+summary due during a run of a day or less is folded in; a longer run gets its part in each daily
+summary. *Handled for you* gets one row per run.
 
 **The record** (from *4 done*, *View all*, *Handled for you* or Settings): every run, newest first,
-each action with what it rested on, its evidence and what came next; *Left for you* shows only what
+each action with what it rested on, its evidence and what came next (a Slack reply waiting to go
+has *Cancel*); *Left for you* shows only what
 waits; *Copy as Markdown*. It is append-only and hash-chained: *Undo* and *Change* add entries, and
 a record changed outside Chief of Staff says so. Ask the Router "what did autopilot do last
 night?": it answers from the record only, each entry linked.
@@ -1418,7 +1449,8 @@ then Settings → Connections → Slack says *Add reactions:read to pick up 🤖
 everywhere.* Everything else works without it.
 
 The Router forwards messages that need a reply to the **Slack session**, which reads the
-conversation and drafts a reply in your voice for you to approve. Messages that need work go to
+conversation and drafts a reply in your voice for you to approve (while
+[Autopilot](#autopilot) is on, it may send a short one for you). Messages that need work go to
 a worker with Slack access, whose reply is drafted in the conversation they came from. Older
 messages aren't replayed on first enable. Your own messages are never news, though Slack's
 search lists them: only your reaction hands one of yours over.
@@ -1434,7 +1466,8 @@ empty it to turn this off, in **Settings → Connections → Slack**.
 the message you reacted to is drafted as you, with the outcome (not progress), and waits on its
 card: *Send* posts it in that thread, as you. So does everything else that would reach someone
 else in your name: the line saying it's on it, a reply from the Slack session or the Router, and
-whatever a worker tries to send with a Slack tool of its own.
+whatever a worker tries to send with a Slack tool of its own. While [Autopilot](#autopilot) is on,
+it may send a short one for you, as its rules say.
 
 - **In a thread of your own** (your own DM, your message nobody else wrote under), your reaction
   is your OK: the worker's reply goes out at once, with no card. One reply goes out at once for
@@ -2738,7 +2771,8 @@ card).
 
 **Nothing is sent as you without your approval**: what Chief of Staff sends itself (a Slack reply,
 a PR review or reply from its card, what *Prepared for you* publishes) goes only once you approve
-it (a reply to a message you reacted to is approved by your reaction), and no worker gets your
+it (a reply to a message you reacted to is approved by your reaction; while Autopilot is on, it may
+send a short Slack reply for you that you can cancel), and no worker gets your
 Slack connection. Write tools of MCP servers you added are the exception: they run as in your own
 sessions. [SECURITY.md](../SECURITY.md) says which boundaries the OS enforces and which rely on
 the model.

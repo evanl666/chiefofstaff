@@ -178,7 +178,7 @@ agent, goes through them before the worker's mode is looked at.
 
 Workers act on GitHub as the owner, checked by the floor and, where it's on, *Ask first* (above).
 Chief of Staff itself sends as the owner only what the owner approved or chose to have go out by
-itself: Slack replies (`drafts.py`), drafted reviews, and what *Pull requests* publishes
+itself: Slack replies (`drafts.py`; Autopilot's while it is on, `autopilot/replies.py`), drafted reviews, and what *Pull requests* publishes
 (`publish.py`, journaled in `control.py`). One resolver decides for all PR work (`prwork.pr_mode`,
 `publication`): a PR's fix, edits and replies go together, on the owner's one OK or, where they
 chose Automatic, by themselves: a fix only once its frozen runs show it works test by test
@@ -226,6 +226,9 @@ reports done.
 - `followups.py`: a worker that stopped before its task was done is told to go on, past three
   gates: no step of the owner's found in its words (`risky.py`), the judge sure of it, and the
   message's own "stop and ask first". `steps.py` learns the next steps the owner usually gives.
+- `replies.py`: a drafted Slack reply sent for the owner two minutes later through their own *Send*.
+  An allow-list decides what it may say, `addressed.py` reads from the owner's own message whom it is
+  for, and the judge reads a reply that repeats their words; checked again as it is posted.
 - `verify.py`, `results.py`: before accepting a result, Chief of Staff runs its checks itself, on
   a private copy of the exact commit, offline.
 - `logbook.py`: every action in an append-only, hash-chained record; `origin.py` marks every turn
