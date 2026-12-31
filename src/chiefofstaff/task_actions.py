@@ -5211,11 +5211,7 @@ class TaskActions:
         named = None if chatted else task_id
         prompt = wrap("owner", "message", said, task=named, reply_in=spoken)
         notes = [f"This answers your decision card: {c['target']['question']}" for c in decided]
-        notes += [
-            f"The owner asks about your decision card before deciding: answer them. The card "
-            f"({c['target']['question']}) stays open for their decision."
-            for c in asked_back
-        ]
+        notes += [decisions.stays(c, words) for c in asked_back]
         notes += [question_stays(found) for found in kept]
         prompt += "".join("\n\n" + wrap("system", "context", note) for note in notes)
         if answers:

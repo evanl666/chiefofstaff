@@ -47,6 +47,7 @@ from .models import (
     WithdrawDraft,
     leak_proof,
 )
+from .named import Ask
 from .peers import TellSession, clip
 from .policy import within
 from .pr_edits import PRUpdate
@@ -3615,6 +3616,13 @@ class Tools:
                 f"Not sent: {why} The owner sees this on a card in this chat, with what they can "
                 f"do ({can}): do not say it again, and give it to no other worker."
             )
+        if (
+            target["role"] == WORKER
+            and params.task in {"continue", "note"}
+            and params.answers_question
+            and (said := self.unclear_answer(target["id"], task, params.text))
+        ):
+            raise ValueError(said)
         # Checked before anything changes: a closed worker is not reopened for a refused title.
         title = deliverable_title(params.title) if params.task == "new" else ""
         if title:
@@ -3869,6 +3877,25 @@ class Tools:
         if not task:
             return "Delivered."
         return f"Delivered (task {task['id']})." + (f" {moved}" if moved else "")
+
+    def unclear_answer(self, session_id: str, task: dict | None, text: str) -> str:
+        """The Router passes an answer on to a worker that waits on several decision cards, and
+        does not say which it answers: asked for it, never one answer for two questions. ""
+        otherwise (or when it answers a question the worker reported)."""
+        decisions = self.runtime.decisions
+        cards = decisions.own_cards(session_id, task)
+        if (
+            not cards
+            or decisions.meant(cards, text)
+            or self.runtime.asks.session_questions(session_id)
+        ):
+            return ""
+        listed = "; ".join(f"“{clip(card['target']['question'], 200)}”" for card in cards)
+        return (
+            f"Not sent: that worker waits on {len(cards)} decision cards ({listed}), and your "
+            "message does not say which the owner answered. Call again naming it (the command, "
+            "file or PR it asks about, with their answer); the other stays open for them."
+        )
 
     def owner_said(self, caller: str, quoted: bool) -> str:
         """The owner's message the Router's turn answers, for the Slack session, as they wrote
@@ -5629,7 +5656,11 @@ class Tools:
             task
             and row["role"] == WORKER
             and params.status in {"question", "blocked"}
-            and (said := self.runtime.asks.held_ask(caller, task))
+            and (
+                said := self.runtime.asks.held_ask(
+                    caller, task, Ask(params.summary, tuple(params.options))
+                )
+            )
         ):
             # The owner's answer, or the Router's or their newer word on this task, is unread:
             # no question built without it (E156).

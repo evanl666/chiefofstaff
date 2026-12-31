@@ -29,6 +29,7 @@ from . import agents
 from .envelope import sender, short, wrap
 from .limits import heuristic_view
 from .models import DraftDecision
+from .named import Ask, Verdict, compare
 from .peers import clip
 from .store import now
 from .tasks import ENDED
@@ -146,13 +147,15 @@ def when(iso: str) -> str:
 
 def same_question(one: str, other: str) -> bool:
     """The same question in all but spacing, case, punctuation or a word or two (not one that
-    asks more, or about something else)."""
+    asks more, or about something else: another file, PR, version, day…)."""
 
     def plain(text: str) -> str:
         return " ".join(re.sub(r"[^\w\s]", " ", text.casefold()).split())
 
     a, b = plain(one), plain(other)
-    return bool(a) and (a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.9)
+    if not a or compare(Ask(one), Ask(other)) > Verdict.ALIKE:
+        return False
+    return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.9
 
 
 def clock(iso: str) -> str:
@@ -324,14 +327,15 @@ class Asks:
         self.runtime.publish_state()
         return filed
 
-    def held_ask(self, session_id: str, task: dict | None) -> str:
+    def held_ask(self, session_id: str, task: dict | None, ask: Ask | None = None) -> str:
         """A worker asks the owner about a task (a decision card, a question or blocked report,
         its question card) while what the owner or the Router sent it about that task is still
         unread: sent into its turn and not seen there yet, or not sent at all. Then no card: the
         owner's own answer to what it asked is given to it instead (R1: a second card built on
         what it found before reading the answer); any other instruction holds the ask back, for
-        it to read that first (E156). Once for each message: asked again, it asks as usual.
-        What it is told, or "" to ask."""
+        it to read that first (E156), and so does their answer to a question that is surely not
+        `ask`. Once for each message: asked again, it asks as usual. What it is told, or "" to
+        ask."""
         if not task or not self.states[session_id].busy:
             return ""  # (Asked in no turn of its own: nothing came in it.)
         unread = self.delivery.unread(session_id, task["id"])
@@ -341,7 +345,12 @@ class Asks:
         if not fresh:
             return ""
         self.store.set(key, json.dumps(sorted(held | {m["id"] for m in fresh})))
-        if answers := [m for m in fresh if m["meta"].get("answers")]:
+        if answers := [
+            m
+            for m in fresh
+            if m["meta"].get("answers")
+            and not (ask and compare(ask, Ask(str(m["meta"].get("asked") or ""))) == Verdict.OTHER)
+        ]:
             self.answer_given(session_id, task["id"])
             meta = answers[-1]["meta"]
             asked = clip(" ".join(str(meta.get("asked") or "").split()), 300)
@@ -361,7 +370,8 @@ class Asks:
                 f"Not asked: the owner already answered{f' “{asked}”' if asked else ''} at "
                 f"{at}: {answer}{f' ({decision})' if decision else ''}. Their answer reaches "
                 "you as a message you have not read yet. Re-check your question against it, and "
-                "go on with it."
+                "go on with it. If yours is another question, which it does not answer, ask it "
+                "again."
             )
             if decision:
                 text += (
@@ -1065,7 +1075,7 @@ class Asks:
         if row and row["role"] == "worker":
             # The task it asks on: where its question stays if nobody answers in time.
             task = self.runtime.at_work(session_id)
-            if said := self.held_ask(session_id, task):
+            if said := self.held_ask(session_id, task, Ask(question, tuple(target["choices"]))):
                 return {"answer": said, "wasFreeform": True}  # No card built without it.
             target["task_id"] = task["id"] if task else ""
             if said := self.decided_already(session_id, task, question, target["choices"]):

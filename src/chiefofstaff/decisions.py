@@ -27,9 +27,10 @@ from pydantic import BaseModel, Field
 from . import ingress
 from .asks import asks_back, clock
 from .envelope import wrap
-from .ledger import apart, likeness, option_words, related, same_value, topic
+from .ledger import SAME, alike_options, likeness, related, same_value, topic
 from .limits import heuristic_view
 from .models import DraftDecision, NestedArguments
+from .named import QUOTES, Ask, Verdict, compare, names_subject, short_answer
 from .roles import ROUTER, WORKER
 from .store import hours_ago, now
 from .tasks import OPEN
@@ -41,19 +42,12 @@ logger = logging.getLogger(__name__)
 
 # How a decision card ends that nobody waits on once its worker closed.
 CLOSED = "Its worker was closed."
+# The owner answering every card of a worker at once.
+TO_ALL = re.compile(
+    r"\b(?:both|all (?:of )?(?:them|these|those)|(?:yes|no|ok) to all)\b|都|全部", re.IGNORECASE
+)
 # Changes of one decision this close together are one change card (E154).
 CHANGE_DEBOUNCE_HOURS = 2
-# Quotes and brackets around an option's words, as the owner may type them or not.
-QUOTES = re.compile("[\"'`\u2018\u2019\u201c\u201d\u300c\u300d\u300e\u300f()\\[\\]]")
-
-
-# Options any choice may offer: two of them in common say nothing.
-TRIVIAL = frozenset({"", "yes", "no", "ok", "skip", "none", "other", "neither", "both", "later"})
-
-
-def same_key(text: str) -> str:
-    """An option as compared: case, spacing, quotes and final punctuation aside."""
-    return " ".join(QUOTES.sub(" ", text.casefold()).split()).rstrip(".!?\u3002\uff01\uff1f")
 
 
 def same_words(one: str, other: str) -> bool:
@@ -84,7 +78,8 @@ class AskDecision(NestedArguments):
     )
     distinct: bool = Field(
         default=False,
-        description="After ask_decision listed open decisions: true when yours is a different one",
+        description="After ask_decision answered with an open card or an earlier decision: true "
+        "when yours is another question",
     )
     seen_precedents: bool = Field(
         default=False,
@@ -139,6 +134,32 @@ def decision_id() -> str:
 def value(text: str) -> str:
     """What a decision settles on: its answer ("Q → A"), or all of it when it has none."""
     return text.partition(" \u2192 ")[2] or text
+
+
+def question_of(text: str) -> Ask:
+    """What a decision was asked as, with its answer ("Q → A"), or what it says."""
+    question, _, answer = text.partition(" \u2192 ")
+    return Ask(question, (), answer)
+
+
+def card_ask(card: dict, session_id: str = "") -> Ask:
+    """What a card asks; in the words of one of its askers, when it joined with others."""
+    target = card["target"]
+    own = next((a.get("question") for a in target["askers"] if a["session_id"] == session_id), "")
+    options = tuple(option["choice"] for option in target.get("options") or [])
+    return Ask(own or target["question"], options)
+
+
+def of_another(ask: Ask, card: dict, session_id: str = "") -> bool:
+    """Whether a question is surely not a card's: each names another command, file, PR, version,
+    day… (named.py)."""
+    asked = {card_ask(card), card_ask(card, session_id)}
+    return all(compare(ask, one) == Verdict.OTHER for one in asked)
+
+
+def card_words(card: dict) -> tuple[str, ...]:
+    asked = card_ask(card)
+    return asked.text, *asked.options
 
 
 def clean(text: str, limit: int) -> str:
@@ -303,7 +324,8 @@ class Decisions:
         }
         cards = self.open_cards("decision")
         reconsidered = self.reconsidered(params, task)
-        if not reconsidered and (said := self.runtime.asks.held_ask(caller, task)):
+        asking = Ask(question, tuple(o.choice for o in params.options if o.choice.strip()))
+        if not reconsidered and (said := self.runtime.asks.held_ask(caller, task, asking)):
             # What the owner (or the Router) sent about this task is unread: no card built
             # without it. Only a reconsideration of their answer is asked as such.
             return said
@@ -313,11 +335,14 @@ class Decisions:
             for card in cards
             if any(self.asker_of(a, caller, task) for a in card["target"]["askers"])
         ]
-        if (own := params.same_as.strip()) and (
-            card := next((c for c in mine if c["id"] == own), None)
-        ):
+        named = next((c for c in cards if c["id"] == params.same_as.strip()), None)
+        if named and named in mine and not self.shared_with_another(asking, named, caller):
             # What it found since, on the card it asked (E155): the same card, updated.
-            return self.update_card(card, params, question, caller)
+            return self.update_card(named, params, question, caller)
+        if named and of_another(asking, named, caller):
+            # It says others' card asks the same, but each names something else: the answer to
+            # theirs is none to its question. A card of its own.
+            params = params.model_copy(update={"same_as": ""})
         ledger = self.runtime.ledger
         anchor = ledger.anchor(caller, task["id"] if task else "")
         # The subject it asks about (E159: Chief of Staff tells which asks are one choice, not
@@ -328,14 +353,19 @@ class Decisions:
         changes: dict | None = None  # Autopilot's decision the owner's answer changes.
         linked = {d["id"] for d in self.for_task(task["id"])} if task else set()
         if not (params.same_as.strip() or reconsidered):
-            same = [card for card in mine if same_words(question, card["target"]["question"])]
+            same = [
+                card
+                for card in mine
+                if same_words(question, card["target"]["question"])
+                and compare(asking, card_ask(card)) < Verdict.UNSURE
+            ]
             if same:
                 return (
                     f"Asked already: card {same[0]['id']} waits for the owner's decision. It "
                     'arrives as a type="decision" message. End your turn now, unless parts of '
                     "your task do not depend on it."
                 )
-            if alike := [c for c in mine if self.same_choice(c, question, params.options)]:
+            if alike := [c for c in mine if self.same_choice(c, asking)]:
                 # Its own card asks this choice already, in other words: that card, whatever
                 # distinct says (QA 0.1.61 Q2: two cards for one choice from one worker).
                 card = alike[0]
@@ -346,14 +376,17 @@ class Decisions:
                     "question, why and options: that card is updated. End your turn now, unless "
                     "parts of your task do not depend on it."
                 )
-            joined = [c for c in mine if any(a.get("joined") for a in c["target"]["askers"])]
-            if mine and not params.distinct:
+            # (Not those that surely ask something else: another command, file, PR…)
+            maybe = [c for c in mine if not of_another(asking, c, caller)]
+            joined = [c for c in maybe if any(a.get("joined") for a in c["target"]["askers"])]
+            if maybe and not params.distinct:
                 # Asked again in other words while its card waits (never a second card of its
                 # own for it).
+                card = maybe[0]
                 return (
-                    f"Asked already: your card {mine[0]['id']} (“{mine[0]['target']['question']}”) "
+                    f"Asked already: your card {card['id']} (“{card['target']['question']}”) "
                     "waits for the owner's decision on this task. To add what you found since, "
-                    f'call ask_decision with same_as="{mine[0]["id"]}" and the question, why and '
+                    f'call ask_decision with same_as="{card["id"]}" and the question, why and '
                     "options as they stand now: that card is updated. Only if yours is another "
                     "decision, ask it with distinct=true."
                 )
@@ -365,9 +398,9 @@ class Decisions:
                     lambda a: bool(a.get("joined")) and self.asker_of(a, caller, task),
                     "expired",
                     CLOSED,
+                    joined,
                 )
-            choices = [o.choice for o in params.options]
-            matches = ledger.match(question, anchor, options=choices, session_id=caller)
+            matches = ledger.match(question, anchor, options=asking.options, session_id=caller)
             found = [m for m in matches if m["level"] == "same"]
             decision = next(
                 (
@@ -382,14 +415,7 @@ class Decisions:
                     self.current(d["id"])
                     for d in reversed(self.for_task(task["id"]) if task else [])
                     if d["status"] == "active"
-                    and (
-                        related(
-                            question,
-                            d["text"].partition(" \u2192 ")[0],
-                            option_words(choices) | ledger.decision_values(d),
-                        )
-                        or self.same_options(d, params.options, question)
-                    )
+                    and any(self.settles(asking, was) for was in ledger.decided_asks(d))
                 ),
                 None,
             )
@@ -398,26 +424,21 @@ class Decisions:
                 # in other words): asked again, it gets their decision (owner report 0.1.57,
                 # R1). Not another question on that task (owner report 0.1.58). A new card
                 # is a reconsideration that says why, or another decision it says is.
-                return (
-                    f"The owner decided this already ({clock(decision['created_at'])}): "
-                    f"{decision['text']} ({decision['id']}). Go on with it: do not ask "
-                    "again. If what you found since calls it into question, ask again with "
-                    f'replaces="{decision["id"]}" and say in why what changed: the owner '
-                    "reconsiders it. Only if yours is another decision that this does not "
-                    "settle, ask it again with distinct=true."
-                )
+                return self.decided_already(decision, question)
             autopilot = self.runtime.autopilot
+            subjects = {m["subject"]["id"] for m in found}
             earlier = autopilot.decided_before(
-                caller, task, question, [o.choice for o in params.options],
-                {m["subject"]["id"] for m in found},
-            )  # fmt: skip
+                caller, task, question, list(asking.options), subjects
+            )
+            if earlier and not self.autopilot_settles(asking, earlier, subjects):
+                earlier = None  # About something else: its answer is none to this.
             if earlier and task and autopilot.takes(row):
                 # Autopilot decided it already, and is on: its decision, as the owner's is
                 # reused (QA Q9). Not if it says it is another decision, having heard it.
                 if not self.shown(caller, task, [earlier], params.distinct) and (
                     said := autopilot.decided_again(row, task, earlier, question)
                 ):
-                    return said
+                    return f"{said} The question it answered: “{earlier['question']}”."
             elif earlier and not params.distinct:
                 # Off: the owner's card says what Autopilot decided; their answer changes it.
                 changes = earlier
@@ -446,9 +467,13 @@ class Decisions:
                 (c for c in cards if c["target"].get("replaces") == reconsidered["id"]), None
             )
         ):
-            # Another worker asks the owner to reconsider it already: one card for it.
-            params = params.model_copy(update={"same_as": joined_card["id"]})
-        if reconsidered:
+            # Another worker asks the owner to reconsider it already: one card for it. (For
+            # something else, a card and a subject of its own: the first one answered replaces
+            # the decision, and the other leaves.)
+            if not of_another(asking, joined_card):
+                params = params.model_copy(update={"same_as": joined_card["id"]})
+                subject = ledger.of_decision(reconsidered)
+        elif reconsidered:
             subject = ledger.of_decision(reconsidered)
         if params.same_as.strip():
             card = next((c for c in cards if c["id"] == params.same_as.strip()), None)
@@ -569,40 +594,53 @@ class Decisions:
             f"message. End your turn now, unless parts of your task do not depend on it.{said}"
         )
 
-    def same_options(self, decision: dict, options: list[DecisionOption], question: str) -> bool:
-        """Whether a question offers the choices a decision its task relies on was made among
-        (live D2: "Which file format does the export use?" with CSV and JSON, after "CSV or
-        JSON?"): two of them or more, not counting yes, no and the like, about nothing the
-        other does not name (the metrics server's port is not the API's: QA 0.1.61 Q3)."""
-        subject = self.runtime.ledger.of_decision(decision)
-        decided = [value(decision["text"])]
-        for row in self.store.all(
-            "SELECT options FROM asks WHERE subject_id=? AND options!=''",
-            (subject["id"] if subject else "",),
-        ):
-            decided += json.loads(row["options"])
-        return self.alike_options(
-            [o.choice for o in options], decided, question, decision["text"].partition(" → ")[0]
+    @staticmethod
+    def decided_already(decision: dict, question: str) -> str:
+        """What a worker that asks a choice the owner made already is told: which question they
+        answered, their answer, and how to ask its own when it is another one."""
+        asked, arrow, answer = decision["text"].partition(" \u2192 ")
+        said = f"“{asked}” → {answer}" if arrow else decision["text"]
+        return (
+            f"The owner decided this already ({clock(decision['created_at'])}): {said} "
+            f"({decision['id']}). If that answers what you ask now (“{brief(question, 200)}”), "
+            "go on with it: do not ask again. If yours is about something else (another command, "
+            "file, PR, version, day…), the owner has not answered it: ask it again with "
+            "distinct=true, for a card of its own. If what you found since calls their decision "
+            f'into question, ask again with replaces="{decision["id"]}" and say in why what '
+            "changed: the owner reconsiders it."
         )
 
     @staticmethod
-    def alike_options(mine: list[str], theirs: list[str], one: str, other: str) -> bool:
-        """Two asks offering two or more of the same options (not yes, no and the like), about
-        nothing the other does not name."""
-        asked = {plain for choice in mine if (plain := same_key(choice)) not in TRIVIAL}
-        given = {same_key(choice) for choice in theirs} - TRIVIAL
-        values = option_words([*mine, *theirs])
-        return len(asked & given) >= 2 and not apart(topic(one), topic(other), values)
+    def shared_with_another(ask: Ask, card: dict, session_id: str) -> bool:
+        """Whether a card its asker updates is others' too, and it asks something else now."""
+        others = any(a["session_id"] != session_id for a in card["target"]["askers"])
+        return others and of_another(ask, card, session_id)
 
-    def same_choice(self, card: dict, question: str, options: list[DecisionOption]) -> bool:
+    @staticmethod
+    def settles(ask: Ask, was: Ask) -> bool:
+        """Whether a question on a task is one its decision answered (`was`, as it was asked):
+        in other words, or among the same options."""
+        return related(ask, was) or alike_options(ask, was)
+
+    def autopilot_settles(self, ask: Ask, earlier: dict, subjects: set[str]) -> bool:
+        """The same for a decision Autopilot made (Autopilot.decided_before)."""
+        subject = self.runtime.ledger.subject_of("decision", earlier["card_id"]) or {}
+        options = tuple(str(option.get("choice") or "") for option in earlier["options"])
+        was = Ask(earlier["question"], options, earlier["choice"])
+        return subject.get("id") in subjects or self.settles(ask, was)
+
+    @staticmethod
+    def alike_options(mine: list[str], theirs: list[str], one: str, other: str) -> bool:
+        """Two asks offering two or more of the same options, about nothing the other does not
+        name (ledger.alike_options)."""
+        return alike_options(Ask(one, tuple(mine)), Ask(other, tuple(theirs)))
+
+    @staticmethod
+    def same_choice(card: dict, ask: Ask) -> bool:
         """Whether a question asks the choice an open card of its asker asks (in other words,
         or among the same options): Chief of Staff tells, not the model (E159, QA 0.1.61 Q2)."""
-        target = card["target"]
-        theirs = [o["choice"] for o in target.get("options") or []]
-        mine = [o.choice for o in options]
-        values = option_words([*mine, *theirs])
-        same = likeness(question, target["question"], values)[0] == "same"
-        return same or self.alike_options(mine, theirs, question, target["question"])
+        asked = card_ask(card)
+        return likeness(ask, asked)[0] == SAME or alike_options(ask, asked)
 
     def shown(self, caller: str, task: dict | None, decisions: list[dict], distinct: bool) -> bool:
         """Whether it was shown these decisions its task relies on and says its question is
@@ -942,17 +980,39 @@ class Decisions:
         decided = ledger.decided(ledger.subject_of("decision", card["id"]))
         return [decided["id"]] if decided else []
 
+    def own_cards(self, session_id: str, task: dict | None) -> list[dict]:
+        """The open decision cards a worker waits on, on a task."""
+        return [
+            card
+            for card in self.open_cards("decision")
+            if any(self.asker_of(a, session_id, task) for a in card["target"]["askers"])
+        ]
+
+    def meant(self, cards: list[dict], text: str) -> list[dict]:
+        """Which of a worker's open cards a message answers: the only one; of several, those
+        whose command, file, PR… it names, else those it picks an option of or speaks of, unless
+        that is all of them ("Allow once", when each offers it). None when it doesn't tell: they
+        stay, never one answer for two questions. All when it says so ("yes to both")."""
+        if len(cards) < 2 or TO_ALL.search(short_answer(text)):
+            return cards
+        if named := [card for card in cards if names_subject(text, card_ask(card))]:
+            return named
+        words = topic(short_answer(text))
+        for told in (
+            [card for card in cards if self.named(card["target"], text)],
+            [card for card in cards if words & topic("\n".join([*card_words(card)]))],
+        ):
+            if 0 < len(told) < len(cards):
+                return told
+        return []
+
     async def relayed(self, session_id: str, task: dict | None, text: str) -> list[dict]:
         """The Router passed the owner's answer on to a worker waiting on its decision card
         (message_session with answers_question): the card is answered once, through the Router
         (QA 0.1.61 Q1: it stayed under Needs you, and answered later, two decisions were in
         force). A message that names one of its options is their decision on it; the other
         workers that waited on it hear it (this one has the Router's message). The cards."""
-        cards = [
-            card
-            for card in self.open_cards("decision")
-            if any(self.asker_of(a, session_id, task) for a in card["target"]["askers"])
-        ]
+        cards = self.meant(self.own_cards(session_id, task), text)
         for card in cards:
             target = card["target"]
             picked = self.named(target, text) if target.get("options") else ""
@@ -999,7 +1059,7 @@ class Decisions:
         choice (the owner told it the answer): those cards are answered with it, once (QA 0.1.61
         Q1), the decision in force on that choice; the workers it was linked to heard it."""
         ledger = self.runtime.ledger
-        question = decision["text"].partition(" \u2192 ")[0]
+        asked, stated = question_of(decision["text"]), " \u2192 " not in decision["text"]
         answered = []
         for card in self.open_cards("decision"):
             target = card["target"]
@@ -1008,10 +1068,9 @@ class Decisions:
             ):
                 continue
             subject = ledger.subject_of("decision", card["id"]) or {}
-            values = option_words([o["choice"] for o in target.get("options") or []])
             if (
                 subject.get("decision_id") != decision["id"]
-                and likeness(question, target["question"], values)[0] != "same"
+                and likeness(card_ask(card), asked, stated=stated)[0] != SAME
             ):
                 continue
             short = brief(value(decision["text"]), 80)
@@ -1065,16 +1124,14 @@ class Decisions:
         ("before I pick: what does B change?"): the card stays (`asked_back`)."""
         if asks_back(text):
             return []
+        cards = self.meant(self.own_cards(session_id, task), text)
         # Claimed before the asker leaves its cards (claim).
-        claims = {
-            card["id"]: self.claim(card, text, session_id)
-            for card in self.open_cards("decision")
-            if any(self.asker_of(asker, session_id, task) for asker in card["target"]["askers"])
-        }
+        claims = {card["id"]: self.claim(card, text, session_id) for card in cards}
         left = self.drop_askers(
             lambda asker: self.asker_of(asker, session_id, task),
             "answered",
             f"Answered in chat: {clean(text, 300)}",
+            cards,
         )
         for card in left:
             claimed = claims.get(card["id"], ([], []))
@@ -1110,15 +1167,24 @@ class Decisions:
         return left
 
     def asked_back(self, session_id: str, task: dict | None, text: str) -> list[dict]:
-        """The decision cards this worker waits on that the owner's message asks about instead
-        of answering."""
-        if not asks_back(text):
-            return []
-        return [
-            card
-            for card in self.open_cards("decision")
-            if any(self.asker_of(a, session_id, task) for a in card["target"]["askers"])
-        ]
+        """The decision cards this worker waits on that the owner's message leaves open: it asks
+        about them instead of answering, or does not say which of them it answers (`meant`)."""
+        cards = self.own_cards(session_id, task)
+        return cards if asks_back(text) or not self.meant(cards, text) else []
+
+    @staticmethod
+    def stays(card: dict, text: str) -> str:
+        """What a worker is told of a card its owner's message leaves open."""
+        question = card["target"]["question"]
+        if asks_back(text):
+            return (
+                "The owner asks about your decision card before deciding: answer them. The card "
+                f"({question}) stays open for their decision."
+            )
+        return (
+            "The owner's message does not say which of your open decision cards it answers. This "
+            f"card ({question}) stays open for their decision."
+        )
 
     @staticmethod
     def asker_of(asker: dict, session_id: str, task: dict | None) -> bool:
@@ -1126,11 +1192,20 @@ class Decisions:
             not task or not asker.get("task_id") or asker["task_id"] == task["id"]
         )
 
-    def drop_askers(self, gone: Callable[[dict], bool], status: str, outcome: str) -> list[dict]:
-        """Askers that no longer wait leave their cards; a card nobody waits for ends with
-        `status` and `outcome`. The cards they left."""
+    def drop_askers(
+        self,
+        gone: Callable[[dict], bool],
+        status: str,
+        outcome: str,
+        only: list[dict] | None = None,
+    ) -> list[dict]:
+        """Askers that no longer wait leave their cards (`only`: of these); a card nobody waits
+        for ends with `status` and `outcome`. The cards they left."""
         left = []
+        ids = None if only is None else {card["id"] for card in only}
         for card in self.open_cards("decision"):
+            if ids is not None and card["id"] not in ids:
+                continue
             askers = [a for a in card["target"]["askers"] if not gone(a)]
             if len(askers) == len(card["target"]["askers"]):
                 continue
@@ -1315,11 +1390,7 @@ class Decisions:
                 # Told of the change below, as every task that relied on it.
                 self.tasks.move(task_id, "running", reason="decision", progress=f"Decided: {short}")
         affected = []
-        if (
-            old
-            and not moot
-            and (reworded or all(same_words(value(row["text"]), value(text)) for row in old))
-        ):
+        if old and not moot and (reworded or all(self.unchanged(row["text"], text) for row in old)):
             # Recorded again in the same words, or the same answer in other words (to link more
             # tasks, say): nothing changed, so no worker is told to redo anything, and no
             # finished task reopens (E154).
@@ -1357,6 +1428,12 @@ class Decisions:
         for task_id in relying:
             self.runtime.task_actions.publish(self.tasks.get(task_id))
         return {"decision": decision, "affected": affected}
+
+    @staticmethod
+    def unchanged(old: str, new: str) -> bool:
+        """The same answer to the same question ("Run `a`? → Yes" is not "Run `b`? → Yes")."""
+        same = compare(question_of(new), question_of(old)) < Verdict.UNSURE
+        return same and same_words(value(old), value(new))
 
     async def propagate(self, tasks: list[dict], old: list[dict], decision: dict) -> list[dict]:
         """A worker's tasks relied on a decision that changed: it adjusts and confirms, told

@@ -6,10 +6,11 @@ once, and known by every worker that waits on it.
   (`question`, by its `ownerq:` id), a question card (`ask_user`, Copilot's ask_user), a note of
   the Router's that needs the owner (`notify`), and an ask at the end of a done report filed as
   a question (Tools.embedded_ask).
-- Sameness is Chief of Staff's, not the asking model's: the topic words of two asks (numbers
-  whole, Chinese as character pairs) are compared, with no model call (a tool call answers at
-  once). The same within one owner request (a team is a request's tasks) or a worker's own tasks
-  joins one subject; across requests it is only "possibly the same", for the owner to Merge.
+- Sameness is Chief of Staff's, not the asking model's: what two asks name (a command, a file, a
+  PR, a version, a day: named.py) and their topic words (numbers whole, Chinese as character
+  pairs) are compared, with no model call (a tool call answers at once). The same within one owner
+  request (a team is a request's tasks) or a worker's own tasks joins one subject; across requests
+  it is only "possibly the same", for the owner to Merge. When unsure, they are two asks.
 - Any answer settles the subject: every other ask on it is answered in its own channel with
   the same words, each worker once (`settle`), and a choice is kept as the decision on it.
   Autopilot's answer (autopilot/answers.py) settles an ask only when it is the one open on its
@@ -32,6 +33,16 @@ from . import catalog
 from .envelope import wrap
 from .limits import heuristic_view
 from .models import DraftDecision
+from .named import (
+    DECLINES,
+    Ask,
+    Verdict,
+    compare,
+    keys,
+    shared_options,
+    short_answer,
+    without,
+)
 from .peers import clip
 from .roles import ROUTER
 from .store import hours_ago, now
@@ -60,6 +71,8 @@ CJK_STOP = frozenset(
 CHANNELS = ("decision", "ask_user", "question", "notify")
 # Open asks compared for "possibly the same" on Home (pairs: a few dozen at most).
 COMPARED = 40
+# Options that answer any question say nothing of what is chosen.
+ANSWERS = frozenset("yes no ok okay yeah sure y n true false".split())
 # A joined ask of the Router's (notify_owner refused as asked already) waits this long at most.
 ROUTER_ASK_HOURS = 72
 
@@ -134,21 +147,62 @@ def apart(a: frozenset[str], b: frozenset[str], values: frozenset[str] = frozens
     return telling(a, b) and telling(b, a)
 
 
-def likeness(one: str, other: str, values: frozenset[str] = frozenset()) -> tuple[str, float]:
-    """Whether two asks are about the same choice: SAME (the same words, or most of the shorter
-    one's telling words in the other, and nothing in each the other does not name), POSSIBLY
-    (several shared), or "" (not). When unsure, not the same: the owner sees both (Merge).
-    `values`: the words of the options asked (what is chosen, not what about)."""
-    if plain(one) and plain(one) == plain(other):
-        return SAME, 1.0
-    a, b = topic(one), topic(other)
+# How a question asks for more than another does ("Delete the backups and the database?").
+ADDS = re.compile(r"\b(?:and|plus|also)\b|&|和|以及|并且|还有|同时", re.IGNORECASE)
+# How a question in Chinese asks at all: of no choice in particular (and its pairs with the words
+# around them neither).
+POLITE = re.compile("可不可以|能不能|要不要|行不行|可以吗|行吗|好吗|可否|能否|是否|可以|请问|吗|呢")
+
+
+def words_of(new: Ask, old: Ask) -> tuple[frozenset[str], frozenset[str]]:
+    """The telling words of two asks, a command or a file both name as one word each."""
+    left, mine = without(new.text, old)
+    right, theirs = without(old.text, new)
+    return topic(POLITE.sub(" ", left)) | mine, topic(POLITE.sub(" ", right)) | theirs
+
+
+def weighed(
+    new: Ask, old: Ask, values: frozenset[str] = frozenset(), stated: bool = False
+) -> tuple[Verdict, frozenset[str], frozenset[str]]:
+    """Whether two asks are about one choice, by what they name and by what their other words
+    say (ALIKE: nothing tells them apart), and the telling words of each."""
+    verdict = compare(new, old, values, stated)
+    a, b = words_of(new, old)
+    if verdict == Verdict.UNSURE or verdict == Verdict.OTHER:
+        return verdict, a, b
+    values |= chosen(new) | chosen(old) | both(new, old)
+    more = bool(ADDS.search(new.text)) and not ADDS.search(old.text) and bool(a - b - values)
+    if more or other_values(new, old) or apart(a, b, values):
+        verdict = Verdict.UNSURE
+    return verdict, a, b
+
+
+def likeness(
+    one: str | Ask, other: str | Ask, values: frozenset[str] = frozenset(), stated: bool = False
+) -> tuple[str, float]:
+    """Whether an ask is about the same choice as another (its answer, or its card, would be the
+    first one's): SAME (the same words, or most of the shorter one's telling words in the other,
+    and nothing in each the other does not name), POSSIBLY (several shared), or "" (not: too
+    little shared, or each names another command, file, PR, version, day…). When unsure, not the
+    same: the owner sees both (Merge). `values`: words that say nothing of what it is about (whom
+    the Router's note names). `stated`: `one` is a decision as the Router says it."""
+    new, old = (ask if isinstance(ask, Ask) else Ask(ask) for ask in (one, other))
+    said = plain(new.text)
+    if said and said == plain(old.text):
+        verdict = compare(new, old, values, stated)
+        if verdict < Verdict.UNSURE and other_values(new, old):
+            verdict = Verdict.UNSURE
+        if verdict < Verdict.UNSURE:
+            return SAME, 1.0
+        return ("", 0.0) if verdict == Verdict.OTHER else (POSSIBLY, 1.0)
+    verdict, a, b = weighed(new, old, values, stated)
     shared = len(a & b)
-    if shared < 2:
+    if verdict == Verdict.OTHER or shared < (1 if any("\x1f" in word for word in a & b) else 2):
         return "", 0.0
     small, large = sorted((len(a), len(b)))
     held = shared / small
     # Two words a long report happens to share with a short question are not its subject.
-    if held >= 0.6 and (shared >= 3 or large <= 8) and not apart(a, b, values):
+    if held >= 0.6 and (shared >= 3 or large <= 8) and verdict == Verdict.ALIKE:
         return SAME, held
     if held >= 0.35:
         return POSSIBLY, held
@@ -163,6 +217,47 @@ def option_words(options: Sequence[str]) -> frozenset[str]:
         found |= {stem(word) for word in LATIN.findall(text)}
         found |= topic(option)
     return frozenset(found)
+
+
+def telling_options(ask: Ask) -> list[frozenset[str]]:
+    """What each option of an ask says that its others don't, but those that only decline."""
+    offered = [option_words([o]) for o in ask.options if not DECLINES.match(o)]
+    offered = [words for words in offered if words]
+    common = frozenset.intersection(*offered) if len(offered) > 1 else frozenset()
+    return [rest for words in offered if (rest := words - common - ANSWERS)]
+
+
+def chosen(ask: Ask) -> frozenset[str]:
+    """The words of an ask that are what is chosen, not what it is about: those of its options
+    ("Redis or Postgres?") and of the answer it got. Not of the one option it asks about
+    ("Deploy to staging?": "Deploy to staging", "Not now")."""
+    found = option_words([short_answer(ask.answer)]) if ask.answer else frozenset()
+    options = telling_options(ask)
+    if len(options) < 2:
+        return found - topic(ask.text)
+    every = frozenset().union(*options)
+    words = topic(ask.text)
+    named = [option for option in options if option & words]
+    return found | (every - words if len(named) == 1 else every)
+
+
+def both(new: Ask, old: Ask) -> frozenset[str]:
+    """The words of the options two asks both give, when they give two of them or more: what is
+    chosen on either."""
+    shared = shared_options(new.options, old.options)
+    return option_words(sorted(shared)) if len(shared) > 1 else frozenset()
+
+
+def other_values(new: Ask, old: Ask) -> bool:
+    """Two asks that each give values to choose among, none of them alike (an answer among the
+    one's is none to the other), or one thing to agree to, each another ("Ask Alice", "Ask
+    Bob")."""
+    mine, theirs = telling_options(new), telling_options(old)
+    if len(mine) == len(theirs) == 1:
+        return bool(mine[0] & theirs[0]) and apart(mine[0], theirs[0])
+    if len(mine) < 2 or len(theirs) < 2:
+        return False
+    return not (frozenset().union(*mine) & frozenset().union(*theirs))
 
 
 # Words that say nothing of a decision's value. Not "no", "only", "not", "all": they are it
@@ -192,16 +287,34 @@ def same_value(old: str, new: str) -> bool:
     return bool(said) and value_words(answer or old) <= said and said <= value_words(old)
 
 
-def related(one: str, other: str, values: frozenset[str] = frozenset()) -> bool:
+def related(one: str | Ask, other: str | Ask, values: frozenset[str] = frozenset()) -> bool:
     """Whether a question is about what a decision of its own task settled: the same, or half
     the telling words of the shorter shared (R1: "Which tie rule, then?" of "Rule A or rule
     B?"), with nothing in each the other does not name (prod is not staging: QA 0.1.61 Q4). An
     unrelated one on that task is not (owner report 0.1.58: "already decided")."""
     if likeness(one, other, values)[0] == SAME:
         return True
-    a, b = topic(one), topic(other)
+    new, old = (ask if isinstance(ask, Ask) else Ask(ask) for ask in (one, other))
+    verdict, a, b = weighed(new, old, values)
     shared = len(a & b)
-    return bool(shared) and shared / min(len(a), len(b)) >= 0.5 and not apart(a, b, values)
+    return bool(shared) and shared / min(len(a), len(b)) >= 0.5 and verdict == Verdict.ALIKE
+
+
+def alike_options(new: Ask, old: Ask) -> bool:
+    """Two asks offering two or more of the same options (not yes, no and the like), about
+    nothing the other does not name (live D2: "Which file format does the export use?" with CSV
+    and JSON, after "CSV or JSON?"; not the metrics server's port, after the API's: QA 0.1.61
+    Q3)."""
+    if len(shared_options(new.options, old.options)) < 2:
+        return False
+    verdict, a, b = weighed(new, old)
+    # (Options that only agree or decline are any question's: "Allow once", "Do not run".)
+    return verdict == Verdict.ALIKE and bool(a & b or len(telling_options(new)) > 1)
+
+
+def filed(text: str) -> str:
+    """An ask's words as they are filed."""
+    return clip(" ".join(text.split()), 2000)
 
 
 def subject_id() -> str:
@@ -278,19 +391,29 @@ class Ledger:
             ORDER BY updated_at DESC LIMIT 300"""
         )
 
-    def texts(self, subject: dict) -> list[str]:
-        """What a subject was asked as: its first words, its open asks', and the question of
-        the decision on it."""
-        found = [subject["title"]]
-        found += [
-            row["text"]
-            for row in self.store.all(
-                "SELECT text FROM asks WHERE subject_id=? AND status='open'", (subject["id"],)
+    def asked(self, subject: dict, decision: dict | None = None) -> list[Ask]:
+        """What a subject was asked as: its first words, its open asks', and the question of the
+        decision on it (`decision`: that one), each with the options it gave and the answer it
+        got. One cut short (a title, a long question kept with its answer) is whole here."""
+        rows = self.store.all(
+            "SELECT text, options, status FROM asks WHERE subject_id=? AND "
+            "status IN ('open', 'settled') ORDER BY created_at, id",
+            (subject["id"],),
+        )
+        given = {row["text"]: json.loads(row["options"] or "[]") for row in rows}
+        every = tuple(dict.fromkeys(option for options in given.values() for option in options))
+        question, arrow, answer = "", "", ""
+        if decision := decision or self.decided(subject):
+            question, arrow, answer = decision["text"].partition(" \u2192 ")
+        said = [subject["title"], *(row["text"] for row in rows if row["status"] == "open")]
+        found: dict[str, Ask] = {}
+        for text in filter(None, [*said, question]):
+            start = text.removesuffix("\u2026").rstrip()
+            whole = next(
+                (t for t in given if t == text or (start != text and t.startswith(start))), text
             )
-        ]
-        if decision := self.decided(subject):
-            found.append(decision["text"].partition(" \u2192 ")[0])
-        return list(dict.fromkeys(text for text in found if text))
+            found[whole] = Ask(whole, tuple(given.get(whole) or every), answer if arrow else "")
+        return list(found.values())
 
     def anchors(self, subject: dict) -> set[str]:
         rows = self.store.all(
@@ -304,20 +427,10 @@ class Ledger:
         theirs = self.anchors(subject)
         return not anchor or not theirs or theirs == {anchor}
 
-    def values(self, subject: dict) -> frozenset[str]:
-        """The words of the options a subject was asked with (what is chosen on it)."""
-        found: list[str] = []
-        for row in self.store.all(
-            "SELECT options FROM asks WHERE subject_id=? AND options!=''", (subject["id"],)
-        ):
-            found += json.loads(row["options"])
-        return option_words(found)
-
-    def decision_values(self, decision: dict) -> frozenset[str]:
-        """The words of the options a decision was made among (its subject's), and its own."""
+    def decided_asks(self, decision: dict) -> list[Ask]:
+        """What a decision was asked as (its subject's asks), with its answer."""
         subject = self.of_decision(decision)
-        found = self.values(subject) if subject else frozenset()
-        return found | option_words([decision["text"].partition(" \u2192 ")[2]])
+        return self.asked(subject, decision) if subject else []
 
     def match(
         self,
@@ -327,18 +440,19 @@ class Ledger:
         options: Sequence[str] = (),
         names: frozenset[str] = frozenset(),
         session_id: str = "",
+        stated: bool = False,
     ) -> list[dict]:
         """The subjects an ask is about, best first: {subject, level, joins}. `options`: the
         choices it gives; `names`: words it may use only to say whom it is about (the Router's
-        note names the worker); `session_id`: the worker asking."""
+        note names the worker); `session_id`: the worker asking; `stated`: not an ask but a
+        decision as the Router says it, its value in it."""
         found = []
-        mine = option_words(options) | names
+        ask = Ask(filed(text), tuple(options))
         waits = self.waits_with(session_id) if anchor.startswith("req:") else set()
         for subject in self.candidates():
             if subject["id"] == exclude:
                 continue
-            values = mine | self.values(subject)
-            levels = [likeness(text, said, values) for said in self.texts(subject)]
+            levels = [likeness(ask, said, names, stated) for said in self.asked(subject)]
             level, score = max(levels, key=lambda pair: (pair[0] == SAME, pair[1]))
             if (
                 level == POSSIBLY
@@ -394,12 +508,13 @@ class Ledger:
         )
 
     def names(self) -> frozenset[str]:
-        """The words of open workers' names and their tasks' titles."""
+        """The words of open workers' names and their tasks' titles, and what those name."""
         found: set[str] = set()
         for row in self.store.open_sessions():
-            found |= topic(self.runtime.display_title(row))
+            title = self.runtime.display_title(row)
+            found |= topic(title) | keys(title)
         for task in self.runtime.tasks.listed():
-            found |= topic(task["title"])
+            found |= topic(task["title"]) | keys(task["title"])
         return frozenset(found)
 
     def file(
@@ -418,17 +533,20 @@ class Ledger:
         the same as (`join`), else a new one. Asked again on the same card or question (still
         open), it is that ask, its words as they stand now. `options`: the choices it gives
         (None: not a choice, e.g. a question for a file or a token)."""
-        text = clip(" ".join(text.split()), 2000)
-        chosen = json.dumps(options) if options is not None else ""
+        text = filed(text)
+        given = json.dumps(options) if options is not None else ""
         found = self.store.one(
             "SELECT * FROM asks WHERE channel=? AND ref=? AND session_id=? AND status='open'",
             (channel, ref, session_id),
         )
         if found:
             self.store.execute(
-                "UPDATE asks SET text=?, options=? WHERE id=?", (text, chosen, found["id"])
+                "UPDATE asks SET text=?, options=? WHERE id=?", (text, given, found["id"])
             )
-            return {**found, "text": text, "options": chosen}
+            now_asked = Ask(text, tuple(options or ()))
+            if compare(now_asked, Ask(found["text"], tuple(json.loads(found["options"] or "[]")))):
+                found["subject_id"] = self.asks_else(found, text)
+            return {**found, "text": text, "options": given}
         anchor = self.anchor(session_id, task_id)
         if not subject and join:
             subject = (self.same(text, anchor, options or (), session_id) or {}).get("id", "")
@@ -450,10 +568,26 @@ class Ledger:
         self.store.execute(
             """INSERT INTO asks(id, subject_id, channel, ref, session_id, task_id, text, options,
             created_at) VALUES (?,?,?,?,?,?,?,?,?)""",
-            (identifier, subject, channel, ref, session_id, task_id, text, chosen, stamp),
+            (identifier, subject, channel, ref, session_id, task_id, text, given, stamp),
         )
         self.changed()
         return self.store.row("SELECT * FROM asks WHERE id=?", (identifier,))
+
+    def asks_else(self, ask: dict, text: str) -> str:
+        """An open ask updated to name something else ("Run `make`?", then "Run `make install`?"):
+        its subject is what it asks now, so its answer is never kept as the first one's. A
+        subject others asked too, or decided already, stays theirs: it gets one of its own."""
+        subject = self.subject(ask["subject_id"])
+        others = self.store.one(
+            "SELECT 1 FROM asks WHERE subject_id=? AND id!=?", (ask["subject_id"], ask["id"])
+        )
+        if subject and not others and not subject["decision_id"]:
+            self.store.execute(
+                "UPDATE subjects SET title=?, updated_at=? WHERE id=?",
+                (clip(text, 300), now(), subject["id"]),
+            )
+            return subject["id"]
+        return self.split(ask["id"])["id"]
 
     def changed(self):
         """An ask filed or settled: a Slack thread it is asked in says so at once
@@ -518,7 +652,8 @@ class Ledger:
         anchor = self.anchor(task["session_id"], task["id"]) if task else ""
         same: dict | None = None
         possibly: list[dict] = []
-        for match in self.match(text.partition(" \u2192 ")[0], anchor):
+        question, arrow, _ = text.partition(" \u2192 ")
+        for match in self.match(question, anchor, stated=not arrow):
             decision = self.decided(match["subject"])
             if not decision:
                 continue
@@ -536,10 +671,10 @@ class Ledger:
             return
         task = self.runtime.tasks.find(tasks[0]) if tasks else None
         anchor = self.anchor(task["session_id"], task["id"]) if task else ""
-        question = decision["text"].partition(" \u2192 ")[0]
+        question, arrow, _ = decision["text"].partition(" \u2192 ")
         found = [
             match
-            for match in self.match(question, anchor)
+            for match in self.match(question, anchor, stated=not arrow)
             if match["joins"] and not self.decided(match["subject"])
         ]
         if found:
@@ -634,7 +769,7 @@ class Ledger:
         self.store.execute(
             "UPDATE asks SET status='withdrawn', settled_at=? WHERE channel='notify' "
             "AND session_id=? AND text=? AND ref LIKE 'r:%' AND status='open'",
-            (now(), session_id, clip(" ".join(text.split()), 2000)),
+            (now(), session_id, filed(text)),
         )
 
     def choices(self, asks: list[dict]) -> list[str] | None:
@@ -1092,14 +1227,14 @@ class Ledger:
             if subject["id"] not in grouped
         ]
         shown = []
-        said: dict[str, list[str]] = {}  # Each subject's words, read once.
+        said: dict[str, list[Ask]] = {}  # Each subject's words, read once.
         for key, asks in list(grouped.items())[:COMPARED]:
             subject = subjects[key]
             if not subject:
                 continue
             decision = self.decided(subject) or self.last_decision(subject)
             others = [subjects[k] for k in grouped if k != key]
-            possibly = self.possibly(subject, asks, [*others, *decided], said)
+            possibly = self.possibly(subject, [*others, *decided], said)
             if len(asks) < 2 and not decision and not possibly:
                 continue
             views = [self.ask_view(ask) for ask in asks]
@@ -1148,15 +1283,14 @@ class Ledger:
     def possibly(
         self,
         subject: dict,
-        asks: list[dict],
         others: Sequence[dict | None],
-        said: dict[str, list[str]] | None = None,
+        said: dict[str, list[Ask]] | None = None,
     ) -> list[dict]:
         """Other subjects this one is possibly the same as: the same words across requests, or
         some of them. Never one the owner kept apart."""
         found = []
         apart = {self.store.get(f"apart:{subject['id']}") or ""}
-        texts = [subject["title"], *(ask["text"] for ask in asks)]
+        mine = self.asked(subject)
         for other in others:
             if (
                 not other
@@ -1165,12 +1299,12 @@ class Ledger:
             ):
                 continue
             if said is None or other["id"] not in said:
-                theirs = self.texts(other)
+                theirs = self.asked(other)
                 if said is not None:
                     said[other["id"]] = theirs
             else:
                 theirs = said[other["id"]]
-            levels = [likeness(one, two)[0] for one in texts for two in theirs]
+            levels = [likeness(one, two)[0] for one in mine for two in theirs]
             if not any(levels):
                 continue
             decision = self.decided(other)
@@ -1192,7 +1326,8 @@ class Ledger:
         answered now ("Packing list worker needs an answer on its card: Paris or Rome?" of its
         "Which city …: Paris or Rome?"): possibly the same, naming every option of it and its
         asker (two words of its name or task, not the options'). Never a note of a choice of
-        no telling options (Yes or No), nor one that only shares words (another server's port).
+        no telling options (Yes or No), nor one that only shares words (another server's port) or
+        names something else (another command, PR, version).
         """
         options = self.choices(asks)
         named = [topic(option) for option in options or []]
@@ -1210,7 +1345,7 @@ class Ledger:
                 askers |= topic(name or "")
         askers -= values
         texts = [found["title"] for key in subjects if (found := self.subject(key))]
-        texts += [ask["text"] for ask in asks]
+        said = [Ask(text, tuple(options or [])) for text in (*texts, *(a["text"] for a in asks))]
         restated = []
         for ask in self.live():
             if (
@@ -1224,7 +1359,11 @@ class Ledger:
             if (
                 all(option <= words for option in named)
                 and len(words & askers) >= 2
-                and any(likeness(ask["text"], said, values)[0] for said in texts)
+                and any(
+                    likeness(ask["text"], one, values)[0]
+                    and compare(Ask(ask["text"]), one) < Verdict.UNSURE
+                    for one in said
+                )
             ):
                 restated.append(ask)
         return restated

@@ -13319,7 +13319,7 @@ class Runtime:
         )
         asked_back = (
             self.decisions.asked_back(session_id, about, text.strip())
-            if row["role"] == WORKER and clear_questions
+            if row["role"] == WORKER and clear_questions and text.strip() and not decided
             else []
         )
         # Answers come in the language of this message, whatever the conversation used before.
@@ -13346,11 +13346,7 @@ class Runtime:
         if row["role"] == WORKER and about and about["status"] != "cancelled":
             notes.append(self.apart_note(about))
         notes += [f"This answers your decision card: {c['target']['question']}" for c in decided]
-        notes += [
-            f"The owner asks about your decision card before deciding: answer them. The card "
-            f"({c['target']['question']}) stays open for their decision."
-            for c in asked_back
-        ]
+        notes += [self.decisions.stays(c, text.strip()) for c in asked_back]
         notes += [answers_question(question) for question in answered]
         notes += [question_stays(question) for question in kept]
         notes.append(allowed)

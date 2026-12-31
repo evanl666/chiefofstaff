@@ -29,10 +29,10 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from . import threads
-from .decisions import same_key
 from .drafts import LOCAL_PATH, SECRET, not_like_the_owner
 from .envelope import language, wrap
 from .models import DraftDecision
+from .named import Ask, Verdict, compare, same_key
 from .prompts import TO_OWNER_RULE
 from .sources.slack import (
     CLOCK_SKEW,
@@ -127,6 +127,11 @@ CHINESE = {
         ),
     }.items()
 }
+
+
+def asked_in(shown: dict) -> Ask:
+    """A question as Slack shows it, as compared with another."""
+    return Ask((shown.get("question") or "")[:600], tuple(shown.get("options") or []))
 
 
 def loose(text: str) -> str:
@@ -1415,6 +1420,7 @@ class Conversations:
         words = same_key(posted.get("question") or "")
         return (
             bool(words)
+            and compare(asked_in(posted), asked_in(shown)) < Verdict.UNSURE
             and words == same_key(shown["question"])
             and {same_key(o) for o in posted.get("options") or []}
             == {same_key(o) for o in shown["options"]}
@@ -1422,7 +1428,10 @@ class Conversations:
 
     @staticmethod
     def similar(posted: dict, shown: dict) -> bool:
-        """The same question in other words: the same options, or one's words in the other."""
+        """The same question in other words: the same options, or one's words in the other, and
+        neither about something the other doesn't name (another command, file, PR…)."""
+        if compare(asked_in(posted), asked_in(shown)) > Verdict.ALIKE:
+            return False
         if posted.get("options") and shown["options"]:
             return {same_key(o) for o in posted["options"]} == {
                 same_key(o) for o in shown["options"]
