@@ -223,6 +223,9 @@ reports done.
   `propose_answer`, proposes an answer only from the owner's own authenticated words (cited by id
   and exact quote). Code accepts it only when it asks no permission, settles nothing irreversible
   and is still pending; otherwise the item waits for the owner.
+- `followups.py`: a worker that stopped before its task was done is told to go on, past three
+  gates: no step of the owner's found in its words (`risky.py`), the judge sure of it, and the
+  message's own "stop and ask first". `steps.py` learns the next steps the owner usually gives.
 - `verify.py`, `results.py`: before accepting a result, Chief of Staff runs its checks itself, on
   a private copy of the exact commit, offline.
 - `logbook.py`: every action in an append-only, hash-chained record; `origin.py` marks every turn

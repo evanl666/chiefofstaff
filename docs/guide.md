@@ -379,6 +379,11 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   card is yours again.
 - It accepts a result only after running its checks again itself, offline, in a private copy;
   where it can't, the card says why.
+- It tells a worker that stopped before its task was done to go on, as you would, and may add the
+  next steps you usually give (run the tests, open a PR, address the review comments), never
+  beyond the task's goal. When the next step may need your OK (deleting data, contacting people,
+  spending money, a domain or DNS, production), or it isn't sure, it says nothing and the worker's
+  words wait for you under *Needs you*. At most 3 times per task, further apart each time.
 - Workers it keeps going act as you set workers to act (on their own, or asking before
   changing things), within the floor.
 - Nothing goes out in your name. When it ends, *While you were away* lists what it did (with

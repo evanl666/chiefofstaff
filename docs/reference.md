@@ -1316,7 +1316,38 @@ and the sidebar *Autopilot until 6:00 PM*.
   (Stop, or at its time). An accepted result says *Accepted by Autopilot*
   (*Why* opens its entry), never yours. While its checks run, the task shows under *Running* as
   *Autopilot is looking at this*, not under *Needs you* (its ⋯ still has *Accept*). What waited
-  on it starts; a stalled worker is asked once more where it stands.
+  on it starts.
+- **It follows up with a worker whose task isn't done** (since 0.1.82), as you would with a
+  "continue". A worker whose turn is over is told to go on after 10 quiet minutes, or 2 when its
+  last words ask only whether to (*Should I continue?*, *要继续吗?*); a question or a card that asks
+  only that is answered so. The message restates the task's goal and says to do only that. It is
+  marked as Autopilot's in the worker's chat (*Autopilot followed up: go on with “…”*), and kept in
+  the record and under *Followed up* in *While you were away*.
+  - **It is silent when the next step may need your OK.** Each time, Chief of Staff reads all the
+    worker said on its open tasks (its progress reports, and what it put off earlier), what it was
+    told, and its goal. It looks for steps it recognizes, in English and Chinese: for example a
+    table dropped, customers emailed, a payment, a DNS change, a deploy to production. Then its
+    judge reads the same and must be sure nothing of the kind comes next. If a step is found, or
+    the judge isn't sure or gives no answer, nothing is sent: the worker's last words come to you
+    as a card under *Needs you*, saying why (*Set aside: its next step may need your OK (“drop the
+    users table”)*). The judge is a model and may misread, so each message also tells the worker to
+    stop and ask you before it deletes data, contacts people, spends money, changes a domain or
+    DNS, or deploys to production. The floor and *Ask first* hold as always.
+  - **It adds the next steps you usually give**, where they apply: *run the tests* (it committed
+    since it last ran them), *open a PR* (it committed and has none), *address the review comments
+    on its PR* (its PR asks for changes). A step is learned from your own messages to workers in
+    the page, once you gave it twice as a plain order (*Looks good, run the tests and open a PR*).
+    A message with anything more in it, such as a condition or your OK first, teaches nothing. A
+    step is left out when the goal, a later message to that worker or a habit you wrote says no to
+    it, says when it comes, or says you'll do it.
+  - **Its limits:** at most 3 times per task in a run, answers included; the second at least 20
+    minutes after the one before, the third 40, and only once the worker did something since. Then
+    the task waits for you. Never a task you stopped or cancelled, nor finished work; nor a worker
+    with a question or a card open for you, one that waits on something (a time it looks again,
+    another worker, a PR it follows, a command it left running), one open in your terminal, or one
+    you wrote to during the run (unless it then shows *No progress*: it is asked once where it
+    stands). **Stop**, today's credits used, your own message to the worker, or anything new in its
+    chat takes back one that hasn't gone out.
 - **Nothing goes out in your name**: no Slack reply, PR, comment or merge of its own (a worker
   whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged). What
   a turn it continued would send (a reply you handed over, a note to another session) waits for

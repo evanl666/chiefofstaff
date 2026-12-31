@@ -292,6 +292,14 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   is yours again.
 - **It accepts a result only after Chief of Staff runs its checks itself,** at the exact commit,
   in a private copy, offline (no network, no credentials, no keychain).
+- **It tells a worker to go on only when it finds nothing of yours coming next** (since 0.1.82).
+  Before each such message, code looks for steps it recognizes (deleting data, contacting people,
+  spending money, a domain or DNS, production…) in all the worker said on its open tasks, what it
+  was told and its goal; then the judge reads the same, as untrusted data, and must be sure. A step
+  found, a doubt or no answer: nothing is sent and the worker's words wait for you. Either can miss
+  one (*Known limits*), so each message also tells the worker to stop and ask you before any such
+  step, and the floor and *Ask first* hold under it. At most 3 per task in a run, spaced; never a
+  task you stopped or cancelled.
 - **Nothing goes out in your name.** Every turn Autopilot continued carries its origin, and what
   that turn would send waits for you as a card.
 - **The workers it keeps going act as you set workers to act** (on their own, or *Ask first*),
@@ -521,6 +529,11 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
 - Workers that don't read Slack can search your past Copilot sessions, as your own sessions can;
   the Router, the Slack session and Slack readers are not recorded there.
 - A process a worker starts that detaches itself can occasionally outlive the worker.
+- What Autopilot's follow-ups read is words. A worker that doesn't say what it does next, or says it
+  in a way neither the code nor the judge (a model) takes for a step of yours, may be told to go
+  on; the message then tells it to stop and ask before such a step, which a worker, a model too,
+  may not heed. What it runs still goes through the floor and, where it's on, *Ask first*, which
+  don't hold everything (a database dropped by its own tool, or mail a script sends, may run).
 - Agents can be persuaded. Approve drafts with care, and turn *Ask first* on for workers that
   read untrusted content.
 
