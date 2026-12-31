@@ -13,6 +13,7 @@
 <p align="center">
   <a href="https://pypi.org/project/chiefofstaff/"><img src="https://img.shields.io/pypi/v/chiefofstaff" alt="PyPI"></a>
   <a href="https://pypi.org/project/chiefofstaff/"><img src="https://img.shields.io/pypi/pyversions/chiefofstaff" alt="Python"></a>
+  <a href="https://www.npmjs.com/package/chiefofstaff"><img src="https://img.shields.io/npm/v/chiefofstaff?label=npx" alt="npm"></a>
   <a href="https://github.com/evanl666/chiefofstaff/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/runs-on%20your%20machine-2ea44f" alt="跑在你自己的电脑上">
   <img src="https://img.shields.io/badge/telemetry-none-2ea44f" alt="没有遥测">
@@ -42,11 +43,11 @@
 ## 10 秒上手
 
 ```bash
-uvx chiefofstaff@latest --demo   # 脚本模拟的 agent：不用登录，什么都不离开你的电脑
-uvx chiefofstaff@latest          # 正式使用：先登录 Copilot CLI、Codex CLI 或 Claude Code 之一
+npx chiefofstaff --demo   # 脚本模拟的 agent：不用登录，什么都不离开你的电脑
+npx chiefofstaff          # 正式使用：先登录 Copilot CLI、Codex CLI 或 Claude Code 之一
 ```
 
-没有 `uv`？`pipx run chiefofstaff --demo` 也行。浏览器会自己打开。
+装了 uv？`uvx chiefofstaff@latest --demo` 是同一个应用。没有 uv 时，`npx` 会先问你一次，再把 uv（约 17 MB）下载到它自己的缓存文件夹；`pipx run chiefofstaff --demo` 也行。浏览器会自己打开。
 
 ## 它能做什么
 
@@ -125,6 +126,8 @@ Chief of Staff 是 PyPI 上的一个 Python 包，装在你自己的电脑上运
 ```bash
 uv tool install chiefofstaff && chiefofstaff
 ```
+
+有 Node 18+ 的话，也可以不装别的，直接 `npx chiefofstaff` 运行最新版：它用你的 uv，没有就先问你再下载一个（uv 会自带 Python）。
 
 你的 agent 已经登录的话，启动后就能用。还没登录，可以在 Home 点登录，也可以只运行自己那个 agent 的命令：`codex login`、`claude auth login` 或 `copilot login`。如果用 pipx，运行 `pipx install chiefofstaff`；也可以在单独的虚拟环境里 `pip install chiefofstaff`。装好后运行 `chiefofstaff`。
 

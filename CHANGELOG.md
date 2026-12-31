@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.82 (unreleased)
+
+- **`npx chiefofstaff` starts it too.** With Node 18+, `npx chiefofstaff --demo` or `npx
+  chiefofstaff` runs the newest release, as `uvx chiefofstaff@latest` does: through your uv, or,
+  when there is none, a uv it downloads after asking (0.14.0, about 17 MB, checked against its
+  pinned SHA-256 and kept in a cache folder of its own; nothing else on your system changes). In a
+  script or an agent's shell it downloads nothing unless `CHIEFOFSTAFF_YES=1` is set;
+  `CHIEFOFSTAFF_VERSION=0.1.81` runs that release. The launcher is published to npm with each
+  release.
+
 ## 0.1.81 (2026-12-28)
 
 - **A worker that reads Slack now asks before a send started through a launcher or a runner,

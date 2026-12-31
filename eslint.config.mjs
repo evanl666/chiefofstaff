@@ -1,4 +1,4 @@
-// Lint for the web UI (plain ES modules, no build step): npx eslint
+// Lint for the web UI (plain ES modules, no build step) and the npm launcher: npx eslint
 const browser = Object.fromEntries(
   [
     "window", "document", "navigator", "location", "localStorage", "fetch", "EventSource",
@@ -15,6 +15,13 @@ const viewer = {
   ...browser,
   ...Object.fromEntries(["crypto", "TextEncoder", "TextDecoder", "atob", "btoa"].map((name) => [name, "readonly"])),
 };
+// The npm launcher (npm/): CommonJS on Node, with only Node's own modules.
+const node = Object.fromEntries(
+  [
+    "require", "module", "process", "Buffer", "console", "__dirname", "fetch", "AbortSignal",
+    "URL", "setTimeout", "clearTimeout",
+  ].map((name) => [name, "readonly"]),
+);
 const rules = {
   "no-undef": "error",
   "no-unused-vars": ["error", { args: "none", caughtErrors: "none" }],
@@ -26,6 +33,11 @@ const rules = {
 };
 
 export default [
+  {
+    files: ["npm/**/*.js"],
+    languageOptions: { ecmaVersion: 2024, sourceType: "commonjs", globals: node },
+    rules: { ...rules, strict: ["error", "global"] },
+  },
   {
     files: ["site/**/*.js"],
     languageOptions: { ecmaVersion: 2024, sourceType: "module", globals: viewer },

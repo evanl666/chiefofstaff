@@ -22,11 +22,11 @@ FIRST_TASK = """
 ZH_INSTALL = """
 <p class="eyebrow">开始使用</p><h1>先看看，再交给它<br>第一件真事。</h1>
 <p class="lead">Chief 在你的电脑上运行。无需注册 Chief 账号，也不用部署服务器。</p>
-<h2 id="demo">1. 看脚本演示</h2><p>先<a href="https://docs.astral.sh/uv/getting-started/installation/">安装 uv</a>，然后运行：</p>
-<pre><code>uvx chiefofstaff@latest --demo</code></pre><p>浏览器打开真实界面，里面是脚本生成的任务、决策和结果。无需登录 agent，也不调用真实模型。演示数据不代表你的真实工作已经完成。</p>
+<h2 id="demo">1. 看脚本演示</h2><p>有 Node 18+ 的话，运行：</p>
+<pre><code>npx chiefofstaff --demo</code></pre><p>已<a href="https://docs.astral.sh/uv/getting-started/installation/">安装 uv</a> 也可以运行 <code>uvx chiefofstaff@latest --demo</code>。没有 uv 时，npx 会先问你一次，再把 uv（约 17 MB）下载到它自己的缓存文件夹，不改动系统其他地方。</p><p>浏览器打开真实界面，里面是脚本生成的任务、决策和结果。无需登录 agent，也不调用真实模型。演示数据不代表你的真实工作已经完成。</p>
 <h2 id="real-work">2. 安装并开始真实工作</h2><p>需要 macOS 或 Linux、Python 3.11+、git，以及一个可用的 coding agent。Windows 为实验性支持，目前仅支持 Copilot。</p>
 <pre><code>uv tool install chiefofstaff
-chiefofstaff</code></pre><p>已使用 pipx？可运行 <code>pipx install chiefofstaff</code>，再运行 <code>chiefofstaff</code>。也可以直接运行 <code>uvx chiefofstaff@latest</code>。</p>
+chiefofstaff</code></pre><p>已使用 pipx？可运行 <code>pipx install chiefofstaff</code>，再运行 <code>chiefofstaff</code>。也可以不安装，每次直接运行最新版：<code>npx chiefofstaff</code> 或 <code>uvx chiefofstaff@latest</code>。</p>
 <h2>3. 登录任意一个 agent</h2><p>macOS、Linux 上，Copilot CLI、Codex CLI、Claude Code 任意一个即可运行 Router 和 worker。无需同时购买三份订阅。Chief 免费、MIT 开源；模型费用和限额计入你自己的 agent 方案。</p>
 <ul><li>Codex：<a href="https://developers.openai.com/codex/cli">官方安装说明</a>，然后 <code>codex login</code>。</li><li>Claude Code：<a href="https://code.claude.com/docs/en/quickstart">官方安装说明</a>，然后 <code>claude auth login</code>。</li><li>Copilot CLI：<a href="https://docs.github.com/en/copilot/how-tos/copilot-cli">官方安装说明</a>，然后 <code>copilot login</code>。</li></ul>
 <h2>4. 在自己的项目里完成一个小任务</h2><p>终端会打印私有访问链接并打开浏览器，不要把这个链接发给别人或放进截图。设置包含仓库的代码文件夹，给 Chief 一个有明确验收条件的小 bug。</p>

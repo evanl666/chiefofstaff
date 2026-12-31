@@ -1,5 +1,6 @@
 """The repository holds what Chief of Staff ships and its tests and docs: nothing a run left."""
 
+import json
 import re
 import subprocess
 import tomllib
@@ -24,6 +25,8 @@ TOP = {
     "SECURITY.md",
     "docs",
     "eslint.config.mjs",
+    # `npx chiefofstaff`: the npm launcher that runs the PyPI package through uv (release.yml).
+    "npm",
     "pyproject.toml",
     "scripts",
     # The share links viewer, published on GitHub Pages (.github/workflows/pages.yml).
@@ -103,6 +106,15 @@ def test_a_tables_code_keeps_its_bars_escaped():
                 if any(re.search(r"(?<!\\)\|", code) for _, code in spans):
                     bare.append(f"{doc.name}:{number}")
     assert not bare, bare
+
+
+def test_the_npm_launcher_is_the_same_release_as_the_python_package():
+    """`npx chiefofstaff` is published with each release (release.yml checks the tag against
+    npm/package.json): a release commit sets both versions."""
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+    launcher = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
+    assert launcher["version"] == project["version"]
+    assert launcher["name"] == project["name"]
 
 
 def test_the_project_urls_are_https_as_pypi_takes_them():
