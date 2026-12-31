@@ -416,6 +416,10 @@ DAY = re.compile(
     + r")(?![A-Za-z0-9_]|[.:]\d)"
     r"|(?:(?P<y3>\d{4})\s?年\s?)?(?<!\d)(?P<m3>\d{1,2})\s?月\s?(?P<d3>\d{1,2})\s?[日号]"
 )
+MONTH_ALONE = re.compile(
+    rf"(?<![A-Za-z])(?:in|by|until|before|after|since|from|to|for|of|early|mid|late|next|this)[ -]"
+    rf"{MONTH.format('month')}(?![A-Za-z0-9_])"
+)
 WEEKDAY = re.compile(
     r"(?<![A-Za-z])(?i:(mon|tues|wednes|thurs|fri|satur|sun)days?)(?![A-Za-z])|"
     r"(?:周|星期|礼拜)([一二三四五六日天])"
@@ -560,6 +564,10 @@ def day_thing(found: re.Match) -> Thing:
     raise AssertionError(found[0])
 
 
+def month_thing(found: re.Match) -> Thing:
+    return Thing("day", f"month {MONTHS.index(found['month'][:3].casefold()) + 1}")
+
+
 def weekday_thing(found: re.Match) -> Thing:
     at = WEEK.index(found[1].casefold()) if found[1] else "一二三四五六日天".index(found[2])
     return Thing("day", f"weekday {min(at, 6)}")
@@ -666,6 +674,7 @@ RULES: tuple[tuple[re.Pattern[str], Callable[[re.Match], Thing | None]], ...] = 
     (REPO_REF, lambda found: Thing("ref", found[2], found[1].casefold())),
     (REF, ref_thing),
     (DAY, day_thing),
+    (MONTH_ALONE, month_thing),
     (WEEKDAY, weekday_thing),
     (HOUR, hour_thing),
     (MONEY, money_thing),

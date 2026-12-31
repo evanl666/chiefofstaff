@@ -264,6 +264,7 @@ DIFFERENT = {
         "Do it",
         "Send the reminder on 2026-05-04?",
     ),
+    "another month": ("Launch it in May?", DO, "Do it", "Launch it in June?"),
     "another hour": ("Move the review to 3 PM?", DO, "Do it", "Move the review to 4 PM?"),
     "中文：另一天": ("5月3日上线吗？", AGREE, "同意", "5月10日上线吗？"),
     "中文：另一个星期几": ("周三发布吗？", AGREE, "同意", "周五发布吗？"),
@@ -713,3 +714,4 @@ def test_a_question_asked_in_slack_is_not_another_with_the_same_options():
 
     assert Conversations.similar(shown(NPM), shown("OK to run npm test?"))
     assert not Conversations.similar(shown(NPM), shown(CURL))
+    assert not Conversations.similar(shown("Run the next step?"), shown(CURL))

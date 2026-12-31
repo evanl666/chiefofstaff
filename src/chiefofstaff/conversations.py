@@ -31,6 +31,7 @@ from uuid import uuid4
 from . import threads
 from .drafts import LOCAL_PATH, SECRET, not_like_the_owner
 from .envelope import language, wrap
+from .ledger import telling_options
 from .models import DraftDecision
 from .named import Ask, Verdict, compare, same_key
 from .prompts import TO_OWNER_RULE
@@ -1428,16 +1429,20 @@ class Conversations:
 
     @staticmethod
     def similar(posted: dict, shown: dict) -> bool:
-        """The same question in other words: the same options, or one's words in the other, and
-        neither about something the other doesn't name (another command, file, PR…)."""
-        if compare(asked_in(posted), asked_in(shown)) > Verdict.ALIKE:
+        """The same question in other words: the same options, or one's words in the other; not one
+        about something else (another command, file, PR…). One may say more than the other
+        when both give the same values to choose among (8080, 9090), not when they only agree
+        or decline."""
+        old, new = asked_in(posted), asked_in(shown)
+        verdict = compare(old, new)
+        if verdict > (Verdict.MORE if len(telling_options(old)) > 1 else Verdict.ALIKE):
             return False
         if posted.get("options") and shown["options"]:
             return {same_key(o) for o in posted["options"]} == {
                 same_key(o) for o in shown["options"]
             }
-        old, new = same_key(posted.get("question") or ""), same_key(shown["question"])
-        return bool(old and new) and (old in new or new in old)
+        was, now = same_key(posted.get("question") or ""), same_key(shown["question"])
+        return bool(was and now) and (was in now or now in was)
 
     def carried(self, conv: dict, ask: dict) -> bool:
         """A question card its worker went on without (no answer in time, a restart) stays a
