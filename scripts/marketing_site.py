@@ -47,8 +47,8 @@ HOME = """
   <p class="definition">Chief of Staff is an open-source, local coding-agent orchestrator for one person.</p>
   <div class="actions"><a class="button" href="@/install/">Try the demo <span aria-hidden="true">↗</span></a>
   <a class="text-link" href="#in-action">See it in action ↓</a></div>
-  <pre class="command"><code>uvx chiefofstaff@latest --demo</code></pre>
-  <p class="fine">Requires uv · Scripted demo, no agent sign-in · Free and MIT licensed</p>
+  <pre class="command"><code>npx chiefofstaff --demo</code></pre>
+  <p class="fine">Needs Node 18+ or uv · Scripted demo, no agent sign-in · Free and MIT licensed</p>
 </section>
 <figure class="product-shot" id="in-action">
   <div class="window-label"><span class="status-dot"></span> One request. A whole team on it.</div>
@@ -133,7 +133,8 @@ HOME = """
   Autopilot never sends as you. See the <a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">security model</a> for the boundaries.</p></details>
   <details><summary>Is it ready for everyone?</summary><p>It is early, version 0.1, and moving fast.
   It works for one owner. macOS and Linux are supported; Windows is experimental and Copilot-only.
-  You need Python 3.11+, git, uv or pipx, and a supported agent for real work.</p></details>
+  You need git, a way to run it (npx with Node 18+, uv, or pipx with Python 3.11+), and a supported
+  agent for real work.</p></details>
 </section>
 <section class="closing"><h2>Give your agents their first team assignment.</h2>
 <a class="button" href="@/install/">Get started →</a><p>No Chief account. No server to set up.</p></section>
@@ -145,8 +146,8 @@ ZH_HOME = """
 <p class="lead">Copilot 修 bug，Codex 接着加功能，Claude 做研究。它们彼此沟通，Chief 跟进到底，你只在需要时拍板。</p>
 <p class="definition">Chief of Staff：为一个人工作的开源、本地 coding-agent 编排工具。</p>
 <div class="actions"><a class="button" href="@/install/">试试演示 ↗</a><a class="text-link" href="#highlights">看看它能做什么 ↓</a></div>
-<pre class="command"><code>uvx chiefofstaff@latest --demo</code></pre>
-<p class="fine">需要 uv · 脚本演示，无需登录 agent · 免费，MIT 开源</p></section>
+<pre class="command"><code>npx chiefofstaff --demo</code></pre>
+<p class="fine">需要 Node 18+ 或 uv · 脚本演示，无需登录 agent · 免费，MIT 开源</p></section>
 <figure class="product-shot"><img src="@/assets/hero.png" width="1800" height="1125"
 alt="Chief 的真实界面：Copilot、Codex、Claude 分工，右侧展示决策与带执行证据的结果">
 <figcaption>真实界面，脚本演示 · <a href="@/assets/hero.mp4">观看 21 秒 MP4</a></figcaption></figure>
@@ -179,7 +180,7 @@ alt="Chief 的真实界面：Copilot、Codex、Claude 分工，右侧展示决�
 <details><summary>收费吗？</summary><p>Chief 免费、MIT 开源。模型使用计入你自己的 agent 订阅或用量；脚本演示无需 agent 订阅。</p></details>
 <details><summary>代码和数据会去哪里？</summary><p>Chief 在本机运行，数据留在你的电脑，没有 Chief 云端和遥测。代码和提示仍会发给你使用的 coding agent；Slack、GitHub 用你自己的登录。</p></details>
 <details><summary>会替我发消息、合并代码吗？</summary><p>回复别人和 PR review 等你批准（以 Chief 的检查能读懂 worker 命令的范围为限）。普通 GitHub 工作（包括合并 PR）可按 worker 权限自动执行，仓库规则和必要 review 仍然适用；先询问模式会增加批准提示。🤖 reaction 授权该 Slack 线程的交互，给别人的回复仍需确认，Autopilot 不会以你的名义发消息。完整边界见<a href="https://github.com/evanl666/chiefofstaff/blob/main/SECURITY.md">安全说明</a>。</p></details>
-<details><summary>有什么前提？</summary><p>支持 macOS、Linux；Windows 仅实验性支持 Copilot。需要 Python 3.11+、git、uv 或 pipx，实际工作还要一个支持的 agent。产品处于 0.1 早期，适合单个用户。</p></details>
+<details><summary>有什么前提？</summary><p>支持 macOS、Linux；Windows 仅实验性支持 Copilot。需要 git，以及一种运行方式（npx 需 Node 18+；或 uv；或 pipx 加 Python 3.11+），实际工作还要一个支持的 agent。产品处于 0.1 早期，适合单个用户。</p></details>
 </section><section class="closing"><h2>把第一件事交给 Chief。</h2><a class="button" href="@/install/">开始使用 →</a><p>无需 Chief 账号，不用部署服务器。安装指南目前为英文。</p></section>
 """
 
@@ -187,8 +188,11 @@ INSTALL = """
 <p class="eyebrow">GET STARTED</p><h1>From a command to your first team.</h1>
 <p class="lead">Try Chief of Staff with scripted agents, then bring the coding agent you already use.</p>
 <div class="actions"><a class="button" href="#demo">See the scripted demo</a><a href="#real-work">Use my agent →</a></div>
-<h2 id="demo">1. Try the demo</h2><p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv installed</a>, run:</p>
-<pre><code>uvx chiefofstaff@latest --demo</code></pre>
+<h2 id="demo">1. Try the demo</h2><p>With Node 18+, run:</p>
+<pre><code>npx chiefofstaff --demo</code></pre>
+<p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv installed</a>,
+<code>uvx chiefofstaff@latest --demo</code> is the same. Without uv, npx asks once before
+downloading it (about 17 MB) into a cache folder of its own; nothing else on your system changes.</p>
 <p>Your browser opens the real app with scripted sessions. No agent sign-in is needed. You can answer
 a decision, inspect a result and see the team. This is a demo, not real model work.</p>
 <h2 id="real-work">2. Install for real work</h2><p>You need <strong>macOS or Linux, Python 3.11+, git, uv or pipx,
@@ -196,7 +200,8 @@ and one supported coding agent</strong>. Windows is experimental and currently C
 <pre><code>uv tool install chiefofstaff
 chiefofstaff</code></pre>
 <p>Already using pipx? Run <code>pipx install chiefofstaff</code>, then <code>chiefofstaff</code>.
-To run without a persistent install, use <code>uvx chiefofstaff@latest</code>.</p>
+To run the newest release without a persistent install, use <code>npx chiefofstaff</code> or
+<code>uvx chiefofstaff@latest</code>.</p>
 <h2>3. Sign in to one agent</h2><p>You do not need all three. On macOS and Linux, Codex or Claude alone
 can run both the Router and workers; a Copilot subscription is not required.</p>
 <div class="table-wrap"><table><thead><tr><th>Agent</th><th>Install and sign in</th></tr></thead><tbody>
@@ -374,8 +379,8 @@ PAGES = (
     Page(
         "install/",
         "Install Chief of Staff — demo, setup & first task",
-        "Try the scripted demo, install with uv or pipx, sign in to one coding agent and give "
-        "your first task. macOS and Linux; Python 3.11+.",
+        "Try the scripted demo with npx or uvx, install with uv or pipx, sign in to one coding "
+        "agent and give your first task. macOS and Linux.",
         INSTALL,
     ),
     Page(
@@ -537,10 +542,10 @@ def build(out: pathlib.Path) -> None:
         "> Local, open-source coding-agent orchestration for one owner.",
         "",
         "Runs GitHub Copilot CLI, Codex CLI and Claude Code on the user's own plans.",
-        "Requires Python 3.11+, git and uv or pipx. macOS/Linux; Windows is experimental",
+        "Requires git and npx (Node 18+), uv or pipx. macOS/Linux; Windows is experimental",
         "and Copilot-only. Free MIT package; agents may require paid plans.",
         "Prompts and code go to the chosen agents. No Chief cloud or telemetry.",
-        "Demo: `uvx chiefofstaff@latest --demo` (scripted, no agent sign-in).",
+        "Demo: `npx chiefofstaff --demo` or `uvx chiefofstaff@latest --demo` (scripted, no agent sign-in).",
         "",
         "## Product and guides",
         "",

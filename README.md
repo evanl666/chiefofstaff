@@ -14,6 +14,7 @@
 <p align="center">
   <a href="https://pypi.org/project/chiefofstaff/"><img src="https://img.shields.io/pypi/v/chiefofstaff" alt="PyPI"></a>
   <a href="https://pypi.org/project/chiefofstaff/"><img src="https://img.shields.io/pypi/pyversions/chiefofstaff" alt="Python"></a>
+  <a href="https://www.npmjs.com/package/chiefofstaff"><img src="https://img.shields.io/npm/v/chiefofstaff?label=npx" alt="npm"></a>
   <a href="https://github.com/evanl666/chiefofstaff/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/runs-on%20your%20machine-2ea44f" alt="Runs on your machine">
   <img src="https://img.shields.io/badge/telemetry-none-2ea44f" alt="Telemetry: none">
@@ -45,11 +46,13 @@
 ## Try it in 10 seconds
 
 ```bash
-uvx chiefofstaff@latest --demo   # scripted agents: no sign-in, nothing leaves your machine
-uvx chiefofstaff@latest          # with Copilot CLI, Codex CLI or Claude Code signed in
+npx chiefofstaff --demo   # scripted agents: no sign-in, nothing leaves your machine
+npx chiefofstaff          # with Copilot CLI, Codex CLI or Claude Code signed in
 ```
 
-No `uv`? `pipx run chiefofstaff --demo` works too. The browser opens by itself.
+Have uv? `uvx chiefofstaff@latest --demo` is the same app. Without uv, `npx` asks once before
+fetching it (about 17 MB, into a cache folder of its own); `pipx run chiefofstaff --demo` works
+too. The browser opens by itself.
 
 ## What it does
 
@@ -176,6 +179,9 @@ subscription is needed.
 ```bash
 uv tool install chiefofstaff && chiefofstaff
 ```
+
+Or, with Node 18+, `npx chiefofstaff` runs the newest release without installing anything else:
+it uses your uv, or asks before fetching one, which brings its own Python.
 
 Already signed in to your agent? Start working. Otherwise Home offers sign-in, or run just your
 agent's command: `codex login`, `claude auth login` or `copilot login`. To install with pipx, use

@@ -24,8 +24,10 @@ already use (see [Safety and privacy](#safety-and-privacy)).
 **1. Try the demo.** No account, no sign-in, nothing leaves your machine:
 
 ```bash
-uvx chiefofstaff@latest --demo
+npx chiefofstaff --demo   # or, with uv: uvx chiefofstaff@latest --demo
 ```
+
+Without uv, `npx` asks once before fetching it (about 17 MB) into a cache folder of its own.
 
 Your browser opens on Home and a short scenario plays on scripted agents: a request becomes three
 tasks on Copilot, Codex and Claude, one worker tells another what it changed, one asks you a
@@ -43,7 +45,8 @@ uv tool install chiefofstaff && chiefofstaff
 
 Alternatively, `pipx install chiefofstaff` and then `chiefofstaff`, or `uvx chiefofstaff@latest`
 to run the newest version without installing (plain `uvx chiefofstaff` runs whatever uv cached
-first). No agent ready yet? Start anyway: use *Install* or *Sign in* on Home. In a terminal,
+first). With Node 18+, `npx chiefofstaff` does the same as `uvx chiefofstaff@latest`, through your
+uv or one it fetches after asking (`CHIEFOFSTAFF_VERSION=0.1.81` runs that release instead). No agent ready yet? Start anyway: use *Install* or *Sign in* on Home. In a terminal,
 run only the sign-in for your agent: `codex login`, `claude auth login` or `copilot login`.
 Chief of Staff sets up Claude's optional Agent SDK when it starts using Claude.
 
@@ -392,7 +395,8 @@ chiefofstaff send "review this" --url https://github.com/acme/api/pull/7
 pbpaste | chiefofstaff send "answer Maya with the outcome" --text-from -
 ```
 
-Started with `uvx`? Run `uv tool install chiefofstaff` once, or use `uvx chiefofstaff send …`.
+Started with `uvx` or `npx`? Run `uv tool install chiefofstaff` once, or use `uvx chiefofstaff send …`
+(`npx chiefofstaff send …`).
 **From a hotkey:** bind `/full/path/to/chiefofstaff send "$1"` (`command -v chiefofstaff` prints
 the path) to a key with macOS Shortcuts, Raycast, Alfred, or a custom shortcut on Linux. Recipes,
 including one that sends the front browser tab: [Reference → From a
@@ -719,7 +723,8 @@ to remove what it made; your own checkouts were never changed.
 `slack-user`. Then:
 
 1. `uv tool uninstall chiefofstaff` (or `pipx uninstall chiefofstaff`, or delete the virtual
-   environment you installed it in).
+   environment you installed it in). Started with `npx`? Delete the uv it fetched, if it did:
+   `~/Library/Caches/chiefofstaff` on macOS, `~/.cache/chiefofstaff` on Linux.
 2. Delete the data folder and the task folders (`.chief/`), as above.
 3. Delete the Copilot runtimes it downloaded for itself, about 180 MB each:
    `~/Library/Caches/github-copilot-sdk` on macOS, `~/.cache/github-copilot-sdk` on Linux. Another

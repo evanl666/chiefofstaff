@@ -38,8 +38,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
-      - name: ESLint (web UI)
-        run: npx --yes eslint@10.14.0 --max-warnings 0 src/chiefofstaff/static site
+      - name: ESLint (web UI and npm launcher)
+        run: npx --yes eslint@10.14.0 --max-warnings 0 src/chiefofstaff/static site npm
       - name: Workflow files
         run: docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:1.7.12 -color
 
@@ -170,6 +170,47 @@ jobs:
               assert (static / name).is_file(), name
           PY
 
+  npm-launcher:
+    # `npx chiefofstaff` (npm/): its tests on each system and the oldest Node it allows, what
+    # `npm publish` would ship, and (off Windows) a real run with no uv: the pinned uv download,
+    # checked against its checksum, then Chief of Staff from PyPI.
+    name: npm launcher (Node ${{ matrix.node }}, ${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, node: "18" }
+          - { os: ubuntu-latest, node: "24" }
+          - { os: macos-latest, node: "24" }
+          - { os: windows-latest, node: "24" }
+    defaults:
+      run:
+        working-directory: npm
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm test
+      - name: What npm publish would ship
+        run: npm pack --dry-run
+      - name: A first run with no uv downloads it and starts Chief of Staff
+        if: runner.os != 'Windows'
+        run: |
+          node="$(command -v node)"
+          mkdir -p "$RUNNER_TEMP/home"
+          env -i HOME="$RUNNER_TEMP/home" PATH=/usr/bin:/bin CHIEFOFSTAFF_YES=1 \
+            "$node" bin/chiefofstaff.js --version | tee "$RUNNER_TEMP/version.txt"
+          grep -Eq '^chiefofstaff [0-9]' "$RUNNER_TEMP/version.txt"
+          cache="$RUNNER_TEMP/home/.cache"
+          if [ "$RUNNER_OS" = macOS ]; then cache="$RUNNER_TEMP/home/Library/Caches"; fi
+          compgen -G "$cache/chiefofstaff/uv-*/uvx"
+
   demo-ui:
     # The whole product in a browser, with scripted sessions: no Copilot or Slack account.
     name: Demo in a browser
@@ -239,7 +280,18 @@ jobs:
     name: CI passed
     if: always()
     needs:
-      [lint, test, test-windows, test-newest-sdk, long-texts, package, demo-ui, secrets, dependencies]
+      [
+        lint,
+        test,
+        test-windows,
+        test-newest-sdk,
+        long-texts,
+        package,
+        npm-launcher,
+        demo-ui,
+        secrets,
+        dependencies,
+      ]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

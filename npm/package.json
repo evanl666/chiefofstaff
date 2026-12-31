@@ -1,0 +1,47 @@
+{
+  "name": "chiefofstaff",
+  "version": "0.1.81",
+  "description": "Run Claude Code, Codex and Copilot CLI as one team of coding agents on your machine: parallel workers in git worktrees, one decision card per question, results with receipts. npx chiefofstaff --demo",
+  "keywords": [
+    "ai-agents",
+    "coding-agent",
+    "coding-agents",
+    "claude-code",
+    "codex",
+    "copilot",
+    "copilot-cli",
+    "multi-agent",
+    "agent-orchestration",
+    "orchestrator",
+    "git-worktree",
+    "parallel-agents",
+    "human-in-the-loop",
+    "developer-tools",
+    "cli"
+  ],
+  "homepage": "https://chiefofstaff-agent.com/",
+  "bugs": {
+    "url": "https://github.com/evanl666/chiefofstaff/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/evanl666/chiefofstaff.git",
+    "directory": "npm"
+  },
+  "license": "MIT",
+  "author": "Evan L",
+  "bin": {
+    "chiefofstaff": "bin/chiefofstaff.js"
+  },
+  "main": "lib/launcher.js",
+  "files": [
+    "bin/",
+    "lib/"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}
