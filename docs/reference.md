@@ -2324,7 +2324,13 @@ half an hour. This tier is:
   leaves its folder on (since 0.1.79: `git checkout x && gh pr edit …` edits x's), runs at once),
   and its title, body or base through GitHub's API (a `PATCH` of it but its state alone) or MCP
   server (`update_pull_request`); GraphQL's `updatePullRequest`, which names a PR by its node,
-  whichever it is;
+  whichever it is. Since 0.1.83 the title and description alone, by any of the first three, of a
+  PR you opened yourself in a repository of your own run at once, whichever task opened it: GitHub
+  is asked whose the repository is and who opened the PR, and each must be an account gh is signed
+  in as. When it can't say, on another person's PR (the words are theirs), in an organization's
+  repository, for anything else of a PR (its base, reviewers, labels, milestone, projects), and
+  where the line doesn't say plainly which PR it is (a number in a loop, words `xargs` adds, a
+  folder the line may not reach), the card stays;
 - publishing as you (since 0.1.77): a package or an image put on a registry (`npm publish`, and
   pnpm's, yarn's and bun's, `docker` or `podman push` and a build given `--push`, `twine upload`,
   `uv publish`, `poetry publish`, `cargo publish`, `gem push`, `helm push`, `dotnet nuget push`,

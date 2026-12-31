@@ -147,8 +147,9 @@ agent, goes through them before the worker's mode is looked at.
   [boundaries](../SECURITY.md#boundaries)) lets ordinary GitHub work as the owner run at once (PRs,
   issues, labels, forks, CI, a private repository, `gh api` writes of those kinds, and merging any
   PR, `--admin` too; with *Ask first*, some of it waits: below). What needs the owner waits for
-  their OK on a card, once, such as editing a PR its tasks didn't open, approving a PR, a comment,
-  reply or review posted as the owner (some forms of it are refused instead), anything public for
+  their OK on a card, once, such as editing a PR its tasks didn't open (but the title and description
+  of one the owner opened in a repository of their own: `Events.owners_prs`), approving a PR, a
+  comment, reply or review posted as the owner (some forms of it are refused instead), anything public for
   the first time, deleting or rewriting a repository, release, tag or branch that isn't its own, a
   push to `main`/`master` of a repository it didn't create, publishing a package or an image,
   deleting the home folder, and account and security settings. The known ways of printing or handing

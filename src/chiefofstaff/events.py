@@ -60,6 +60,7 @@ from .policy import (
     private_denial,
     repo_create_target,
     repo_new,
+    reworded,
     sets_gh_repo,
     settings_write,
     vouched_labels,
@@ -242,6 +243,8 @@ FACTS_WAIT = 15.0
 # (0.1.77: the floor reads the PRs its tasks opened for those too).
 MOST_HEADS = 3
 VOUCHING = re.compile(r"\b(?:close|edit)\b|/pulls/")
+# How many PRs of a request GitHub is asked who opened, at most (Events.owners_prs).
+MOST_OWN_PRS = 5
 # A line that may delete a comment (0.1.81): the comments its tasks posted are read for it.
 DELETING = re.compile(r"(?i)delete")
 # One that may post one: its record (comment_post_target).
@@ -474,6 +477,8 @@ class Events:
         self.blocked: set[str] = set()
         # GitHub's word on repositories the floor asked of (repo_facts): repo -> (when, facts).
         self.facts_seen: dict[str, tuple[float, dict]] = {}
+        # Who opened each PR a worker would reword, by GitHub's word, and when (owners_prs).
+        self.authors_seen: dict[str, tuple[float, str]] = {}
         # Of each worker's commands read for GH_HOST (host_elsewhere): the last, and whether one
         # sent gh to another host.
         self.hosts_seen: dict[str, tuple[int, bool]] = {}
@@ -1958,7 +1963,10 @@ class Events:
         if row["role"] == WORKER:
             repos, _ = self.runtime.task_actions.repo_claims(row["id"])
             prs = self.runtime.task_actions.worker_prs(row["id"])
-            own = OwnWork(prs=frozenset(prs), repos=frozenset(repos))
+            # (The owner's own PRs reworded through GitHub's API or its MCP server, as the floor
+            # lets them be: 0.1.83.)
+            edits = await self.owners_prs(await asyncio.to_thread(reworded, row, request))
+            own = OwnWork(prs=frozenset(prs), repos=frozenset(repos), edits=frozenset(edits))
         if getattr(request, "kind", "") == "shell":
             return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
         return permission_denial(row, request, writable, lifted, own)
@@ -2017,6 +2025,7 @@ class Events:
             repo: {"private": private} for repo, private in repos.items() if private is not None
         }
         mcp = getattr(request, "kind", "") == "mcp"
+        owners_prs: set[str] = set()  # (Of those its words alone are edited: asked below.)
         if mcp:
             servers = self.store.settings().mcp_servers
             # (GitHub's MCP server's edit of a PR: the PRs its tasks opened run at once.)
@@ -2026,7 +2035,7 @@ class Events:
             async def check(known: dict, repos: dict) -> str | None:
                 return floor_denial(
                     row, request, own, servers, repos=repos, lifted=lifted, facts=known,
-                    prs=opened,
+                    prs=opened, owners_prs=owners_prs,
                 )  # fmt: skip
 
         else:
@@ -2065,12 +2074,19 @@ class Events:
             async def check(known: dict, repos: dict) -> str | None:
                 given = (row, request, own, None, folders, prs, repos, lifted, known)
                 more = {"unverified": unverified, "elsewhere": elsewhere,
-                        "repo_elsewhere": repo_elsewhere, "comments": comments}  # fmt: skip
+                        "repo_elsewhere": repo_elsewhere, "comments": comments,
+                        "owners_prs": owners_prs}  # fmt: skip
                 if floor_needs_git(request):
                     return await asyncio.to_thread(floor_denial, *given, **more)
                 return floor_denial(*given, **more)
 
         reason = await check(facts, repos)
+        # (Each PR it rewords, as the floor comes to it: a line may name several.)
+        while isinstance(reason, Gated) and (
+            found_own := await self.owners_prs(reason.prs - owners_prs)
+        ):
+            owners_prs |= found_own
+            reason = await check(facts, repos)
         if isinstance(reason, Gated) and reason.wanted:
             found, confirmed = await self.wanted_facts(row, reason.wanted, claims)
             if found or confirmed:
@@ -2227,6 +2243,43 @@ class Events:
                 logger.warning("Could not check the head of %s.", label, exc_info=True)
                 own_head = False
             if not own_head:
+                found.add(label)
+        return found
+
+    async def owners_prs(self, labels: Iterable[str]) -> set[str]:
+        """Of these PRs ("owner/repo#n"), those the owner opened themself in a repository of their
+        own (0.1.83: their title and description need no card): the repository's owner, by its
+        name and by GitHub's word, and the PR's author, each an account gh is signed in as. Asked
+        of GitHub (repo_facts; the PR's author, kept a minute), of MOST_OWN_PRS at most; one that
+        can't be told is not."""
+        found: set[str] = set()
+        labels = sorted(set(labels))[:MOST_OWN_PRS]
+        if not labels:
+            return found
+        try:
+            logins = await asyncio.wait_for(self.runtime.github.logins(), FACTS_WAIT)
+        except Exception as exc:
+            logger.info("No word from gh on its accounts: %s", exc)
+            return found
+        for label in labels:
+            repo, _, number = label.rpartition("#")
+            if repo.partition("/")[0] not in logins:
+                continue
+            facts = (await self.repo_facts([repo])).get(repo) or {}
+            if str(facts.get("owner") or "").lower() not in logins:
+                continue
+            seen = self.authors_seen.get(label)
+            if not seen or time.monotonic() - seen[0] >= FACTS_SECONDS:
+                try:
+                    pull = await asyncio.wait_for(
+                        self.runtime.github.pull(repo, int(number)), FACTS_WAIT
+                    )
+                    author = str((pull.get("user") or {}).get("login") or "").lower()
+                except Exception as exc:
+                    logger.info("No word from GitHub on who opened %s: %s", label, exc)
+                    continue
+                seen = self.authors_seen[label] = (time.monotonic(), author)
+            if seen[1] in logins:
                 found.add(label)
         return found
 

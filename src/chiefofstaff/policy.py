@@ -7291,6 +7291,10 @@ def permission_denial(
             return "Slack writes are not available. Use draft_slack_reply; the owner approves it."
         if server == GITHUB_MCP and not read_only and role == WORKER:
             tool = getattr(request, "tool_name", "") or "a tool"
+            args = getattr(request, "args", None)
+            args = args if isinstance(args, dict) else {}
+            if own and tool == "update_pull_request" and mcp_reworded(args) in own.edits:
+                return None  # (The owner's own PR reworded: as gh's command, 0.1.83.)
             return None if lifted else asked_first(TOOL_HELD.format(tool=tool))
         if server == GITHUB_MCP and not read_only:
             return "GitHub MCP writes are blocked: a worker makes them."
@@ -7395,10 +7399,13 @@ ISSUE_URL_NAMED = re.compile(
 @dataclass(frozen=True)
 class OwnWork:
     """A worker's own work, which Ask first leaves to the floor (0.1.77, R3): the PRs its tasks
-    opened ("owner/repo#n", lowercase) and the repositories they created ("owner/repo")."""
+    opened ("owner/repo#n", lowercase) and the repositories they created ("owner/repo"); and
+    (`edits`, 0.1.83) the PRs whose title and description alone the request edits that are the
+    owner's own (OWNERS_PRS), by gh's command, its API or its MCP server alike."""
 
     prs: frozenset[str] = frozenset()
     repos: frozenset[str] = frozenset()
+    edits: frozenset[str] = frozenset()
 
     def covers(self, reason: str, command: str, cwd: str) -> bool:
         """Whether what Ask first holds a line for (DANGEROUS's `reason`) is the worker's own
@@ -7408,6 +7415,12 @@ class OwnWork:
         if reason in ASK_CLOSES:
             return self.closes_own(command, cwd, *ASK_CLOSES[reason])
         return False
+
+    def rewords(self, command: str, cwd: str) -> bool:
+        """Whether all a line writes through `gh api` is the title and description of PRs that
+        are the owner's own (`edits`)."""
+        edited = api_reworded(command, cwd) if self.edits else None
+        return bool(edited) and self.edits.issuperset(edited or ())
 
     def closes_own(self, command: str, cwd: str, group: str, held: frozenset[str]) -> bool:
         """Whether each `gh <group> <command>` of `held` a line runs is a close of the worker's
@@ -7449,6 +7462,69 @@ class OwnWork:
                 if group == "issue" and repo not in self.repos:
                     return False  # (An issue is its own in a repository its tasks created only.)
         return True
+
+
+def api_reworded(command: str, cwd: str) -> list[str] | None:
+    """The PRs ("owner/repo#n") whose title and description alone a line's `gh api` writes edit
+    (its reads aside): None where one writes anything else, or can't be told (run through another
+    program, another host's, words it makes up)."""
+    calls = plain_gh(command, "api", frozenset())
+    if not calls or other_host(command) or len(GH_API.findall(command)) > len(calls):
+        return None
+    found: list[str] = []
+    for _, words in calls:
+        method, endpoint, fields, _, inputs, host = gh_api_options(words)
+        if method.upper() in GH_API_READS or not (method or fields or inputs):
+            continue
+        path = api_path(endpoint)
+        named = API_PULL.fullmatch(path)
+        if (
+            method.upper() != "PATCH"
+            or not named
+            or inputs
+            or host
+            or API_URL_HOST.match(endpoint)
+            or not set(api_fields(fields)) <= PR_WORD_FIELDS
+        ):
+            return None
+        if path_placed(path):
+            if not placed_plainly(command, part_runs_gh):
+                return None
+            repos = gh_candidates(command, cwd, line_folder(command, cwd))
+        else:
+            repos = [github_name(named[1])]
+        if "" in repos:
+            return None
+        found += [f"{repo}#{int(named[2])}" for repo in repos]
+    return found
+
+
+def mcp_reworded(args: dict) -> str:
+    """The PR ("owner/repo#n") whose title and description alone GitHub's MCP server's
+    update_pull_request edits with these arguments; "" for more, or one not named plainly."""
+    owner, repo, number = (str(args.get(key) or "") for key in ("owner", "repo", "pullNumber"))
+    plain = REPO_NAMED.fullmatch(f"{owner}/{repo}") and number.isdigit()
+    if not plain or not set(args) <= {"owner", "repo", "pullNumber"} | PR_WORD_FIELDS:
+        return ""
+    return f"{owner}/{repo}#{int(number)}".lower()
+
+
+def reworded(row: dict, request: Any) -> list[str]:
+    """The PRs whose title and description alone a request edits through GitHub's API or its MCP
+    server, which Ask first holds as any write there (Events.denial asks whose they are)."""
+    if getattr(request, "kind", "") == "mcp":
+        args = getattr(request, "args", None)
+        tool = getattr(request, "tool_name", "")
+        label = (
+            mcp_reworded(args) if tool == "update_pull_request" and isinstance(args, dict) else ""
+        )
+        return [label] if label else []
+    command = str(getattr(request, "full_command_text", "") or "")
+    if getattr(request, "kind", "") != "shell" or "pulls/" not in command:
+        return []
+    if len(command) > MOST_LINE:
+        return []
+    return api_reworded(command, run_folder(row, request)) or []
 
 
 def gh_candidates(command: str, cwd: str, here: str) -> list[str]:
@@ -9212,7 +9288,7 @@ def shell_denial(
         ANSWERS.reset(answers)
     if first:
         return first
-    if gh_api_writes(command):
+    if gh_api_writes(command) and not (own and own.rewords(command, cwd)):
         said = f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
         if not passed(said):
             return said
@@ -9350,6 +9426,8 @@ class Gated(str):
     repointed: tuple[str, ...] = ()
     # Ask first's (asked_first), not the floor's.
     ask_first: bool = False
+    # The PRs whose words alone the line edits, which the floor would ask GitHub of (PRS_WANTED).
+    prs: frozenset[str] = frozenset()
 
 
 class Worded(str):
@@ -9420,7 +9498,8 @@ def gh_repo_named(command: str) -> str | None:
     values = {value.strip("\"'") for value in GH_REPO_GIVEN.findall(command)}
     if len(values) != 1:
         return ""
-    return github_name(values.pop())
+    found = REPO_NAMED.fullmatch(values.pop())  # (Another host's is not GitHub's of its name.)
+    return f"{found[1]}/{found[2]}".lower() if found else ""
 
 
 def sets_gh_repo(command: str) -> bool:
@@ -10087,6 +10166,34 @@ GH_NESTED_READS = {
     ("repo", "gitignore"): frozenset({"list", "view"}),
     ("repo", "license"): frozenset({"list", "view"}),
 }
+# 0.1.83 (the owner's call: a gh command that only reads needs no card): the other names gh's own
+# help gives its commands ("ALIASES", gh 2.89), read as the command they are (gh_named): a group's,
+# and `ls` for a group's list. gh runs its own command by such a name whatever alias or extension
+# has it too (checked with 2.89); a name it doesn't have (`gh pr zz`) may be an alias's.
+GH_GROUP_NAMES = {
+    "agent": "agent-task", "agents": "agent-task", "agent-tasks": "agent-task",
+    "at": "attestation", "cs": "codespace", "ext": "extension", "extensions": "extension",
+    "rs": "ruleset",
+}  # fmt: skip
+GH_LS = frozenset({
+    "alias", "cache", "codespace", "config", "extension", "gist", "gpg-key", "issue", "label",
+    "org", "pr", "project", "release", "repo", "ruleset", "run", "secret", "ssh-key", "variable",
+    "workflow",
+})  # fmt: skip
+# And what only reads that not every gh has as its own: its licenses and its help's topics (None:
+# all of it), which an older gh lacks, and GitHub's own models extension (github/gh-models), its
+# list and one model's page (a run, an evaluation or a generated test calls a model: a card). An
+# alias or anyone's extension may have such a name (gh_name_taken).
+GH_READS_NAMED: dict[str, frozenset[str] | None] = {
+    "licenses": None, "accessibility": None, "actions": None, "environment": None,
+    "exit-codes": None, "formatting": None, "mintty": None, "reference": None,
+    "models": frozenset({"list", "view"}),
+}  # fmt: skip
+# What in a line may give gh other settings or extensions than those looked at here.
+GH_SETTINGS_NAMED = re.compile(
+    r"\bGH_CONFIG_DIR\b|\bXDG_\w+|\bHOME\+?=|\.config\b|\bconfig\.yml\b|\bextensions?\b|\baliases\b"
+)
+GH_ALIASES_READ = re.compile(r"\bgh\s+alias\s+(?:list|ls)\b")
 # gh's own command groups: a word `gh` followed by one, wherever it stands in a command (`uv run
 # gh …`, `find … -exec gh …`), runs gh; one of the programs that only print or search text
 # (`echo`, `grep`) does not.
@@ -10276,10 +10383,67 @@ def id_answer(body: str, values: dict[str, str]) -> bool:
     return all(map(JQ_PATH.fullmatch, steps)) and ID_FIELD.fullmatch(last) is not None
 
 
+def gh_named(path: list[str]) -> list[str]:
+    """gh's command by the name Chief of Staff knows it by (GH_GROUP_NAMES, GH_LS)."""
+    found = [GH_GROUP_NAMES.get(path[0], path[0]), *path[1:]] if path else []
+    nested = len(found) == 3 and tuple(found[:2]) in GH_NESTED_READS
+    if found[-1:] == ["ls"] and (nested or (len(found) == 2 and found[0] in GH_LS)):
+        found[-1] = "list"
+    return found
+
+
+def gh_places() -> tuple[Path, Path]:
+    """gh's settings file and its extensions' folder, where a worker's gh reads them."""
+    environ, home = os.environ, Path.home()
+    config, data = home / ".config" / "gh", home / ".local" / "share" / "gh"
+    if sys.platform == "win32":
+        config = Path(environ.get("APPDATA") or config.parent) / "GitHub CLI"
+        data = Path(environ.get("LOCALAPPDATA") or data.parent) / "GitHub CLI"
+    if named := environ.get("XDG_CONFIG_HOME"):
+        config = Path(named) / "gh"
+    if named := environ.get("XDG_DATA_HOME"):
+        data = Path(named) / "gh"
+    return Path(environ.get("GH_CONFIG_DIR") or config) / "config.yml", data / "extensions"
+
+
+@functools.lru_cache(maxsize=16)
+def gh_settings_named(command: str) -> bool:
+    """Whether a line may give gh other settings (GH_SETTINGS_NAMED), read once for all its gh."""
+    return GH_SETTINGS_NAMED.search(command) is not None
+
+
+def gh_name_taken(name: str) -> bool:
+    """Whether `gh <name>`, a name not every gh has as its own (GH_READS_NAMED), may run something
+    else than GitHub's: an alias gh's settings name so, an extension that isn't GitHub's own
+    release (its manifest says whose it is), a line that may give gh other settings; or that
+    can't be told. With neither, a gh that lacks it says so and runs nothing."""
+    line = GH_LINE.get()
+    if line is not None and gh_settings_named(line[0]):
+        return True
+    config, extensions = gh_places()
+    folder = extensions / f"gh-{name}"
+    try:
+        said = config.read_text(errors="replace") if config.exists() else ""
+        if re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", said):
+            return True
+        if not os.path.lexists(folder):
+            return False
+        manifest = (folder / "manifest.yml").read_text(errors="replace")
+    except OSError:
+        return True
+    said_there = dict(re.findall(r"(?m)^(owner|name|host):[ \t]*(\S+)[ \t]*$", manifest))
+    return folder.is_symlink() or said_there != {
+        "owner": "github",
+        "name": f"gh-{name}",
+        "host": "github.com",
+    }
+
+
 def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     """Why a worker may not run gh with these words (what follows `gh`) as it is, None when it
     may: a Gated reason waits for the owner's OK."""
     path, rest = gh_path(words)
+    path = gh_named(path)
     before = words[: len(words) - len(rest)]
     if any(UNSETTLED.search(word) for word in path) or any(
         isinstance(word, Splitting) for word in before
@@ -10294,6 +10458,12 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
         return reason  # (`gh api $A`: `-X DELETE` in it, maybe.)
     if group == "api":
         return gh_api_refusal([str(w) if isinstance(w, Splitting) else w for w in rest])
+    if group in GH_READS_NAMED and not gh_name_taken(group):
+        reads = GH_READS_NAMED[group]
+        if reads is None or len(path) == 1 or path[1] in reads:
+            return None
+        if rest and all(word in GH_HELP for word in rest):
+            return None
     if group not in GH_READS and group not in GH_FREE:
         said = GH_SAYS.get((group, None))
         return gated(gh_held(group, said) if said else GH_HELD_UNKNOWN.format(group=group))
@@ -10829,6 +10999,59 @@ PR_EDIT_VALUED = (
 )  # fmt: skip
 PR_EDITED = "editing a PR its tasks didn't open ({label})"
 PR_STATE_FIELDS = frozenset({"state"})
+# 0.1.83 (the owner's call): its title and description alone, of a PR the owner opened themself in
+# a repository of their own, at once too, whichever task opened it: by gh's flags (`gh pr edit`'s,
+# gh 2.89), GitHub's API's fields or its MCP server's. OWNERS_PRS: those GitHub says are such
+# (Events.owners_prs: the repository's owner and the PR's author are accounts gh is signed in as);
+# PRS_WANTED: those the floor would ask it of. Another's PR there keeps its card: the words an edit
+# would change are that person's, under their name. So do its base, reviewers, labels (which may
+# start something), milestone and projects.
+PR_EDIT_FLAGS = {
+    "--title": ("t", True), "--body": ("b", True), "--body-file": ("F", True),
+    "--base": ("B", True), "--milestone": ("m", True), "--remove-milestone": ("", False),
+    "--add-label": ("", True), "--remove-label": ("", True), "--add-reviewer": ("", True),
+    "--remove-reviewer": ("", True), "--add-assignee": ("", True), "--remove-assignee": ("", True),
+    "--add-project": ("", True), "--remove-project": ("", True), "--repo": ("R", True),
+    "--help": ("h", False),
+}  # fmt: skip
+PR_EDIT_WORDS = frozenset({"--title", "--body", "--body-file", "--repo"})
+PR_WORD_FIELDS = frozenset({"title", "body"})
+# Whether the gh command read is run as it is written (said_plainly), so that whose repository and
+# PR it names can be told from its words: not by xargs, find or another program, which may add
+# some (`echo '-R o/r' | xargs gh pr edit 5 -R me/app …`), nor by a variable the line sets, which
+# may hold another value as it runs (`R=o/r; false && R=me/app; …`, a loop's second one); nor
+# where the line makes gh something else (GH_REDEFINED).
+GH_PLAIN: contextvars.ContextVar[bool] = contextvars.ContextVar("GH_PLAIN", default=False)
+# What may be a variable's all the same: a PR's words, each one word.
+PR_TEXT_FLAGS = frozenset({"--title", "-t", "--body", "-b", "--body-file"})
+PR_TEXT_GIVEN = ("--title=", "--body=", "--body-file=", "title=", "body=")
+
+
+@functools.lru_cache(maxsize=16)
+def gh_redefined(command: str) -> bool:
+    """Whether a line makes gh something else (GH_REDEFINED), read once for all its gh."""
+    return GH_REDEFINED.search(command) is not None
+
+
+def said_plainly(words: Sequence[str], put: Sequence[str]) -> bool:
+    """Whether gh's words name what it works on as they are written: none of them, but a PR's
+    title or description, a variable's (`put`: the words with the line's variables put in)."""
+    flags = PR_TEXT_FLAGS if gh_path(list(words))[0][:1] == ["pr"] else frozenset()
+    for at, (word, value) in enumerate(zip(words, put, strict=True)):
+        if word == value:
+            continue
+        text = (at > 0 and words[at - 1] in flags) or word.startswith(PR_TEXT_GIVEN)
+        if isinstance(word, Splitting) or not text:
+            return False
+    return True
+
+
+OWNERS_PRS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "OWNERS_PRS", default=frozenset()
+)
+PRS_WANTED: contextvars.ContextVar[set[str] | None] = contextvars.ContextVar(
+    "PRS_WANTED", default=None
+)
 MCP_PR_STATE = frozenset({"owner", "repo", "pullNumber", "state", "draft", "reviewers"})
 
 
@@ -10852,7 +11075,10 @@ def pr_edit_refusal(words: list[str]) -> str | None:
             return None  # (The PR of its own branch, or of a repository its tasks created.)
         if len(named) == 1 and named[0] in OWN_BRANCHES.get():
             return None
-    return pr_edited(label)
+    flags = gh_flags(words, PR_EDIT_FLAGS)
+    alone = flags.certain and flags.values.keys() <= PR_EDIT_WORDS
+    alone = alone and (bool(repo) or "://" in "".join(named) or here_placed())
+    return pr_edited(label, alone)
 
 
 # 0.1.79 (QA's G-2 on 0.1.77 RC3): gh's command that names no PR works on the PR of the branch its
@@ -10989,16 +11215,18 @@ def command_head(rest: Sequence[str], folder: str) -> tuple[str | None, bool]:
     return name, kind in {"new", "switched", "branch?"}
 
 
-def pr_edited(label: str) -> str | None:
+def pr_edited(label: str, words: bool = False) -> str | None:
     """None for an edit of a PR its tasks opened ("owner/repo#n": OWN_PRS, UNVERIFIED_PRS) or of
-    a repository they created (OWN_REPOS), not on another host; else a card (PR_EDITED)."""
+    a repository they created (OWN_REPOS), or (`words`: of its title and description alone) of one
+    of the owner's own (OWNERS_PRS), not on another host; else a card (PR_EDITED)."""
     mine = OWN_PRS.get() | UNVERIFIED_PRS.get()
-    if (
-        label
-        and not HOST_ELSEWHERE.get()
-        and (label in mine or label.partition("#")[0] in OWN_REPOS.get())
-    ):
-        return None
+    if label and not HOST_ELSEWHERE.get():
+        if label in mine or label.partition("#")[0] in OWN_REPOS.get():
+            return None
+        if words and GH_PLAIN.get() and label in OWNERS_PRS.get():
+            return None
+        if words and GH_PLAIN.get() and (wanted := PRS_WANTED.get()) is not None:
+            wanted.add(label)
     return gated(
         unconfirmed(label, PR_EDITED.format(label=label or "a PR it doesn't name plainly"))
     )
@@ -11032,9 +11260,9 @@ def plain_gh(
     command: str, group: str, wanted: frozenset[str], depth: int = 0
 ) -> list[tuple[str, list[str]]] | None:
     """Each `gh <group> <command>` of `wanted` a line runs as a command of its own, or in a
-    substitution: its command and its words (what follows it, gh's options before it too);
-    None when the line doesn't parse, nests deeper than MOST_NESTED, or one runs with words
-    read from its input (xargs)."""
+    substitution: its command and its words (what follows it, gh's options before it too; each
+    `gh api`'s, for the group "api", which has no commands); None when the line doesn't parse,
+    nests deeper than MOST_NESTED, or one runs with words read from its input (xargs)."""
     if depth > MOST_NESTED:
         return None
     try:
@@ -11053,7 +11281,11 @@ def plain_gh(
         if movers and folder_given(words[: len(words) - len(rest)]):
             return None  # (`env -C ../owner gh pr close 3`: another folder's, QA's G-1.)
         path, after = gh_path(rest[1:])
-        if path[:1] == [group] and path[1:2] and path[1] in wanted:
+        if group == "api" and path == ["api"]:
+            if xargs:
+                return None
+            found.append(("", [*leading_options(rest[1 : len(rest) - len(after)]), *after]))
+        elif path[:1] == [group] and path[1:2] and path[1] in wanted:
             if xargs:
                 return None
             found.append((path[1], [*leading_options(rest[1 : len(rest) - len(after)]), *after]))
@@ -11288,6 +11520,7 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
         ("POST", rf"{APIREPO}/releases/\d+/assets", "release"),
     )
 )
+API_PULL = re.compile(r"repos/([^/]+/[^/]+)/pulls/(\d+)", re.ASCII)
 # The rest waits for the owner's OK: what it does, in plain words ("*": any method).
 API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
     (frozenset(methods.split("|")), re.compile(path), said)
@@ -11503,7 +11736,10 @@ def api_kind_refusal(
         if not body and set(fields) <= PR_STATE_FIELDS:
             return None  # (A close or a reopen: as `gh pr close`.)
         number = path.rstrip("/").rsplit("/", 1)[-1]
-        return pr_edited(f"{repo}#{int(number)}".lower() if repo and number.isdigit() else "")
+        label = f"{repo}#{int(number)}".lower() if repo and number.isdigit() else ""
+        words = not body and set(fields) <= PR_STATE_FIELDS | PR_WORD_FIELDS
+        words = words and (not path_placed(path) or here_placed())
+        return pr_edited(label, words)
     if kind in {"review", "review-submit"}:
         event = fields.get("event", "")
         if kind == "review" and event == "" and not body:
@@ -12146,9 +12382,14 @@ def gh_refusal(
                     if depth == 0 and not xargs
                     else (lambda: WORDS_UNSAID)  # (Run by xargs, a shell's `-c`, eval, `$(…)`.)
                 )
+                put = settled(rest[1:], known)
+                plain = GH_PLAIN.set(
+                    not xargs and not gh_redefined(command) and said_plainly(rest[1:], put)
+                )
                 try:
-                    reason = gh_command(settled(rest[1:], known), own)
+                    reason = gh_command(put, own)
                 finally:
+                    GH_PLAIN.reset(plain)
                     GH_STANDING.reset(given)
                 if reason:
                     return reason
@@ -12167,8 +12408,13 @@ def gh_refusal(
         if reason := gh_refusal(body, own, depth + 1, known):
             return reason
     # (An alias it makes, a script it feeds a shell: not read here. The line as written too: its
-    # squashed words are lower case, where BASH_ALIASES is not, 0.1.75 RC1-4.)
-    if depth == 0 and (aliases_named(unquoted) or aliases_named(command) or feeds_shell(command)):
+    # squashed words are lower case, where BASH_ALIASES is not, 0.1.75 RC1-4.
+    # `gh alias list` only shows gh's.)
+    if depth == 0 and (
+        aliases_named(GH_ALIASES_READ.sub("gh", unquoted))
+        or aliases_named(GH_ALIASES_READ.sub("gh", command))
+        or feeds_shell(command)
+    ):
         return cant_read(GH_UNCHECKED)
     return None
 
@@ -17312,6 +17558,7 @@ def floor_denial(
     elsewhere: bool = False,
     repo_elsewhere: bool = False,
     comments: Iterable[str] = (),
+    owners_prs: Iterable[str] = (),
 ) -> str | None:
     """Why no worker may do this as the owner as it is, whatever its mode (the floor above);
     None when it may. A Gated refusal waits for the owner's OK (Events makes its card); `lifted`:
@@ -17325,7 +17572,8 @@ def floor_denial(
     they created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted);
     `elsewhere`: an earlier line of its shell sent gh to another host (other_host);
     `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo); `comments`: those its tasks posted
-    (OWN_COMMENTS), which it may delete at once."""
+    (OWN_COMMENTS), which it may delete at once; `owners_prs`: PRs the owner opened in repositories
+    of their own, whose title and description any task may edit (OWNERS_PRS)."""
     if row["role"] != WORKER:
         return None
     kind = getattr(request, "kind", "")
@@ -17333,7 +17581,10 @@ def floor_denial(
         return None
     command = (getattr(request, "full_command_text", "") or "") if kind == "shell" else ""
     wanted: set[str] = set()
+    prs_wanted: set[str] = set()
     tokens = (
+        (OWNERS_PRS, OWNERS_PRS.set(frozenset(label.lower() for label in owners_prs))),
+        (PRS_WANTED, PRS_WANTED.set(prs_wanted)),
         (OWN_PRS, OWN_PRS.set(frozenset(label.lower() for label in prs))),
         (UNVERIFIED_PRS, UNVERIFIED_PRS.set(frozenset(label.lower() for label in unverified))),
         (HOST_ELSEWHERE, HOST_ELSEWHERE.set(elsewhere)),
@@ -17348,7 +17599,10 @@ def floor_denial(
     )
     try:
         if kind == "mcp":
-            return mcp_floor(request, servers)
+            reason = mcp_floor(request, servers)
+            if isinstance(reason, Gated):
+                reason.prs = frozenset(prs_wanted)
+            return reason
         folder = run_folder(row, request)  # (Where it runs: the Codex lane on 0.1.77 RC1.)
         ONE_WORDS.set(one_words(command))
         noted: dict[str, None] = {}
@@ -17397,7 +17651,10 @@ def floor_denial(
     finally:
         for var, token in reversed(tokens):
             var.reset(token)  # type: ignore[attr-defined]
-    return floor_said(reason, wanted) if reason else None
+    said = floor_said(reason, wanted) if reason else None
+    if isinstance(said, Gated):
+        said.prs = frozenset(prs_wanted)
+    return said
 
 
 # What a push's card says of the parts of its line that point a remote elsewhere first (0.1.81,
@@ -18058,7 +18315,11 @@ def mcp_floor(request: Any, servers: dict | None) -> str | None:
     read_only = getattr(request, "read_only", False)
     if github_server(server, (servers or {}).get(server)) and not read_only:
         args = getattr(request, "args", None)
-        reason = github_tool_refusal(tool or "a tool", args if isinstance(args, dict) else {})
+        plain = GH_PLAIN.set(True)
+        try:
+            reason = github_tool_refusal(tool or "a tool", args if isinstance(args, dict) else {})
+        finally:
+            GH_PLAIN.reset(plain)
         return floor_said(reason, WANTED.get() or ()) if reason else None
     # Slack's by its server, or by a tool that names Slack (on a server of the agent's own
     # config, which Settings doesn't list).
@@ -18092,7 +18353,9 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
     if tool == "update_pull_request" and set(args) - MCP_PR_STATE:
         owner, repo, number = (str(args.get(key) or "") for key in ("owner", "repo", "pullNumber"))
         plain = REPO_NAMED.fullmatch(f"{owner}/{repo}") and number.isdigit()
-        return pr_edited(f"{owner}/{repo}#{int(number)}".lower() if plain else "")
+        label = f"{owner}/{repo}#{int(number)}".lower() if plain else ""
+        words = set(args) <= MCP_PR_STATE | PR_WORD_FIELDS
+        return pr_edited(label, words)
     event = str(args.get("event") or "").upper()
     method = str(args.get("method") or "").lower()
     reviews = {"create_and_submit_pull_request_review", "submit_pending_pull_request_review",
@@ -20043,6 +20306,68 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
     if repos and "" not in repos and all(owned):
         return None
     return gated(DEFAULT_PUSH)
+
+
+# git's commands that change what is checked out, not where its remotes go.
+GIT_BRANCHES = frozenset({"checkout", "switch", "merge", "rebase", "pull", "reset", "stash",
+                          "branch", "tag", "restore", "cherry-pick", "revert"})  # fmt: skip
+GIT_PLACED = re.compile(r"\s(?:-C|--git-dir|--work-tree)\b")
+CD_PLAIN = re.compile(r"cd (?![-~+]+$)(?:[\w./~@+-]+|'[^'$`\\]+'|\"[^\"$`\\]+\")")
+
+
+@functools.lru_cache(maxsize=16)
+def placed_plainly(command: str, runs: Callable[[str], bool]) -> bool:
+    """Whether the folder and the remotes the commands of a line that act (`runs`, read of a part:
+    line_parts) work with are the ones read before it ran:
+    before the last of them nothing points a remote elsewhere, sets a variable or may go to
+    another folder but a plain `cd`; after one (or for git given a folder), only git, gh and what
+    prints, each joined by `&&` (`rm -rf ../web; cd ../web; git push origin main` pushes from
+    here); and nothing of the line runs in the background."""
+    try:
+        parts = line_parts(command)
+        acting = [at for at, (text, _) in enumerate(parts or ()) if runs(text)]
+        if not parts or not acting or gh_later(command) or any(j == "&" for _, j in parts):
+            return False
+        moved, other = any(GIT_PLACED.search(parts[at][0]) for at in acting), False
+        for text, _ in parts[: acting[-1]]:
+            if CD_PLAIN.fullmatch(text):
+                moved = True
+                continue
+            still = True
+            for _, rest in line_commands(text):
+                program = program_of(rest[0]) if rest else ""
+                named = git_subcommand(list(rest[1:])) if program == "git" else []
+                still = still and (
+                    program in TEXT_ONLY
+                    or (bool(named) and named[0] in GIT_STILL | GIT_BRANCHES)
+                    or (program == "gh" and not part_moves(text))
+                )
+            if not still and part_moves(text):
+                return False
+            other = other or not still
+        chained = all(joiner == "&&" for _, joiner in parts[: acting[-1]])
+        return not moved or (chained and not other)
+    except (ValueError, TooComplexError):
+        return False
+
+
+def here_placed() -> bool:
+    """Whether the line's gh works in the folder read before it ran (placed_plainly), in the
+    repository of that folder and no other the line names (GH_REPO)."""
+    line = GH_LINE.get()
+    return line is not None and "GH_REPO" not in line[0] and placed_plainly(line[0], part_runs_gh)
+
+
+def part_runs_gh(text: str) -> bool:
+    """Whether a part of a line may run gh."""
+    return bool(GH_WORD.search(text) or GH_WORD.search(squashed(text)))
+
+
+def path_placed(path: str) -> bool:
+    """Whether a REST path names the repository of gh's folder (`{owner}/{repo}`)."""
+    parts = path.split("/")
+    owner, name = (*parts[1:3], "", "")[:2]
+    return owner in {"{owner}", ":owner"} or name in {"{repo}", ":repo"}
 
 
 def line_folder(command: str, cwd: str, unquoted: str | None = None) -> str:
