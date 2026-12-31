@@ -989,6 +989,19 @@ LINE_SHAPES = {
     "open square brackets": lambda n: "echo " + "[" * (n - 5),
     "a dotfile's stars": lambda n: "cat ~/." + "*" * (n - 12) + "netrc",
     "a set of ranges": lambda n: "cat ~/.n[" + repeated("a-e", n - 13) + "]trc",
+    # (0.1.82: a regex told from a shell's pattern: the text a line gives grep, sed or Python
+    # taken out of it, and the line read again.)
+    "regexes given to grep": lambda n: "grep x " + repeated("'(a|b).*' ", n - 7),
+    "greps of a regex each": lambda n: repeated("grep '(a|b).*' x; ", n),
+    "a regex in escaped quotes": lambda n: 'grep "' + '\\"' * ((n - 12) // 2) + '|.*" x',
+    "a sed of a run of spaces": lambda n: "sed 's/.*x//;" + " " * (n - 16) + "' x",
+    "a script's regexes in a heredoc": lambda n: (
+        "python3 - <<'EOF'\n" + repeated("re.sub('.*/', '', x); glob\n", n - 22) + "\nEOF"
+    ),
+    "heredocs of a regex each": lambda n: repeated("python3 - <<'E'\n(.*)\nE\n", n),
+    "a regex, then words the check looks for": lambda n: (
+        "grep '.*' x; echo '" + repeated("cd env~ spawn ", n - 21) + "'"
+    ),
     "one long word": lambda n: "echo " + "a" * (n - 5),
     "one quoted word": lambda n: "echo '" + "a" * (n - 7) + "'",
     "a line of finds": lambda n: repeated("find . -name x; ", n),

@@ -12554,9 +12554,126 @@ CREDENTIAL_HINTS = ("{", "*", "?", "[", "netrc", "git-credentials", ".config", "
                     *(folder for folder, _ in SIGN_IN_FILES))  # fmt: skip
 
 
+# 0.1.82: the regex in `grep -E "(a|b).*c"` or `sed 's/.*x//'` was taken for a shell's pattern that
+# may match .netrc, and `src/*/*` for one that may match .codex/auth.json, though `*` matches no
+# leading dot (426 of 64,601 commands replayed). A line whose patterns alone may match is read
+# again without the text it gives a program that reads it as a regex or keeps it (text_aside).
+PATTERN_MARKS = re.compile(r"[*?\[]")
+MOST_ASIDE = 512
+READER = r"(?:[efz]?grep|rg|sed|awk|python[\d.]*)"
+REGEX_READER = re.compile(READER)
+# One made another's name; and what of sed's or awk's words runs a command.
+READER_MADE = re.compile(rf"\b(?:{READER}|cat)(?:\s*\(\s*\)|\]?=)|\bfunction\s+(?:{READER}|cat)\b")
+READER_RUNS = {
+    "sed": re.compile(r"(?:^|[\d$/;{}\n])[ \t]*e\b|\W[\dgimpIM]*e[\dgimpIM]*[ \t]*(?:$|[;}\n])"),
+    "awk": re.compile(r"system|getline|\|[ \t]*[\"\w]"),
+}
+# What of a script's text may expand a pattern or run a shell's code; the home folder, or one not
+# known, entered; the home folder itself in a script, in a shell's text, and before a name the line
+# makes (`~/$f`); and what lets `*` match a leading dot (a line squashed; Python's Path.glob too),
+# or a link the line makes (`ln -s ~/.config s; cat s/*/*`).
+TEXT_RUN = re.compile(r"glob|fnmatch|popen|subprocess|(?:system|spawn|exec)\w{0,9} ?\(")
+TEXT_ENTERS = re.compile(
+    r"\b(?:cd|pushd)(?:\s+[\"']?(?:~/?(?:[.\"')\s;&|]|$)|\$|\.\.)|\s*(?:[;&|\n]|$))"
+)
+HOME_ITSELF = re.compile(
+    r"\b[Hh]ome\(\)|homedir|expanduser\(\W{0,3}~\W{0,3}\)|(?i:env)\w{0,6}\W{1,3}HOME\b"
+)
+HOME_SAID = re.compile(r"~|\$\{?HOME", re.IGNORECASE)
+HOME_MADE_NAME = re.compile(r"(?:~|\$\{?home\}?)/(?:\.[\w-]+/)*[\w.-]*[$`]")
+DOTS_MATCHED = re.compile(
+    r"dotglob|glob_?dots|globignore|glob\(|shopt|setopt|emulate|-[a-z]*4\b|\bln\s"
+)
+DOUBLE_QUOTED = re.compile(r"\\(?s:.)|\"(?:[^\"\\]|\\(?s:.))*+\"")
+
+
 @functools.lru_cache(maxsize=16)
 def credential_files(command: str) -> bool:
-    """Whether a line names a file that keeps the owner's credentials as text (CREDENTIAL_FILES,
+    """Whether a line names a file that keeps the owner's credentials as text, by its name or by a
+    pattern that may match it (credential_words); one only in text that a program reads
+    (text_aside), where it is from the home folder, or the line may use it otherwise."""
+    patterns = credential_words(command)
+    if not patterns:
+        return patterns is None
+    home = "/".join(["", *home_parts(), ""]).lower()
+    said = squashed(command).replace(home, "~/")
+    if HOME_MADE_NAME.search(said) or READER_MADE.search(said):
+        return True
+    if any(HOME_SAID.search(word) or home in word.lower() for word in patterns):
+        return True
+    try:
+        return credential_words(text_aside(command)) != ()
+    except TooComplexError:
+        return True
+
+
+def text_aside(command: str) -> str:
+    """A line without the text it gives in quotes to a program that reads it as a regex or a
+    script (REGEX_READER), or in a heredoc to Python or a file (`cat > notes.md <<'EOF'`), but
+    what may expand a pattern or run a command. Each that may match is taken out once, as the
+    line writes it: said elsewhere too, or written in another way, it still counts."""
+    text, bodies, entered = command, heredocs(command)[1], enters(command)
+    if len(bodies) > MOST_ASIDE or (parsed := shell_commands(command, whole=True)) is None:
+        return command
+    takers = [words for _, words in parsed[0]
+              if any(isinstance(w, Redirecting) and "<<" in w[w.at :] for w in words)]  # fmt: skip
+    if len(takers) == len(bodies) and not feeds_shell(command):
+        for words, (body, quoted) in zip(takers, bodies, strict=True):
+            name = program_of(command_name(words)[0])
+            kept = name == "cat" and writes_file(words) and not (entered or HOME_SAID.search(body))
+            made = not quoted and ("$(" in body or "`" in body)
+            read = (kept or name.startswith("python")) and not made
+            if read and credential_words(body) and not runs_text(body, entered):
+                text = text.replace(body, "", 1)
+    quotes = [raw for raw in DOUBLE_QUOTED.findall(command) if raw[0] == '"' and "\\" in raw]
+    escaped = {re.sub(r"\\([\\\"])", r"\1", raw[1:-1]): raw for raw in quotes}
+    left = MOST_ASIDE
+    for _, rest in line_commands(command):
+        name, given = program_of(rest[0]) if rest else "", rest[1:]
+        # (`rg -g '.*'` a pattern; `cd ~ && grep -r '.*'`, no path given, every file there.)
+        everywhere = entered and sum(word[:1] != "-" for word in given) < 2
+        if not REGEX_READER.fullmatch(name) or (
+            any(word.startswith(("-g", "--glob", "--iglob", "--include")) for word in given)
+            or (everywhere and reads_whole(name, list(given), False))
+        ):
+            continue
+        if name.startswith("python"):
+            given = [code for option, code in itertools.pairwise(rest)
+                     if option == "-c" and not runs_text(code, entered)]  # fmt: skip
+        elif (runs := READER_RUNS.get(name)) and any(
+            runs.search(word) for word in given if word[:1] != "-"
+        ):
+            continue
+        for word in given:
+            # (A plain str holds nothing unquoted the shell expands: Expanding, Splitting.)
+            if left and type(word) is str and PATTERN_MARKS.search(word):
+                left -= 1
+                if not credential_words(word):
+                    continue  # (`cat .n''*''; grep '*' x`: its own text wouldn't be left.)
+                quoted = (f"'{word}'", f'"{word}"', escaped.get(word, "''"))
+                text = text.replace(next((raw for raw in quoted if raw in text), "''"), "''", 1)
+    return text
+
+
+def enters(text: str) -> bool:
+    """Whether a line or a script may enter the home folder, a dotfiles' of it, or one it makes."""
+    return TEXT_ENTERS.search(text.replace("/".join(["", *home_parts()]), "~")) is not None
+
+
+def runs_text(text: str, entered: bool) -> bool:
+    """Whether a script may expand a pattern of it that may match a credential's file, or run it
+    as a shell's: on a line that does so (TEXT_RUN), or anywhere in one that names the home folder
+    itself or enters a folder, as the line may have (`entered`)."""
+    if enters(text) or (TEXT_RUN.search(text) and HOME_ITSELF.search(text)):
+        return True
+    lines = [text] if entered else text.split("\n")
+    return any(TEXT_RUN.search(line) and credential_words(line) != () for line in lines)
+
+
+@functools.lru_cache(maxsize=16)
+def credential_words(command: str) -> tuple[str, ...] | None:
+    """The patterns in a line that may match a file that keeps the owner's credentials as text;
+    None where it names one (CREDENTIAL_FILES,
     gh's hosts.yml, gh's folder, SIGN_IN_FILES by their folder and name), whatever runs with it
     (`cat`, `< ~/.netrc`, `tar`, an option's value: `f=@$HOME/.codex/auth.json`), its quotes
     aside, each way its braces write it out (brace_forms: `~/.net{rc,}`), its "." and ".." read;
@@ -12564,7 +12681,9 @@ def credential_files(command: str) -> bool:
     written, as the shell's). Its words read only where CREDENTIAL_HINTS says one may."""
     unquoted = squashed(command)
     if not any(hint in line for line in (command, unquoted) for hint in CREDENTIAL_HINTS):
-        return False
+        return ()
+    dots = DOTS_MATCHED.search(unquoted.replace("_", "")) is not None
+    patterns: dict[str, None] = {}
     room = [LINE_FORMS]
     # (A chunk read with so much room left, naming none: the room it left, as credential_paths
     # reads a word given again: 0.1.79.)
@@ -12581,21 +12700,38 @@ def credential_files(command: str) -> bool:
                         continue
                     last = parts[-1]
                     if last in CREDENTIAL_FILES or last == "_netrc":
-                        return True
-                    if last.startswith(".") and matches_one(CREDENTIAL_FILES, last):
-                        return True
+                        return None
                     if parts[-2:] == [".config", "gh"]:
-                        return True  # (gh's folder itself: `tar … ~/.config/gh`.)
-                    hosts = matches_one(("hosts.yml", "hosts.yaml"), last)
-                    if hosts and len(parts) > 1 and matches_one(("gh",), parts[-2]):
-                        return True
-                    if len(parts) > 1 and any(
-                        matches_one((name,), last) and matches_one((folder,), parts[-2])
-                        for folder, name in SIGN_IN_FILES
+                        return None  # (gh's folder itself: `tar … ~/.config/gh`.)
+                    if matches_credential(parts, dots) or (
+                        "**" in parts and matches_credential([p for p in parts if p != "**"], dots)
                     ):
-                        return True  # (RC4-3: `cat < ~/.codex/auth.json`, `${HOME}/…`.)
+                        if not PATTERN_MARKS.search("/".join(parts[-2:])):
+                            return None
+                        patterns[word] = None
             read[key] = room[0]
-    return False
+    return tuple(patterns)
+
+
+def matches_credential(parts: Sequence[str], dots: bool) -> bool:
+    """Whether a path's last parts, read as the shell's pattern, may match a credential's file by
+    its name, with its folder for gh's, Codex's and Claude Code's (RC4-3: `cat <
+    ~/.codex/auth.json`): a leading dot only where written, or where `*` matches one (`dots`)."""
+
+    def matched(folder: str, part: str) -> bool:
+        return matches_one((folder,), part) and (dots or part[0] == "." or folder[0] != ".")
+
+    if parts and parts[-1].startswith(".") and matches_one(CREDENTIAL_FILES, parts[-1]):
+        return True
+    *above, folder, last = ["", "", *parts]
+    if matches_one(("hosts.yml", "hosts.yaml"), last) and folder and matched("gh", folder):
+        # (`gh/*`, `*/*` and `$D/*/*` may be in .config; `src/*/*` isn't.)
+        over = above[-1] if PATTERN_MARKS.search(folder) else ""
+        if dots or not over or set("${%~") & set(over) or matched(".config", over):
+            return True
+    return bool(folder) and any(
+        matches_one((name,), last) and matched(place, folder) for place, name in SIGN_IN_FILES
+    )
 
 
 def path_parts(word: str) -> list[str]:

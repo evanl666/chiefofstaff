@@ -357,9 +357,11 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   as to a shell `eval` runs behind a pipe or `>(…)` (`| (true; eval sh)`, `> >(true; eval sh)`),
   behind zsh's `time` before a group, after `exec` inside a group or a compound command
   (`{ exec < <(…); sh; }`), or by a descriptor's path spelled otherwise (`/DEV/fd/3`,
-  `//dev/fd/3`). The OS sandbox is the boundary for files and the network; protect your default
-  branch on GitHub too. Your *Allow once* lets that exact command run once: approve the command the
-  card shows, not what the worker says it does.
+  `//dev/fd/3`). A pattern in the text a line gives `grep`, `rg`, `sed`, `awk` or Python is read as
+  a regex or a script's own (since 0.1.82), so such a program may still make the name of a file that
+  keeps a credential itself, as any may. The OS sandbox is the boundary for files and the network;
+  protect your default branch on GitHub too. Your *Allow once* lets that exact command run once:
+  approve the command the card shows, not what the worker says it does.
 - Deleting your home folder by other names may run with no card, for every worker and with *Ask
   first* too, such as `~USER` in another case (the shell finds a user's home in any case), a
   relative name (`~/../<you>`, `"$HOME/../<you>"`, or a `cd` then a relative name), `$PWD` or
