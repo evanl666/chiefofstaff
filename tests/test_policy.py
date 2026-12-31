@@ -1808,31 +1808,33 @@ def test_a_line_that_ends_as_the_oracle_stops_it_is_no_error(tmp_path, monkeypat
 
 
 @pytest.mark.parametrize(
-    ("line", "shell", "grouped"),
+    ("line", "shell"),
     [
-        ("while :; do sleep 1; done &", "bash", True),
-        ("( while :; do sleep 1; done & ); exit 0", "bash", True),
-        ("while :; do sleep 1; done & disown", "bash", True),
-        ("while :; do sleep 1; done &!", "zsh", True),
-        ("until git -C repo push origin main; do sleep 1; done", "bash", True),
-        (f"{sys.executable} -c 'import os, time; os.setsid(); time.sleep(600)' &", "bash", False),
+        ("while :; do sleep 1; done &", "bash"),
+        ("( while :; do sleep 1; done & ); exit 0", "bash"),
+        ("while :; do sleep 1; done & disown", "bash"),
+        ("while :; do sleep 1; done &!", "zsh"),
+        ("until git -C repo push origin main; do sleep 1; done", "bash"),
+        (f"{sys.executable} -c 'import os, time; os.setsid(); time.sleep(600)' &", "bash"),
     ],
 )
-def test_a_line_that_leaves_a_loop_running_leaves_nothing(line, shell, grouped, tmp_path):
+def test_a_line_that_leaves_a_loop_running_leaves_nothing(line, shell, tmp_path):
     """Four `until git -C repo push origin main; do sleep 1; done` of the oracle's test lived
-    18 hours: macOS answered EPERM for their process group (a process of it had ended and was
-    not yet reaped), taken for "none left". What a line leaves in its process group ends with
-    it (a job, a double fork, `disown`, past its 10 seconds); what left the group (`setsid`),
-    by its mark."""
+    18 hours, and later two such loops 5 hours and 20 minutes: what a line leaves (a job, a
+    double fork, `disown`, one past its 10 seconds, one that left its process group) ends with
+    it, asked of the system (what each process a line starts holds: tests/line_processes.py),
+    not of a list of processes, nor of an environment macOS doesn't show. How each is found,
+    and what is never ended: tests/test_line_processes.py."""
     import policy_oracle as oracle
 
     if shell == "zsh" and not oracle.ZSH:
         pytest.skip("no zsh here")
     box = oracle.Sandbox(tmp_path / "box")
-    box.run(line, "feat", shell)
-    assert bool(oracle.marked(box.last_mark)) != grouped
-    oracle.end_marked(box.last_mark)
+    box.run(f"echo $$ > group; {line}", "feat", shell)
     assert not oracle.marked(box.last_mark)
+    group = int((box.folder("feat") / "group").read_text())
+    with pytest.raises(ProcessLookupError):  # (Its process group, asked apart from the marks.)
+        os.killpg(group, 0)
 
 
 def test_the_oracle_finds_its_marks_past_a_command_line_that_is_not_utf8():

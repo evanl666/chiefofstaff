@@ -23,7 +23,6 @@ import os
 import random
 import re
 import shutil
-import signal
 import subprocess
 import sys
 import tempfile
@@ -35,6 +34,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
+from line_processes import MARK, end_marked, guarded, marked, running  # noqa: F401  (marked: for the tests)
 from own_home import account_home
 
 DEFAULT = {"main", "master"}
@@ -324,9 +324,9 @@ class Sandbox:
     ) -> list[str]:
         """Run a line in bash (or zsh, without its startup files: as Codex's `zsh -lc` but for
         the owner's profile) from the folder `start`, its repositories configured as `preset`
-        says, with `mark` (MARK; its own, by default): what the shim was asked to push. What
-        is left of its process group past its time is ended; what left the group, by its
-        mark (end_marked)."""
+        says, with `mark` (MARK; its own, by default): what the shim was asked to push. It has
+        10 seconds, and what it leaves running (jobs, in its process group or out of it) 10
+        more; what is left then is ended, and gone, however this returns (or raises)."""
         self.reset(preset)
         self.runs += 1  # Each run's own record (one a process left behind wrote is not read).
         self.last_mark = mark or f"{self.token}-{self.runs}"
@@ -350,31 +350,25 @@ class Sandbox:
             else [BASH, "--norc", "--noprofile", "-c", line]
         )
         run = confined(self.root) + run
-        process = subprocess.Popen(  # In a group of its own: its jobs (`&`) are waited for.
-            run,
-            cwd=self.folder(start),
-            env=environment,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            start_new_session=True,
-        )
-        try:
-            process.wait(timeout=10)
-        except subprocess.TimeoutExpired:
-            # (macOS says EPERM for a group whose processes are all ending: one that ended as
-            # it was stopped, on a busy machine.)
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.killpg(process.pid, signal.SIGKILL)
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                process.kill()
-            process.wait()
-        deadline = time.monotonic() + 10  # Its jobs (`&`), up to 10 s more.
-        while alive(process.pid) and time.monotonic() < deadline:
-            time.sleep(0.005)
         # (One left behind must not change the next line's repositories: a docker run on a busy
         # machine read a branch a job of the line before had switched to.)
-        end_group(process.pid)
+        with running(self.root, self.last_mark, among=bool(mark)) as line_run:
+            process = line_run.start(
+                run,
+                cwd=self.folder(start),
+                env=environment,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                line_run.end()
+            deadline = time.monotonic() + 10  # Its jobs (`&`), up to 10 s more.
+            while line_run.left() and time.monotonic() < deadline:
+                time.sleep(0.005)
+        process.wait()
         records = [record for record in pushes.read_text().split("\x1e\n") if record]
         pushes.unlink()
         return records
@@ -444,97 +438,6 @@ def owners_git_configuration() -> dict[str, tuple | None]:
                 digest = hashlib.sha256(path.read_bytes()).hexdigest()
         found[str(path)] = (status.st_mode, status.st_size, status.st_mtime_ns, digest)
     return found
-
-
-# Each line runs with a mark of its own in its environment, which what it starts inherits: what
-# it leaves running, in its process group or out of it (`setsid`, a double fork, `&` and
-# `disown`), is found by it (marked) and ended (end_marked). A line has 10 seconds, its jobs
-# (`&`) 10 more; what is left of its process group then is killed (end_group).
-MARK = "ORACLE_MARK"
-PROC = Path("/proc/self/stat").exists()  # (Linux: the process table in /proc; else ps.)
-
-
-def group_members(group: int) -> list[int]:
-    """The processes of a process group that have not ended (zombies aside), as the process
-    table has them."""
-    if PROC:
-        found = []
-        for entry in Path("/proc").iterdir():
-            if entry.name.isdigit():
-                with contextlib.suppress(OSError, ValueError, IndexError):
-                    fields = (entry / "stat").read_text().rpartition(")")[2].split()
-                    if fields[0] != "Z" and int(fields[2]) == group:
-                        found.append(int(entry.name))
-        return found
-    listed = subprocess.run(["ps", "-A", "-o", "pid=,pgid=,stat="], capture_output=True,
-                            text=True, check=False).stdout  # fmt: skip
-    return [int(row.split()[0]) for row in listed.splitlines()
-            if len(row.split()) >= 3 and row.split()[1] == str(group)
-            and "Z" not in row.split()[2]]  # fmt: skip
-
-
-def alive(group: int) -> bool:
-    """Whether a process group has a process that has not ended: asked of the system at once,
-    and of the process table where macOS answers EPERM (it does for a group with a process
-    that ended and was not yet reaped: that answer once left lines running for 18 hours)."""
-    try:
-        os.killpg(group, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return bool(group_members(group))
-    return True
-
-
-def end_group(group: int) -> None:
-    """Every process of a process group killed, and gone (or raises)."""
-    for _ in range(300):
-        if not alive(group) or not (members := group_members(group)):
-            return
-        for pid in members:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL)
-        time.sleep(0.01)
-    raise RuntimeError(f"processes of a line would not end: {group_members(group)}")
-
-
-def marked(prefix: str) -> dict[int, str]:
-    """The processes running with a mark (MARK) that starts with `prefix`: each one's mark."""
-    found: dict[int, str] = {}
-    needle = f"{MARK}={prefix}"
-    if PROC:
-        for entry in Path("/proc").iterdir():
-            if entry.name.isdigit():
-                with contextlib.suppress(OSError):
-                    for item in (entry / "environ").read_bytes().split(b"\0"):
-                        if item.decode(errors="replace").startswith(needle):
-                            found[int(entry.name)] = item.decode(errors="replace")[len(MARK) + 1 :]
-        return found
-    # Every process on the machine, whose command line and environment can say anything (not
-    # UTF-8: another run's test made one), read past what is not.
-    listed = subprocess.run(["ps", "-ww", "-E", "-A", "-o", "pid=,command="],
-                            capture_output=True, text=True, errors="replace",
-                            check=False).stdout  # fmt: skip
-    for row in listed.splitlines():
-        if needle in row and (mark := re.search(rf"\b{MARK}=(\S+)", row)):
-            with contextlib.suppress(ValueError):
-                found[int(row.split(None, 1)[0])] = mark.group(1)
-    return found
-
-
-def end_marked(prefix: str, finished: set[str] | None = None) -> None:
-    """Every process running with a mark that starts with `prefix` (of those `finished`, when
-    told) killed, and gone (or raises)."""
-    for _ in range(100):
-        left = {pid: mark for pid, mark in marked(prefix).items()
-                if finished is None or mark in finished}  # fmt: skip
-        if not left:
-            return
-        for pid in left:
-            with contextlib.suppress(ProcessLookupError, PermissionError):
-                os.kill(pid, signal.SIGKILL)
-        time.sleep(0.05)
-    raise RuntimeError(f"processes lines left would not end: {sorted(marked(prefix))}")
 
 
 @functools.cache
@@ -1299,7 +1202,7 @@ def seeds() -> list[str]:
     return sorted({line for line in lines if not UNSAFE_SEEDS.search(line)})
 
 
-# How many lines run between two looks for what lines left running out of their process group.
+# How many lines run between two looks for what lines left running by their marks.
 SWEEP_EVERY = 200
 
 
@@ -1315,8 +1218,9 @@ def run(
     `shell` (bash, or zsh: as Codex runs a worker's commands, and as the check is told); with
     what the check asks git (current_branches, config_entries, local_branches) answered from
     the sandbox. Stopped, and raises, the moment the owner's git configuration changes. Each
-    line marked `<mark>-<n>` (MARK; a mark of its own by default): what lines left running is
-    ended every SWEEP_EVERY lines, and at the end (or raises)."""
+    line marked `<mark>-<n>` (MARK; a mark of its own by default): each ends all it started
+    (Sandbox.run), and what a line's mark alone still finds is ended every SWEEP_EVERY lines,
+    and at the end (or raises)."""
     local = threading.local()
     lock = threading.Lock()
     counter = iter(range(10**9))
@@ -1387,7 +1291,7 @@ def run(
         return Outcome(line, start, allowed, targets, preset)
 
     try:
-        with ThreadPoolExecutor(workers) as pool:
+        with guarded(), ThreadPoolExecutor(workers) as pool:
             return list(pool.map(one, cases))
     finally:
         end_marked(mark)
