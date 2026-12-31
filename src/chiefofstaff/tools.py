@@ -3418,9 +3418,9 @@ class Tools:
             raise ValueError("That is Chief of Staff's own helper, not a worker to give work to.")
         self.runtime.check_follow(target, [threads.normalize(key) for key in params.follow])
         if target["role"] == SLACK or target["slack"]:
-            # The owner's own words, passed on with a conversation's key (in follow, or in the
-            # Router's own words): Autopilot may repeat them in this session's Slack replies
-            # there, and only there (autopilot/replies.py).
+            # The owner's own words, passed on by their ref or not, with a conversation's key (in
+            # follow, or in the Router's own words) or not: Autopilot may repeat them in this
+            # session's Slack replies, only where their message itself says (autopilot/replies.py).
             keys = [threads.normalize(key) for key in params.follow] + keys_in(given)
             self.runtime.autopilot.given_slack(target["id"], refs, keys)
         if (

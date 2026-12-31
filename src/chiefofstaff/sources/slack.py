@@ -772,6 +772,9 @@ def entities(text: str) -> str:
 # what else it says in others ("pagination_info"). Before, it answered in lines.
 LISTING_FIELDS = ("messages", "results", "result")
 EMAIL = re.compile(r" ?<[^<>\s@|]+@[^<>\s|]+>")
+# Slack's note that a listing is whole, and how many replies a thread has.
+NO_MORE = re.compile(r"\bno more\b|\bend of results\b", re.IGNORECASE)
+THREAD_TOTAL = re.compile(r"=== THREAD REPLIES \((\d{1,6}) total\)")
 
 
 def unwrapped(listed: str) -> tuple[str, str] | None:
@@ -1425,6 +1428,19 @@ def parse(listed: str, channel: str = "") -> tuple[list[dict], bool]:
         for start, *_ in ends
     )
     return found, misled or astray or len(stamps) != len(set(stamps))
+
+
+def goes_on(listed: str, found: int) -> bool:
+    """Whether a thread Slack listed (`found` messages of it) goes on past it, as Slack says: its
+    pagination note, or how many replies it has."""
+    if not (listed or "").lstrip().startswith("{"):
+        return False
+    with suppress(ValueError):
+        note = str((json.loads(listed) or {}).get("pagination_info") or "")
+        if note.strip() and not NO_MORE.search(note):
+            return True
+    total = THREAD_TOTAL.search(listed)
+    return bool(total) and int(total.group(1)) + 1 > found
 
 
 def messages(listed: str, channel: str = "") -> list[dict]:
@@ -3091,6 +3107,9 @@ class SlackSource:
         found, misled = parse(text, channel_id)
         if misled:
             raise SlackError("Slack's listing there holds text made to look like its own.")
+        if thread_ts and goes_on(text, len(found)):
+            # Oldest first: who wrote last there isn't in it.
+            raise SlackError("Slack listed only part of that thread.")
         return found
 
     async def latest_message(self, channel_id: str, thread_ts: str = "") -> dict:

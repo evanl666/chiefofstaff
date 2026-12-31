@@ -1268,13 +1268,13 @@ SLACK_AUTOPILOT_RULE = (
     "While the owner has Autopilot on, a reply you draft to someone's DM or mention of the "
     "owner, or in a thread they handed over, goes out for them two minutes later, ending with "
     "\U0001f916 (added for you), only if it is one line with no emoji and each sentence of it is "
-    "a greeting (their first name only right after Hi or Thanks), thanks or that they'll get "
-    "back to them, or the owner's own words exactly as they wrote them for that same "
-    "conversation (in it, or what they told you for it in Chief of Staff: on its card, or "
-    "passed on by the Router with its thread key), never what they said for another; never a "
-    "date or time, a promise, a decision, a yes or no, a question, a link or a file. Any other "
-    "reply waits for the owner, as always: write the reply they should send, and never word one "
-    "only so that it goes."
+    "a plain greeting (their first name only right after Hi or Thanks), thanks or that they'll "
+    "get back to them, or the owner's own words exactly as they wrote them for that same "
+    "conversation (in it, on its card, or in a message to Chief of Staff that says to tell that "
+    "person), never what they said for another; never a date or time, a promise, a decision, a "
+    "yes or no, a question, a link or a file; and never in answer to an automatic message. Any "
+    "other reply waits for the owner, as always: write the reply they should send, and never "
+    "word one only so that it goes."
 )
 
 

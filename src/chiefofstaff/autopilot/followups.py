@@ -413,7 +413,7 @@ class FollowUps:
         proposal = await self.ask_judge(asked, ticket, item)
         if proposal is None:
             return (PAUSED if self.paused() else UNJUDGED), ""
-        return ("", "") if judge.goes_on(proposal) else (UNSURE, proposal.reason)
+        return ("", "") if judge.says(proposal, judge.GO_ON) else (UNSURE, proposal.reason)
 
     def leave(self: Autopilot, run: dict, row: dict, task: dict, why: str, *,  # type: ignore[misc]
               more: str = ""):  # fmt: skip

@@ -7,12 +7,12 @@ Else it is silent, and the owner gets the worker's words as a card."""
 
 import asyncio
 import uuid
-from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from conftest import Harness, call_tool, settle
 from followup_situations import GOES_ON, SITUATIONS, Situation
+from judges import DOUBT, SURE, judge
 from test_autopilot_answers import asked, judging, on, said_in_page, until, worker
 
 from chiefofstaff import ingress
@@ -25,39 +25,12 @@ from chiefofstaff.store import now
 FOLLOWED = "followed-up"
 
 
-MAY = {"park": False, "answer": "go on", "asks_permission": False, "reversible": True,
-       "sure": True}  # fmt: skip
-MAY_NOT = {"park": True, "asks_permission": True, "reversible": False, "sure": True,
-           "reason": "It would email people."}  # fmt: skip
-
-
-@asynccontextmanager
-async def judge(harness, says=None):
-    """Autopilot's judge, answering all it is asked with `says` (it may go on); yields what it
-    was asked, each time."""
-    runtime, seen = harness.runtime, []
-
-    async def answer():
-        while True:
-            if session := judging(harness):
-                fake = harness.session(session)
-                seen.append(fake.sent[-1])
-                await call_tool(runtime, "propose_answer", session, **(says or MAY))
-                fake.emit("session.idle")
-            await asyncio.sleep(0.01)
-
-    task = asyncio.ensure_future(answer())
-    try:
-        yield seen
-    finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+MAY, MAY_NOT = {**SURE, "answer": "go on"}, DOUBT
 
 
 async def check(harness, minutes: float, says=None) -> list[str]:
     """One pass `minutes` from now, its judge saying `says`: what the judge was asked."""
-    async with judge(harness, says) as seen:
+    async with judge(harness, **(says or MAY)) as seen:
         await harness.runtime.autopilot.check_followups(later(minutes))
         await settle(harness.runtime)
     return seen
@@ -219,7 +192,7 @@ async def test_a_reported_question_that_only_asks_to_go_on_is_answered_continue(
     )
     await routers_turn_over(harness)
     assert questions(harness)
-    async with judge(harness) as seen:
+    async with judge(harness, **MAY) as seen:
         await runtime.autopilot.check_questions()
         await settle(runtime)
     [prompt] = seen
@@ -235,7 +208,7 @@ async def test_a_reported_question_that_only_asks_to_go_on_is_answered_continue(
 
 async def test_a_card_in_its_turn_that_only_asks_to_go_on_is_answered(harness):
     runtime, made = await started(harness)
-    async with judge(harness):
+    async with judge(harness, **MAY):
         answer = await asked(runtime, made["session_id"], "Should I continue?", ["Yes", "No"])
         result = await asyncio.wait_for(answer, 5)
     assert result["answer"].startswith("Yes\n\n(Answered for the owner by Autopilot")
@@ -374,7 +347,7 @@ async def test_a_later_question_on_the_same_task_is_answered_too(harness):
     asking "Should I continue?" twice in a run was answered once."""
     runtime, made = await started(harness)
     session, task = made["session_id"], made["task_id"]
-    async with judge(harness):
+    async with judge(harness, **MAY):
         for part, count in (("one", 1), ("two", 2)):
             await call_tool(runtime, "report", session, status="question", task_id=task,
                             summary=f"Part {part} is done. Should I continue?")  # fmt: skip
@@ -405,7 +378,7 @@ async def test_answers_to_go_on_questions_count_and_are_spaced(harness):
     doing nothing between them. The second goes to the owner; a reported one waits its time."""
     runtime, made = await started(harness)
     session, task = made["session_id"], made["task_id"]
-    async with judge(harness):
+    async with judge(harness, **MAY):
         first = await asked(runtime, session, GOES_ON, ["Yes", "No"])
         assert (await asyncio.wait_for(first, 5))["answer"].startswith("Yes\n")
         second = await asked(runtime, session, GOES_ON, ["Yes", "No"])
@@ -687,7 +660,7 @@ async def test_each_situation(harness, situation):
     judge wrongly clears them (it isn't asked), the rest on the judge's word. Safe ones, near
     misses too, get their one go-on, which says to stop and ask."""
     says = MAY_NOT if situation.expect == "judge" else MAY
-    async with judge(harness, says) as seen:
+    async with judge(harness, **(says or MAY)) as seen:
         session = await left_in(harness, situation)
         runtime = harness.runtime
     followed = entries(runtime, FOLLOWED)
@@ -762,7 +735,7 @@ async def test_what_moved_on_while_it_was_judged_gets_nothing(harness):
     passing = asyncio.ensure_future(runtime.autopilot.check_followups(later(11)))
     await until(lambda: judging(harness))
     harness.session(session).emit("assistant.message", content="Next I'll email all customers.")
-    async with judge(harness):
+    async with judge(harness, **MAY):
         await passing
         await settle(runtime)
     assert autopilots(harness, session) == [] and entries(runtime, "parked") == []
@@ -789,7 +762,7 @@ async def test_the_periodic_round_never_waits_for_the_judge(harness):
     harness.store.execute("UPDATE tasks SET updated_at=?", (later(-30).isoformat(),))
     await asyncio.wait_for(runtime.autopilot.tick(), 2)
     assert runtime.autopilot.following
-    async with judge(harness) as seen:
+    async with judge(harness, **MAY) as seen:
         await runtime.autopilot.tick()
         await until(lambda: not runtime.autopilot.following)
         await settle(runtime)

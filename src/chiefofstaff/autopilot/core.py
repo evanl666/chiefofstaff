@@ -271,6 +271,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
         self.questioning = False
         # Workers being followed up now (one pass at a time, off the periodic loop).
         self.following = False
+        # Queued Slack replies the judge reads now, by their entries (replies.py).
+        self.judging_replies: set[str] = set()
         self.runner: Any = None
 
     # The switch.
@@ -768,6 +770,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
         """At start: items claimed and not finished (Logbook.unstored). One that became a
         message is delivered as any stored message is (Delivery.resume); a worker's that never
         did went nowhere: withdrawn, its card or question the owner's again, drawn."""
+        self.stopped_sending()  # Slack replies: never sent twice (replies.py).
         returned = self.book.unstored("Chief of Staff stopped before it went out.", RESTARTED)
         self.draw_returned(returned)
 

@@ -1,0 +1,145 @@
+"""Whom a message the owner typed to the Router is for, and which of its words ("Tell Alice in her
+DM: the export is fixed"): the only words of it a Slack reply of Autopilot's may repeat, and only
+there (replies.py). Read by code from the owner's message itself, whatever the Router made of it:
+a model that reads Slack passes messages on, and must not be able to point one at someone else.
+
+Plain or nothing (None): exactly one person addressed, by a name only one person Chief of Staff
+has seen in Slack goes by. The words are those the owner put in quotes, else the first sentence
+after the address: what they say next may be for the Router ("Carol is leaving, so be nice")."""
+
+from __future__ import annotations
+
+import re
+import unicodedata
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+# How the owner addresses someone through the Router, and what follows the name.
+VERB = re.compile(
+    r"(?<![\w'])(?P<verb>tell|let|message|dm|ping|reply to|answer|respond to|write to|write|remind|"
+    r"inform|say to|get back to)\s+@?(?=\w)"
+    r"|(?P<zh>告诉|跟|给|回复|私信|通知)\s*@?(?=\w)",
+    re.IGNORECASE,
+)
+IN_THEIR_DM = re.compile(
+    r"(?<![\w'])in\s+@?(?P<name>[\w-]+(?:\s[\w-]+){0,2})['\u2019]s\s+(?:slack\s+)?dms?\b[,:]?\s*"
+    r"(?:say|reply|answer|write|tell (?:her|him|them))\b",
+    re.IGNORECASE,
+)
+DM = (r"(?:in|via|by|over|on|as)\s+(?:(?:her|his|their|a|the|our)\s+)?(?:slack\s+)?"
+      r"(?:dms?|direct messages?|private(?:\s+message)?)|privately")  # fmt: skip
+ELSEWHERE = r"in\s+(?:the\s+|that\s+|her\s+|his\s+|their\s+)?(?:thread|channel|#[\w-]+)|there"
+AFTER = re.compile(
+    rf"(?:\s+know\b)?(?:\s*,?\s*(?:(?P<dm>{DM})|(?P<there>{ELSEWHERE})|on slack))?\s*,?\s*"
+    r"(?:that\b|:|-|\u2014|\u2013|,)?\s*",
+    re.IGNORECASE,
+)
+AFTER_ZH = re.compile(
+    r"\s*(?:在|用|发|的|她|他)*\s*(?P<dm>私信|私聊|私下|dm)?\s*(?:里|上|中)?\s*(?:说|讲|回复|回)?"
+    r"(?:一下|一声)?\s*[,:\uff0c\uff1a]?\s*",
+    re.IGNORECASE,
+)
+# Someone else addressed too ("Alice and Bob"), or no name at all.
+AND_MORE = re.compile(r"\s*(?:,|and|&|or|\+|和|跟|、)\s*(?:and\s+)?@?[A-Z\u3400-\u9fff]")
+NO_NAME = re.compile(
+    r"(?:her|him|them|everyone|everybody|all|both|people|folks|the\s+(?:team|others|channel|rest)|"
+    r"anyone|他们|她们|他|她|大家|所有人)(?![\w])",
+    re.IGNORECASE,
+)
+# What the owner put in quotes, or their first sentence.
+QUOTED = {'"': '"', "\u201c": "\u201d", "\u300c": "\u300d", "\u300e": "\u300f", "\u00ab": "\u00bb"}
+SENTENCE_END = re.compile("[.!?](?=\\s|$)|[\n\u3002\uff01\uff1f]")
+HAN = re.compile("[\u3400-\u9fff]")
+# The most of a message read.
+LONGEST = 2000
+
+
+@dataclass(frozen=True)
+class Addressed:
+    """`user`: whom it is for (their Slack id); `words`: what to say; `where`: "dm", "thread", or
+    "" when the owner didn't say."""
+
+    user: str
+    words: str
+    where: str
+
+
+def plain(name: str) -> str:
+    name = unicodedata.normalize("NFKC", name)
+    return " ".join(name.split()).casefold()
+
+
+def called(people: Mapping[str, str]) -> dict[str, set[str]]:
+    """What each person may be called: their whole display name, and its first word."""
+    found: dict[str, set[str]] = {}
+    for user, name in people.items():
+        whole = plain(name)
+        first = whole.split(" ")[0] if whole else ""
+        for form in {whole, first} - {""}:
+            if len(form) > 1:
+                found.setdefault(form, set()).add(user)
+    return found
+
+
+def name_at(text: str, at: int, forms: Mapping[str, set[str]]) -> tuple[int, set[str]]:
+    """The longest name there, where it ends, and who goes by it (none: where the word ends)."""
+    if HAN.match(text, at):
+        for size in range(8, 1, -1):
+            if users := forms.get(plain(text[at : at + size])):
+                return at + size, users
+        return at, set()
+    end, words = at, []
+    for word in re.finditer(r"[\w-]+", text[at : at + 120]):
+        if len(words) == 3 or (words and text[end : at + word.start()] != " "):
+            break
+        words.append(word.group())
+        end = at + word.end()
+    for size in range(len(words), 0, -1):
+        name = " ".join(words[:size])
+        if users := forms.get(plain(name)):
+            return at + len(name), users
+    return at + len(words[0]) if words else at, set()
+
+
+def said_after(text: str, at: int) -> str:
+    """The owner's words from there: those in quotes, whole; else their first sentence."""
+    rest = text[at:].lstrip()
+    if closing := QUOTED.get(rest[:1]):
+        end = rest.find(closing, 1)
+        return rest[1:end].strip() if end > 0 else ""
+    end = SENTENCE_END.search(rest)
+    return (rest[: end.start()] if end else rest).strip()
+
+
+def addressed(text: str, people: Mapping[str, str]) -> Addressed | None:
+    """Whom the owner's message is for, among `people` (Slack ids and display names)."""
+    text = re.sub(r"[ \t\u00a0]+", " ", str(text)[: LONGEST + 1]).strip()
+    if not text or len(text) > LONGEST:
+        return None
+    forms, found = called(people), []
+    for match in IN_THEIR_DM.finditer(text):
+        users = forms.get(plain(match["name"])) or set()
+        after = AFTER.match(text, match.end())
+        found.append((users, after.end() if after else match.end(), "dm", match.span()))
+    for match in VERB.finditer(text):
+        if any(start <= match.start() < end for *_, (start, end) in found):
+            continue
+        at = match.end()
+        end, users = name_at(text, at, forms)
+        if not users:
+            if NO_NAME.match(text, at) or (match["verb"] and text[at : at + 1].isupper()):
+                return None  # Someone it doesn't know, or by no name: whom it is for isn't plain.
+            continue  # "Let me know", "answer the question".
+        if AND_MORE.match(text, end) or text[end : end + 2].lower() in {"'s", "\u2019s"}:
+            return None  # Someone else too, or someone of theirs.
+        after = (AFTER_ZH if match["zh"] else AFTER).match(text, end)
+        groups = after.groupdict() if after else {}
+        verb = (match["verb"] or match["zh"] or "").casefold()
+        where = "dm" if groups.get("dm") or verb in {"dm", "私信"} else (
+            "thread" if groups.get("there") else "")  # fmt: skip
+        found.append((users, after.end() if after else end, where, match.span()))
+    if len(found) != 1 or len(found[0][0]) != 1:
+        return None
+    [(users, at, where, _)] = found
+    words = said_after(text, at)
+    return Addressed(next(iter(users)), words, where) if words else None

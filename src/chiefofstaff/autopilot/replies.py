@@ -1,4 +1,4 @@
-"""Autopilot's Slack replies (0.1.81, the owner's choice slack=dms_mentions): while a run is on, a
+"""Autopilot's Slack replies (0.1.82, the owner's choice slack=dms_mentions): while a run is on, a
 Slack reply card drafted to someone's DM, to a mention of the owner, or in a thread they handed
 over with their reaction goes out for them two minutes later, ending with 🤖, unless they cancel
 it; at most 20 a day. Nothing new drafts: Autopilot presses the owner's own Send on the card the
@@ -10,24 +10,34 @@ decides whether it may, on Slack's own word for the place and on the text as it 
 - **Where**: only the conversation the message came in (place_of): a DM with one person, the
   thread of a message that mentions the owner, or a thread they handed over (their reaction
   still theirs); someone else wrote last there, in the last RECENT; not a bot or an app (Slack's
-  is_bot, by id or profile: is_bot); at most MOST_PER_PLACE a run, what is being sent counted.
+  is_bot, by id or profile: is_bot), nor an automatic message (automatic: another agent's reply
+  ending with a robot, or sent using an app); at most MOST_PER_PLACE a day, what is being sent
+  counted.
 - **What** (refusal), checked exactly as it would be sent (0.1.81 RC1 QA: nothing taken out
   first): one line of plain text (unusual: no emoji or :shortcode: but the app's own label, no
   line break, hidden character, symbol or letter of another alphabet than Latin and Chinese,
   Japanese or Korean), read folded (fold: NFKC, accents and look-alike letters plain). Each
-  clause a greeting, thanks or "I'll get back to you" (HOLDING; someone's first name only right
-  after a greeting word, never alone: holding), or the owner's own words exactly as they wrote
-  them, of that conversation only (owner_words: their messages there, by their Slack id; what
-  they typed on its card in the page, Ask to redo…; and what the Router passed on to the
-  drafting session as theirs with its key: bound_words, one message for one conversation only),
-  in the last week; never words of theirs that say no, ask, hedge, report or promise. What they
-  said for another conversation, another thread of the same channel included, never counts (the
-  owner's call on 0.1.81's first review: a private word typed for one conversation went to
-  another).
+  clause a greeting, thanks or "I'll get back to you" in one of the forms known here (holding;
+  someone's first name only right after a greeting word, never alone), or the owner's own words
+  exactly as they wrote them, of that conversation only (owner_words: their messages there, by
+  their Slack id; what they typed on its card in the page, Ask to redo…; and what they told the
+  Router for it: bound_words), in the last week; never words of theirs that say no, ask, hedge,
+  report or promise. What they said for another conversation, another thread of the same channel
+  included, never counts (the owner's call on 0.1.81's first review: a private word typed for one
+  conversation went to another).
+- **What they told the Router** counts only as the message itself reads (addressed.py), never as
+  the Router passed it on: it is for one person by name, that person is who is there, and only the
+  words after that address may be repeated. The Router needn't name the message or the
+  conversation (given_slack binds the one it is answering): "Tell Alice in her DM: …" is Alice's
+  DM's; without "in her DM", the conversation is the one whose key the Router gave.
+- **The judge** (judge.reply_prompt), for a reply that repeats their words: it must say it is sure
+  the words mean there what they meant, and decide and promise nothing. No answer, no reply.
   Never a date or time, a promise, a decision, a question, a link, a secret, a file of theirs,
   what the privacy scan finds, what only they decide (judge.PERMISSION, judge.RISK), more than
-  LONGEST characters: as English and Chinese words say them (WHEN, DECIDES, PROMISE).
-- **When**: DELAY after the card was made, everything checked again first, and again at the
+  LONGEST characters: as English and Chinese words say them (WHEN, DECIDES, PROMISE), and as the
+  judge reads the rest.
+- **When**: DELAY after the card was made, everything checked again first (the message it answers
+  too: edited or deleted since, it is another), and again at the
   very moment of its post (reply_still, after Slack's reads); Stop, the run's end, Pause
   (today's credits), *Pause watching*, Cancel and the owner's own answer take it back at once,
   its card theirs again, saying why."""
@@ -35,6 +45,7 @@ decides whether it may, on Slack's own word for the place and on the text as it 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -43,6 +54,7 @@ import unicodedata
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
 from ..drafts import Unsent, not_like_them
@@ -50,11 +62,13 @@ from ..ingress import PAGE
 from ..models import DraftDecision
 from ..roles import SLACK
 from ..sharing import hits_in
+from ..sources.slack import unattributed
 from ..threads import SLACK_CONVERSATION, SLACK_THREAD
-from . import basis, grammar
+from . import basis, grammar, judge
+from .addressed import Addressed, addressed
 from .answers import Later, Withdrawn
 from .judge import PERMISSION, RISK
-from .logbook import CLAIMED, PARKED, QUEUED, UNSENT
+from .logbook import CLAIMED, PARKED, QUEUED, UNKNOWN, UNSENT
 
 if TYPE_CHECKING:
     from .core import Autopilot
@@ -73,7 +87,14 @@ LONGEST = 300
 # The owner's words it may repeat: this recent. A message it answers: this recent (A-9).
 FRESH = timedelta(days=7)
 RECENT = timedelta(hours=24)
-DAY_KEY = "autopilot:slackreplies:"
+# When each reply went out, a day's worth (MOST_A_DAY in any 24 hours, across midnight too), and
+# where; counted as its post begins, so a stop in the middle of one still counts.
+A_DAY = 86400.0
+SENT = "autopilot:slackreplies"
+# What the judge said of a reply queued (SENDS), and how long past its time one waits for it.
+JUDGED = "autopilot:replyjudged:"
+SENDS = "sends"
+JUDGE_LATE = 300.0
 # What the owner said for a conversation, by the session it went to: the Router's messages it
 # passed on by their refs ({owner:<ref>}) with that conversation's key, and their words typed on
 # that conversation's card (Ask to redo…), each with its keys (bound_words).
@@ -90,22 +111,27 @@ CANCELLED = "you cancelled it"
 CREDITS = "today's credits for Autopilot are used"
 WATCHING = "you paused watching"
 RUN_OVER = "Autopilot's run ended before it sent this"
+RESTARTED = "Chief of Staff stopped before it sent this"
 STOPPED = UNSENT
-CAP = f"today's {MOST_A_DAY} Slack replies for you are used"
-TWICE = "Autopilot replied there twice already in this run"  # (MOST_PER_PLACE)
+CAP = f"Autopilot sent {MOST_A_DAY} Slack replies for you in a day already"
+TWICE = "Autopilot replied there twice in a day already"  # (MOST_PER_PLACE)
 CONTINUED = "Autopilot continued this work: its reply waits for you"
-NOT_SAID = "it says something you didn't say"
+NOT_SAID = "it says something you didn't say for this conversation"
 UNREAD = "Slack couldn't be read there just now"
 YOURS = "you wrote there yourself"
 TYPED = "you wrote to the session that drafted it"
 STALE = "the message it answers is more than a day old"
 BOT = "a bot or an app wrote there"
+AUTOMATIC = "the message there looks automatic"
+CHANGED = "the message it answers was edited or deleted"
+DOUBTED = "Autopilot isn't sure it says only what you meant"
+UNJUDGED = "Autopilot couldn't check just now that it says only what you meant"
 EMOJI_HELD = "it holds an emoji or a symbol"
 HIDDEN = "it holds a line break, extra spaces or a hidden character"
 ALPHABET = "it holds letters of another alphabet than Latin or Chinese"
 
 # A clause's ends, as the owner's words are quoted (basis.CLAUSE).
-CLAUSE = re.compile("[" + re.escape("".join(sorted(basis.CLAUSE))) + "]")
+CLAUSE = re.compile("[" + re.escape("".join(sorted(basis.CLAUSE))) + "]| - ")
 QUESTION = re.compile("[?\uff1f]")
 # Emoji, as Slack writes them (":tada:") or as characters: out of the owner's words compared.
 EMOJI = re.compile(r":[a-z0-9_+'-]+:|[\U0001f000-\U0001faff\u2600-\u27bf\u2b00-\u2bff\ufe0f\u200d]")
@@ -178,24 +204,31 @@ UNSURE = re.compile(
     r"准备|计划",
     re.IGNORECASE,
 )
-# What a clause that only holds may say: "I'll get back to you", a greeting, thanks. Never an
-# acknowledgement that reads as a yes ("received", "got it", "noted", "收到": A-8).
+# What a clause that only holds may say, whole: a greeting, thanks, "I'll get back to you", one
+# after another. Forms, never a bag of their words: "up for that", "all for this" and 嗯 agree to
+# what was asked (0.1.82's own attack), and "received", "got it", "noted", 收到 read as a yes (A-8).
 HOLDING = re.compile(
     r"\bi(?:'ll| will) (?:get back to you|come back to you|reply|respond|answer)"
     r"(?: (?:on|about) (?:this|that|it))?(?: properly)?(?: when i can| later)?(?!\w)"
 )
-GREETING = frozenset({
-    "hi", "hey", "hello", "thanks", "thank", "you", "thx", "ty", "cheers", "so", "much", "a",
-    "lot", "many", "for", "the", "your", "message", "note", "ping", "heads", "up", "and", "this",
-    "that", "again", "all",
-})  # fmt: skip
-# The greeting words a name may follow ("Hi Alice", "Thanks Alice", "Thank you Alice").
-GREETS = frozenset({"hi", "hey", "hello", "thanks", "thx", "ty", "cheers"})
+GREET = r"(?:hi|hey|hello)(?: there)?(?: {name})?"
+THANK = (
+    r"(?:many thanks|thanks|thank you|thx|ty|cheers)(?: {name})?(?: so much| very much| a lot)?"
+    r"(?: again)?(?: for (?:(?:the|your|this|that) (?:message|note|ping|heads[- ]up|update|"
+    r"reminder|question|details|link)|this|that))?(?: {name})?"
+)
 HOLDING_ZH = ("我晚点回复你", "晚点回复你", "我稍后回复你", "稍后回复你", "我回头回复你",
               "回头回复你", "我之后回复你", "之后回复你", "我再回复你", "再回复你")  # fmt: skip
-# Chinese greetings and thanks: read as "thanks" (a name may follow: "谢谢 Alice").
-GREETING_ZH = ("谢谢", "多谢", "感谢", "你好", "您好", "哈喽", "嗨")
-PARTICLES = frozenset("了啦哈呀哦嗯的啊~\uff5e")
+GREET_ZH = (
+    r"(?:你好|您好|哈喽|嗨|(?:谢谢|多谢|感谢)(?:你|您)?(?:的)?(?:消息|提醒|通知|告知)?)"
+    r"(?: ?{name})?"
+)
+PARTICLES = r"[了啦哈呀哦啊~]*"
+# Never a name: a word of these forms ("for", "the").
+FORM_WORDS = frozenset("hi hey hello there thanks thank you thx ty cheers so very much a lot again "
+                       "for the your this that and many message note ping".split())  # fmt: skip
+# How an automatic reply ends: a robot, as a character or as Slack writes it.
+ROBOTIC = re.compile("(?:\U0001f916|:robot(?:_face)?:)$")
 # Words that read as an answer: never someone's name in a reply ("Hi Paid" to "did you pay?").
 NOT_NAMES = frozenset({
     "yes", "yeah", "yep", "yup", "ya", "no", "nope", "nah", "ok", "okay", "sure", "done", "paid",
@@ -253,64 +286,75 @@ def unusual(text: str) -> str:
 
 def first_names(names: Iterable[str]) -> frozenset[str]:
     """How a reply may greet those who wrote there: the first word of each display name, folded,
-    of letters only, none a greeting word or one that reads as an answer (NOT_NAMES)."""
+    of letters only, none that reads as an answer (NOT_NAMES) or is a word of these forms."""
     found = set()
     for name in names:
         words = TOKEN.findall(fold(name))
         if words and words[0].isalpha() and len(words[0]) > 1:
             found.add(words[0])
-    return frozenset(found - GREETING - NOT_NAMES)
+    return frozenset(found - NOT_NAMES - FORM_WORDS)
 
 
 def held_apart(text: str) -> str:
-    """A text without HOLDING's own words (its "I'll get back to you" promises no more), its
-    Chinese thanks and greetings read as "thanks"."""
+    """A text without HOLDING's own words (its "I'll get back to you" promises no more)."""
     text = HOLDING.sub(" ", text)
     for phrase in HOLDING_ZH:
         text = text.replace(phrase, " ")
-    for phrase in GREETING_ZH:
-        text = text.replace(phrase, " thanks ")
     return text
 
 
+@lru_cache(maxsize=64)
+def forms(names: frozenset[str]) -> tuple[re.Pattern[str], re.Pattern[str]]:
+    """What a clause that only holds may be, whole, with these first names; and how one ends that
+    their name may follow ("Thanks, Alice")."""
+    name = f"(?:{'|'.join(re.escape(one) for one in sorted(names))})" if names else "(?!)"
+    greet, thank, greet_zh = (form.format(name=name) for form in (GREET, THANK, GREET_ZH))
+    hold = HOLDING.pattern.removeprefix(r"\b")
+    one = rf"(?:{greet}|{thank}|{hold})"
+    chinese = rf"(?:{greet_zh}|{'|'.join(HOLDING_ZH)}){PARTICLES}"
+    whole = re.compile(rf"{one}(?:(?: and)? {one}){{0,3}}|(?:{chinese}\s*){{1,3}}")
+    english = r"(?:.* )?(?:hi|hey|hello|thanks|thank you|thx|ty|cheers)"
+    greets = re.compile(rf"(?:{english}|.*{greet_zh})")
+    return whole, greets
+
+
 def holding(clause: str, names: frozenset[str], after: bool = False) -> bool:
-    """A clause that only greets, thanks, or says the owner will get back to them; in a short
-    one, the first name of someone there (`names`) right after a greeting word ("Hi Alice",
-    "谢谢 Alice"), or first when the clause before ended with one (`after`: "Thanks, Alice").
-    Never a name alone or before the greeting: a name is no way to say more (A-2)."""
-    words = TOKEN.findall(held_apart(clause))
-    if len(words) > 4:
-        names = frozenset()
-    greeted, before = after, ""
-    for word in words:
-        if word in names and greeted:
-            greeted = False
-        elif basis.CJK.search(word):
-            if not all(char in PARTICLES for char in word):
-                return False
-        elif word in GREETING:
-            greeted = word in GREETS or (word == "you" and before == "thank")
-        else:
-            return False
-        before = word
-    return True
+    """A clause that only greets, thanks, or says the owner will get back to them, in one of the
+    forms known (GREET, THANK, HOLDING and the Chinese ones); or, right after one that ended with a
+    greeting word (`after`), the first name of someone there ("Thanks, Alice"). Never a name alone
+    or before the greeting: a name is no way to say more (A-2)."""
+    clause = " ".join(clause.split())
+    return (after and clause in names) or bool(forms(names)[0].fullmatch(clause))
 
 
 def greets_last(clause: str) -> bool:
     """Whether a clause ends with a greeting word ("Thanks", "Thank you"): someone's first name
     may come next, on its own ("Thanks, Alice")."""
-    words = [word for word in TOKEN.findall(held_apart(clause))
-             if not all(char in PARTICLES for char in word)]  # fmt: skip
-    return bool(words) and (words[-1] in GREETS or words[-2:] == ["thank", "you"])
+    return bool(forms(frozenset())[1].fullmatch(" ".join(clause.split())))
+
+
+def automatic(entry: dict) -> bool:
+    """A message that looks written by no one: it ends with a robot (this app's own label, on
+    another owner's reply: two of these would answer each other), or Slack says an app sent it."""
+    text = str(entry.get("said") or entry.get("text") or "").rstrip()
+    raw = str(entry.get("raw") or "")
+    return bool(ROBOTIC.search(text)) or (bool(raw) and unattributed(raw) != raw)
+
+
+def version(entry: dict) -> str:
+    """A Slack message as it stood: its ts and its words."""
+    words = str(entry.get("said") or entry.get("text") or "")
+    return f"{entry.get('ts')}:{hashlib.sha256(words.encode()).hexdigest()[:16]}"
 
 
 @dataclass(frozen=True)
 class Said:
     """Something the owner said that a reply may repeat: where (`id`: slack:<channel>:<ts> or
-    message:<id>), and its clauses that may be quoted (bare)."""
+    message:<id>), its clauses that may be quoted (bare), and all of it (for the judge)."""
 
     id: str
     clauses: tuple[str, ...]
+    whole: str = ""
 
     def holds(self, clause: str) -> bool:
         """`clause` is one of the owner's, or the end of one, word for word: at least three
@@ -340,7 +384,7 @@ def said(identifier: str, text: str) -> Said | None:
             end = ends[index] if index < len(ends) else ""
             if clause and not QUESTION.match(end) and not UNSURE.search(clause):
                 clauses.append(clause)
-    return Said(identifier, tuple(clauses)) if clauses else None
+    return Said(identifier, tuple(clauses), text) if clauses else None
 
 
 def refusal(
@@ -373,7 +417,9 @@ def refusal(
     if found := PERMISSION.search(flat) or RISK.search(flat):
         return f"it speaks of what only you decide (\u201c{found.group(0)}\u201d)", []
     clauses = [piece.strip() for piece in CLAUSE.split(flat)]
-    clauses = [clause for clause in clauses if WORD.search(clause)]
+    if any(clause and not WORD.search(clause) for clause in clauses):
+        return EMOJI_HELD, []  # ("Thanks. ^": a symbol on its own says something.)
+    clauses = [clause for clause in clauses if clause]
     if not clauses:
         return "it says nothing", []
     named, cited, after = first_names(names), [], False
@@ -412,10 +458,6 @@ def keys_in(text: str) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def day() -> str:
-    return datetime.fromtimestamp(clock()).astimezone().date().isoformat()
-
-
 class Replies:
     """The mixin of Autopilot that sends Slack replies for the owner."""
 
@@ -436,7 +478,7 @@ class Replies:
             logger.info("Autopilot couldn't read Slack for a reply.", exc_info=True)
             place = {"kind": "", "names": frozenset(), "why": UNREAD}
         if not place["kind"]:
-            if place.get("why") in {UNREAD, STALE}:
+            if place.get("why") in {UNREAD, STALE, AUTOMATIC}:
                 self.leave_reply(draft, place["why"], ticket)
             return None
         if self.origins.of(row["id"]):
@@ -448,9 +490,9 @@ class Replies:
             why = CREDITS
         if not why and self.store.settings().paused:
             why = WATCHING
-        if not why and self.sent_today() + len(self.pending_replies()) >= MOST_A_DAY:
+        if not why and self.sent_lately() + len(self.pending_replies()) >= MOST_A_DAY:
             why = CAP
-        if not why and self.replies_in(ticket[0], place["key"]) >= MOST_PER_PLACE:
+        if not why and self.replies_in(place["key"]) >= MOST_PER_PLACE:
             why = TWICE
         if why:
             self.leave_reply(draft, why, ticket)
@@ -472,10 +514,11 @@ class Replies:
     async def place_of(self: Autopilot, draft: dict) -> dict[str, Any]:  # type: ignore[misc]
         """Where a reply goes, on Slack's own word: {"kind": "dm" | "mention" | "handed" | "",
         "key": the conversation, "names": who wrote there (their display names, for a
-        greeting), "owner": the owner's own messages there (each {"ts", "text"}), "newest": the
-        newest message, "handed": the message handed over}, "why" when it isn't Autopilot's:
-        also when that newest message is more than RECENT old (STALE), or a bot's or an app's
-        (BOT: Slack's is_bot, whatever its id)."""
+        greeting), "people": who they are (by Slack id), "talk": the latest messages there,
+        "owner": the owner's own (each {"ts", "text"}), "newest": the newest message, "handed": the
+        message handed over}, "why" when it isn't Autopilot's: also when that newest message is
+        more than RECENT old (STALE), looks automatic (AUTOMATIC), or is a bot's or an app's (BOT:
+        Slack's is_bot, whatever its id)."""
         slack = self.runtime.slack
         target = draft["target"]
         channel, thread = target.get("channel_id") or "", target.get("thread_ts") or ""
@@ -505,6 +548,12 @@ class Replies:
                 str(entry.get("name") or "") for entry in messages if entry.get("user") != owner
             )
             - {""},
+            "people": {
+                str(entry["user"]): str(entry.get("name") or "")
+                for entry in messages
+                if entry.get("user") and entry.get("user") != owner
+            },
+            "talk": messages[-8:],
             "owner": [e for e in messages if e.get("user") == owner],
             "newest": newest,
         }
@@ -531,6 +580,8 @@ class Replies:
             return none
         if clock() - float(newest["ts"]) > RECENT.total_seconds():
             return {**place, "kind": "", "why": STALE}
+        if automatic(newest):
+            return {**place, "kind": "", "why": AUTOMATIC}
         bot = await slack.is_bot(str(newest.get("user") or ""))
         if bot is None:
             return {**place, "kind": "", "why": UNREAD}
@@ -559,32 +610,56 @@ class Replies:
     def bound_words(self: Autopilot, session_id: str, place: dict,  # type: ignore[misc]
                     since: str) -> list[tuple[str, str]]:  # fmt: skip
         """What the owner said in Chief of Staff for this conversation, to the session that
-        drafted the reply, since then: their message the Router passed on with its key (still
-        theirs, typed in the page), or their words typed on its card. Nothing they typed to the
-        session otherwise, nor said for another conversation: never words of this one; nor a
-        message passed on for two conversations, to any session (PASSED: A-5)."""
+        drafted the reply, since then: their words typed on its card; or a message of theirs the
+        Router acted on, still theirs, typed in the page, that addresses the person who is there
+        (meant_for: only what follows the address). With the conversations' keys the Router gave,
+        only in the one it gave for that message, to any session (PASSED: A-5); with none, only
+        in their DM, where the owner said so. Nothing they typed to the session otherwise, nor
+        said for another conversation."""
         found = []
         passed = self.passed()
         for kept in json.loads(self.store.get(f"{SLACK_WORDS}{session_id}") or "[]"):
             if str(kept.get("at") or "") < since:
                 continue
-            if not any(binds(key, place["channel"], place["thread"]) for key in kept["keys"]):
+            keys = kept.get("keys") or []
+            if keys and not any(binds(key, place["channel"], place["thread"]) for key in keys):
                 continue
             identifier = str(kept.get("id") or "")
             if identifier.startswith("card:"):
                 found.append((identifier, str(kept.get("text") or "")))
                 continue
             number = identifier.removeprefix("message:")
-            if not number.isdigit() or passed.get(number, {}).get("places") != [place["key"]]:
+            if not number.isdigit():
+                continue
+            if keys and passed.get(number, {}).get("places") != [place["key"]]:
                 continue
             message = self.store.one(
                 "SELECT id, text FROM messages WHERE id=? AND kind='owner' AND "
                 "json_extract(meta, '$.ingress')=?",
                 (int(number), PAGE),
             )
-            if message:
-                found.append((f"message:{message['id']}", message["text"]))
+            if message and (words := self.meant_for(message["text"], place, bool(keys))):
+                found.append((f"message:{message['id']}", words))
         return found
+
+    def meant_for(self: Autopilot, text: str, place: dict, keyed: bool) -> str:  # type: ignore[misc]
+        """The words of a message the owner typed to the Router that are for this conversation, as
+        the message itself reads ("" for none): it addresses, by a name only they go by, the one
+        person in this DM, or someone who wrote in this thread; not a thread when they said "in
+        her DM", nor her DM when they said "in the thread"; and with no key of the Router's
+        (`keyed`), only a DM they named so. None of it when any of it says no."""
+        owner = self.runtime.slack.status.get("user_id") or ""
+        known = {user: name for user, name in self.runtime.slack.display_names().items()
+                 if user.startswith(("U", "W"))}  # fmt: skip
+        people = {user: name for user, name in {**known, **place["people"]}.items()
+                  if user != owner and name}  # fmt: skip
+        found: Addressed | None = addressed(text, people)
+        if found is None or found.user not in place["people"] or basis.says_no(bare(text)):
+            return ""
+        if place["channel"].startswith("D"):
+            meant = set(place["people"]) == {found.user} and found.where != "thread"
+            return found.words if meant and (keyed or found.where == "dm") else ""
+        return found.words if keyed and found.where != "dm" else ""
 
     def posted_by_us(self: Autopilot, stamp: str) -> bool:  # type: ignore[misc]
         """A Slack message Chief of Staff posted (as the owner, never their own words)."""
@@ -594,16 +669,24 @@ class Replies:
 
     def given_slack(self: Autopilot, session_id: str, ids: list[int],  # type: ignore[misc]
                     keys: list[str]):  # fmt: skip
-        """The owner's messages the Router passed on to a session that reads Slack by their refs,
-        with the conversations' keys it named (`keys`): theirs to repeat in its replies there,
-        and only there (only while the line is ticked), if passed on for that one conversation
-        only (passed_on: kept whether ticked or not)."""
+        """The Router messaged a session that reads Slack for the owner: the owner's messages it
+        passed on by their refs, or, when it named none and wrote in its own words, the one its
+        turn answers; with the conversations' keys it named, if any. Kept for that session's
+        replies (only while the line is ticked), where the message itself is for (bound_words);
+        which conversations each was passed on for, whether ticked or not (passed_on)."""
         keys = [key for key in dict.fromkeys(keys) if key.startswith("slack:")]
-        if not ids or not keys:
+        if not (ids := ids or self.answering()):
             return
-        self.passed_on(ids, keys)
+        if keys:
+            self.passed_on(ids, keys)
         if self.ticked:
             self.keep_words(session_id, [{"id": f"message:{one}", "keys": keys} for one in ids])
+
+    def answering(self: Autopilot) -> list[int]:  # type: ignore[misc]
+        """The owner's message the Router's turn answers, when it is one only ([] for none or
+        several: which of them it acts on isn't known)."""
+        theirs = [message["id"] for message in self.runtime.turn_owner()]
+        return theirs if len(theirs) == 1 else []
 
     def passed_on(self: Autopilot, ids: list[int], keys: list[str]):  # type: ignore[misc]
         """For each owner message passed on with conversations' keys, to any session: every
@@ -660,6 +743,10 @@ class Replies:
                     cited: list[dict], ticket: tuple[str, int]) -> dict | None:  # fmt: skip
         """Its `replying` entry and its outbox item, due DELAY from now, in one transaction."""
         due = clock() + DELAY
+        # The owner's words, and someone's name (theirs to choose: "Gladly", "Granted"): the judge
+        # says whether they mean more there.
+        judged = bool(cited) or bool(first_names(place["names"]) & set(
+            TOKEN.findall(fold(draft["text"]))))  # fmt: skip
         at = datetime.fromtimestamp(due, UTC).isoformat()
         shown = self.runtime.drafts.shown(draft)
         when = grammar.clock(datetime.fromtimestamp(due, UTC), datetime.now().astimezone(), "en")
@@ -677,12 +764,68 @@ class Replies:
             )  # fmt: skip
             self.book.queue(ticket[0], entry["id"], KIND,
                             {"draft": draft["id"], "text": draft["text"], "due": due, "at": at,
-                             "place": place["key"], "session_id": row["id"]},
+                             "place": place["key"], "session_id": row["id"],
+                             "answers": version(place["newest"]), "judge": judged},
                             ticket[1])  # fmt: skip
             self.store.delete(f"autopilot:setaside:{draft['id']}")
+        if judged:  # It is read while it waits.
+            self.runtime.background(self.judge_reply(entry["id"]))
         loop_later(self, DELAY + 1)
         self.runtime.publish_state()
         return {"at": at, "entry": entry["id"]}
+
+    async def judge_reply(self: Autopilot, entry_id: str):  # type: ignore[misc]
+        """Whether the owner's words a queued reply repeats mean there what they meant, on the
+        judge's word: kept for its post, or the reply taken back at once."""
+        item = next((one for one in self.pending_replies() if one["entry"] == entry_id), None)
+        if item is None or entry_id in self.judging_replies:
+            return
+        self.judging_replies.add(entry_id)
+        try:
+            why = await self.doubt(item)
+        except Exception:
+            logger.info("Autopilot couldn't judge a Slack reply.", exc_info=True)
+            why = UNJUDGED
+        finally:
+            self.judging_replies.discard(entry_id)
+        fresh = self.book.item(item["id"]) or {}
+        if why and fresh.get("state") == QUEUED:
+            self.book.withdraw_item(fresh, why, why)
+            self.say_it_waits(fresh, why)
+            self.runtime.publish_state()
+        elif fresh.get("state") in {QUEUED, CLAIMED}:
+            self.store.set(f"{JUDGED}{entry_id}", why or SENDS)
+            self.runtime.background(self.dispatch())
+
+    async def doubt(self: Autopilot, item: dict) -> str:  # type: ignore[misc]
+        """Why the judge (judge.reply_prompt) doesn't let a reply that repeats the owner's words
+        go ("" when it is sure of it): read with the latest there and all they said."""
+        draft = self.store.draft(item["payload"]["draft"])
+        place = await self.place_of(draft)
+        if not place["kind"]:
+            return place.get("why") or UNREAD
+        row = self.store.find_session(draft["session_id"]) or {}
+        theirs = {one.id: one for one in self.owner_words(row, draft, place)}
+        why, cited = refusal(draft["text"], list(theirs.values()), place["names"], environment())
+        if why:
+            return why
+        owner = self.runtime.slack.status.get("user_id") or ""
+
+        def who(one: dict) -> str:
+            return "owner" if one.get("user") == owner else str(one.get("name") or "someone")
+
+        asked = judge.reply_prompt(
+            reply=draft["text"].strip(),
+            where=self.runtime.drafts.shown(draft),
+            talk=[
+                (who(one), str(one.get("said") or one.get("text") or "")) for one in place["talk"]
+            ],
+            said=list(dict.fromkeys(theirs[one["id"]].whole for one in cited)),
+        )
+        proposal = await self.ask_judge(asked, (item["run_id"], item["generation"]))
+        if proposal is None:
+            return CREDITS if self.paused() else UNJUDGED
+        return "" if judge.says(proposal, judge.SEND) else DOUBTED
 
     def leave_reply(self: Autopilot, draft: dict, why: str,  # type: ignore[misc]
                     ticket: tuple[str, int] | None):  # fmt: skip
@@ -705,17 +848,34 @@ class Replies:
     # The outbox: sent once it is due, everything checked again.
 
     async def deliver_slack_reply(self: Autopilot, item: dict) -> str:  # type: ignore[misc]
-        """A reply due (post_reply); Cancel meanwhile kept for it while it waits again (Later)."""
-        later = False
+        """A reply due (post_reply). What is kept of it goes once it is over: not while it waits
+        again (Later: a Cancel meanwhile, the judge's word), nor when Chief of Staff stops in the
+        middle of it (stopped_sending reads whether its post had begun)."""
         try:
-            return await self.post_reply(item)
-        except Later:
-            later = True
+            sent = await self.post_reply(item)
+        except (Later, asyncio.CancelledError):
             raise
-        finally:
-            self.store.delete(f"{POSTING}{item['entry']}")
-            if not later:
-                self.store.delete(f"{CANCELLING}{item['entry']}")
+        except BaseException as exc:
+            self.forget_reply(item)
+            if isinstance(exc, Withdrawn):
+                self.say_it_waits(item, exc.returned)
+            raise
+        self.forget_reply(item)
+        return sent
+
+    def say_it_waits(self: Autopilot, item: dict, why: str):  # type: ignore[misc]
+        """A reply they were told would go out waits for them after all (not by their own act)."""
+        if why in {"", CANCELLED, TYPED, YOURS, WATCHING, RUN_OVER}:
+            return
+        payload = item["payload"]
+        self.runtime.alert(
+            payload["text"], session_id=payload["session_id"], needs_action=True,
+            title=f"Slack reply to approve: {why}", draft_id=payload["draft"],
+        )  # fmt: skip
+
+    def forget_reply(self: Autopilot, item: dict):  # type: ignore[misc]
+        for key in (POSTING, CANCELLING, JUDGED):
+            self.store.delete(f"{key}{item['entry']}")
 
     async def post_reply(self: Autopilot, item: dict) -> str:  # type: ignore[misc]
         payload = item["payload"]
@@ -729,6 +889,14 @@ class Replies:
             raise Withdrawn("it was answered or redrafted meanwhile", "")
         if why := self.reply_still(item):
             raise Withdrawn(why, why)
+        if payload.get("judge"):
+            judged = self.store.get(f"{JUDGED}{item['entry']}")
+            if not judged and clock() < float(payload["due"]) + JUDGE_LATE:
+                # Read still, or its reading ended with Chief of Staff (a restart): read now.
+                self.runtime.background(self.judge_reply(item["entry"]))
+                raise Later("being judged")
+            if judged != SENDS:
+                raise Withdrawn(judged or UNJUDGED, judged or UNJUDGED)
         row = self.store.find_session(draft["session_id"])
         if not row or not self.drafter(row, draft):
             raise Withdrawn("its session is gone", "")
@@ -744,6 +912,11 @@ class Replies:
         if not place["kind"]:
             why = place.get("why") or "it's no longer a conversation Autopilot answers"
             raise Withdrawn(why, why)
+        answered = str(payload.get("answers") or "")
+        if answered and version(newest) != answered and (
+            float(newest["ts"]) <= float(answered.partition(":")[0])
+        ):  # fmt: skip
+            raise Withdrawn(CHANGED, CHANGED)  # (A newer one: its Send says who wrote since.)
         why, cited = refusal(draft["text"], self.owner_words(row, draft, place), place["names"],
                              environment())  # fmt: skip
         if why:
@@ -764,7 +937,9 @@ class Replies:
             # At the very moment of its post, after every read (Drafts.decide): "" lets it go.
             why = self.reply_still(item)
             if not why:
-                self.store.set(f"{POSTING}{item['entry']}", "1")
+                with self.store.transaction():
+                    self.store.set(f"{POSTING}{item['entry']}", "1")
+                    self.count_reply(payload["place"])
             return why
 
         try:
@@ -780,7 +955,6 @@ class Replies:
         except RuntimeError as exc:
             raise Withdrawn(f"Slack didn't take it ({exc})", "Slack didn't take it") from None
         sent = self.store.draft(draft["id"])
-        self.store.set(f"{DAY_KEY}{day()}", str(self.sent_today() + 1))
         entry = self.book.entry(item["entry"]) or {}
         replied = self.book.append(
             item["run_id"], REPLIED,
@@ -828,7 +1002,7 @@ class Replies:
             return WATCHING
         if self.store.get(f"{CANCELLING}{item['entry']}"):
             return CANCELLED
-        if self.sent_today() >= MOST_A_DAY:
+        if self.sent_lately() >= MOST_A_DAY:
             return CAP
         session_id = (item.get("payload") or {}).get("session_id") or ""
         if session_id and self.store.one(
@@ -911,16 +1085,48 @@ class Replies:
         """Replies queued or being sent (A-11: both count toward its limits)."""
         return [item for item in self.book.outbox(QUEUED, CLAIMED) if item["kind"] == KIND]
 
-    def sent_today(self: Autopilot) -> int:  # type: ignore[misc]
-        return int(self.store.get(f"{DAY_KEY}{day()}") or 0)
+    def lately(self: Autopilot) -> list[dict]:  # type: ignore[misc]
+        """The replies of the last 24 hours ({"at", "place"}): each counted as its post began."""
+        try:
+            kept = json.loads(self.store.get(SENT) or "[]")
+        except ValueError:
+            kept = []
+        since = clock() - A_DAY
+        return [one for one in kept if float(one.get("at") or 0) > since]
 
-    def replies_in(self: Autopilot, run_id: str, place: str) -> int:  # type: ignore[misc]
-        """Replies this run sent, queued or is sending in one conversation."""
-        found = self.book.entries(run_id=run_id, kinds=(REPLIED,), limit=100000)
-        sent = sum(1 for entry in found if (self.book.entry(entry["of"]) or {}).get(
-            "payload", {}).get("place") == place)  # fmt: skip
-        pending = sum(1 for item in self.pending_replies() if item["payload"].get("place") == place)
-        return sent + pending
+    def count_reply(self: Autopilot, place: str):  # type: ignore[misc]
+        self.store.set(SENT, json.dumps([*self.lately(), {"at": clock(), "place": place}]))
+
+    def sent_lately(self: Autopilot) -> int:  # type: ignore[misc]
+        return len(self.lately())
+
+    def replies_in(self: Autopilot, place: str) -> int:  # type: ignore[misc]
+        """Replies in one conversation: sent in the last 24 hours, queued or being sent."""
+        sent = sum(1 for one in self.lately() if one.get("place") == place)
+        waiting = [item for item in self.pending_replies() if item["payload"].get("place") == place]
+        # (One whose post began is counted already.)
+        return sent + sum(not self.store.get(f"{POSTING}{item['entry']}") for item in waiting)
+
+    def stopped_sending(self: Autopilot):  # type: ignore[misc]
+        """At start: a reply being sent when Chief of Staff stopped. Its post not begun: it never
+        went out, its card the owner's again. Begun: whether Slack took it is read from Slack
+        (Drafts.check_uncertain), and the record says it isn't known here; never sent again."""
+        for item in self.pending_replies():
+            if item["state"] != CLAIMED:
+                continue
+            begun = self.store.get(f"{POSTING}{item['entry']}")
+            self.forget_reply(item)
+            if not begun:
+                self.book.withdraw_claimed(item, RESTARTED, RESTARTED)
+                continue
+            entry = self.book.entry(item["entry"]) or {}
+            self.book.append(
+                item["run_id"], UNKNOWN, f"Not known whether it went out: {entry.get('title')}",
+                state=UNKNOWN, of=item["entry"], subject=entry.get("subject") or "",
+                task_id=entry.get("task_id") or "",
+                why={"rule": "slack", "reason": RESTARTED},
+            )  # fmt: skip
+            self.book.finish(item["id"], UNKNOWN, RESTARTED)
 
     def sending(self: Autopilot) -> dict[str, dict[str, Any]]:  # type: ignore[misc]
         """The cards it sends soon, or is sending (the page's line with Cancel): when, and its
