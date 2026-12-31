@@ -93,9 +93,10 @@ jobs:
           tests/test_others.py tests/test_web.py
 
   test-newest-sdk:
-    # Installs (uvx, pip) resolve the newest Copilot SDK pyproject.toml allows, not the locked
-    # one: the tests run on that one too (the newest below the pin's cap). Raising the cap, this
-    # job tests the newer SDK before anyone installs it.
+    # Installs (uvx, pip) resolve the newest of everything pyproject.toml allows (the Copilot SDK
+    # below its cap, FastAPI, what those bring in), not what uv.lock holds: the tests run on that
+    # too, as resolved today. Raising a cap, this job tests the newer release before anyone
+    # installs it. (Its name is what scripts that read a run's jobs look for.)
     name: Tests (newest Copilot SDK allowed)
     runs-on: ubuntu-latest
     # The whole suite: 52–62 minutes on 12-20–12-25 (it timed out at 60 on 0.1.73 RC6's first
@@ -108,10 +109,10 @@ jobs:
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
         with:
           python-version: "3.13"
-      - name: The newest Copilot SDK pyproject.toml allows
-        run: uv lock --upgrade-package github-copilot-sdk
+      - name: The newest of every dependency pyproject.toml allows
+        run: uv lock --upgrade
       - run: uv sync --extra dev
-      - run: uv run --extra dev python -c "from importlib.metadata import version; print(version('github-copilot-sdk'))"
+      - run: uv pip list
       - name: Tests
         run: uv run --extra dev pytest -q --timeout 120
 
