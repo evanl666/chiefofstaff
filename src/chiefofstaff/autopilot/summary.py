@@ -15,8 +15,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from . import grammar
-from .followups import FOLLOWED, RULE
-from .logbook import PARKED, sources_of
+from .followups import FOLLOWED
+from .logbook import sources_of
 
 if TYPE_CHECKING:
     from .core import Autopilot
@@ -78,10 +78,6 @@ def still_waits(autopilot: Autopilot, entry: dict) -> bool:
     """A parked item still waits for the owner (not answered or settled since)."""
     store = autopilot.store
     kind, _, ref = (entry.get("subject") or "").partition(":")
-    if kind == "task" and entry["kind"] == PARKED and (entry.get("why") or {}).get("rule") == RULE:
-        # A task its follow-ups left to the owner: while it is still open.
-        found = store.one("SELECT status FROM tasks WHERE id=?", (ref,))
-        return (found or {}).get("status") in {"running", "waiting"}
     if kind == "card":
         draft = store.one("SELECT session_id, kind, status FROM drafts WHERE id=?", (ref,))
         if not draft:

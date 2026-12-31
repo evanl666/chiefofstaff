@@ -34,6 +34,7 @@ from . import basis as owner
 from . import judge
 from .logbook import ACTIVE, PARKED, RETURNED, UNDONE, WITHDRAWN
 from .origin import CARRIED
+from .risky import STOP_FIRST
 
 if TYPE_CHECKING:
     from .core import Autopilot
@@ -69,6 +70,9 @@ RESTARTED_JUDGING = "Chief of Staff restarted before Autopilot decided"
 JUDGING = "autopilot:judging:"
 # Its decision told again to the worker that asks the same choice once more (decided_again).
 REPEATED = "repeated"
+# A question to go on (followups.py): not judged in time, and one asked too soon after the last.
+UNJUDGED = "Autopilot couldn't tell just now whether it needs your OK"
+SOON = "Autopilot told it to go on not long ago"
 # One choice asked by several (ledger.py): one answer of the owner's reaches them all.
 SHARED = "others asked the same choice, so one answer from you reaches them all"
 
@@ -339,6 +343,7 @@ class Answers:
         target, kind = draft["target"], draft["kind"]
         task = self.task_of(row["id"])
         reason, verdict, offered, go_on = "", judge.Verdict(), [], ""
+        found, reading, asked = "", None, {}
         if kind in PARKED_ONLY:
             reason = "it asks for a sign-in or private values only you can give"
         elif not task:
@@ -347,12 +352,16 @@ class Answers:
             reason = "its worker can't take Autopilot's answer in this turn"
         elif self.runtime.ledger.shared("ask_user", draft["id"], row["id"]):
             reason = SHARED
-        elif why := self.risky_go_on(row, task, target.get("question") or draft["text"]):
-            reason = why  # It asks to go on past a step that needs the owner's OK (F-2).
-        elif go_on := self.go_on_answer(row, task, target.get("question") or draft["text"],
-                                        list(target.get("choices") or [])):  # fmt: skip
-            pass  # It only asks whether to go on, its task open: followed up (followups.py).
         else:
+            # When it only asks whether to go on, its task open: followed up (followups.py).
+            asked = {"id": draft["id"], "text": target.get("question") or draft["text"],
+                     "options": list(target.get("choices") or [])}  # fmt: skip
+            reason = UNJUDGED
+            with suppress(TimeoutError):
+                go_on, reason, found, reading = await asyncio.wait_for(
+                    self.go_on_asked(row, task, asked, ticket), DECIDING
+                )
+        if asked and task and not go_on and not reason:
             with suppress(TimeoutError):
                 verdict, offered = await asyncio.wait_for(
                     self.judged(kind="question", question=target.get("question") or draft["text"],
@@ -365,21 +374,24 @@ class Answers:
         try:
             if answer.done():
                 return  # The owner answered it first.
-            if go_on and task:
+            if go_on and task and reading:
                 if not self.holds(ticket):
                     self.release_card(row, draft, task, ticket)
-                elif refused := self.follow_up_card(row, draft, answer, task, go_on, ticket):
+                elif refused := self.follow_up_card(row, draft, answer, task, go_on, reading,
+                                                    ticket):  # fmt: skip
                     if refused == STOPPED:
                         self.release_card(row, draft, task, ticket)
                     else:
-                        self.park_card(row, draft, answer, task, refused, ticket=ticket)
+                        self.park_card(row, draft, answer, task, refused, ticket=ticket,
+                                       to_go_on=True)  # fmt: skip
                 return
             if not reason and task:
                 reason = self.basis_still(task, verdict, offered)
             if not self.holds(ticket):
                 self.release_card(row, draft, task, ticket)
             elif reason:
-                self.park_card(row, draft, answer, task, reason, verdict.reason, ticket=ticket)
+                self.park_card(row, draft, answer, task, reason, verdict.reason or found,
+                               ticket=ticket, to_go_on=bool(reading))  # fmt: skip
             elif refused := self.answer_card(row, draft, answer, task or {}, verdict, offered,
                                              ticket):  # fmt: skip
                 if refused == STOPPED:
@@ -457,8 +469,10 @@ class Answers:
 
     def park_card(self: Autopilot, row: dict, draft: dict, answer: asyncio.Future,  # type: ignore[misc]
                   task: dict | None, reason: str, judged: str = "",  # type: ignore[misc]
-                  ticket: tuple[str, int] | None = None):  # type: ignore[misc]  # fmt: skip
-        """Its turn goes on without it; it waits under Needs you, saying why, drawn once."""
+                  ticket: tuple[str, int] | None = None,  # type: ignore[misc]
+                  to_go_on: bool = False):  # fmt: skip
+        """Its turn goes on without it; it waits under Needs you, saying why, drawn once.
+        `to_go_on`: it asked whether to go on, so it is told what to stop before (STOP_FIRST)."""
         kind = draft["kind"]
         with self.store.transaction():
             self.book.append(
@@ -485,7 +499,8 @@ class Answers:
         if not answer.done():
             answer.set_result(
                 DECLINED[kind] if kind in PARKED_ONLY
-                else {"answer": judge.PARKED_ANSWER, "wasFreeform": True}
+                else {"answer": judge.PARKED_ANSWER + (f" {STOP_FIRST}" if to_go_on else ""),
+                      "wasFreeform": True}
             )  # fmt: skip
 
     def notice(self: Autopilot, session_id: str, task: dict | None, entry: dict, text: str):  # type: ignore[misc]
@@ -784,8 +799,9 @@ class Answers:
             question = self.runtime.asks.owner_question(question_id)
             if not question:
                 continue
-            key = f"autopilot:judged:{question['id']}"
-            if question.get("at", "") < run["started_at"] or self.store.get(key):
+            # Judged once each: a later question on the same task has its id, asked later.
+            key, at = f"autopilot:judged:{question['id']}", question.get("at", "")
+            if at < run["started_at"] or self.store.get(key) == at:
                 continue
             session_id = question["id"].split(":", 1)[0]
             row = self.store.find_session(session_id)
@@ -801,6 +817,7 @@ class Answers:
         ticket = ticket or self.ticket()
         task = self.task_of(row["id"], question.get("task_id") or "")
         reason, verdict, offered = "", judge.Verdict(), []
+        go_on, found, reading = "", "", None
         text = question["text"]
         if question.get("kind") == "blocked" and any(w in text.lower() for w in OWNER_ONLY):
             reason = "it asks for an access, a key or money"
@@ -808,15 +825,14 @@ class Answers:
             reason = "it is not about a task"
         elif self.runtime.ledger.shared("question", question["id"]):
             reason = SHARED
-        elif question.get("kind") != "blocked" and (why := self.risky_go_on(row, task, text)):
-            reason = why  # It asks to go on past a step that needs the owner's OK (F-2).
-        elif question.get("kind") != "blocked" and (
-            go_on := self.go_on_answer(row, task, text, list(question.get("options") or []))
-        ):
-            # It only asks whether to go on, its task open: followed up (followups.py).
-            await self.follow_up_question(row, task, question, go_on, ticket)
+        elif question.get("kind") != "blocked":
+            # When it only asks whether to go on, its task open: followed up (followups.py).
+            go_on, reason, found, reading = await self.go_on_asked(row, task, question, ticket)
+        if reason == SOON:
+            # Told to go on not long ago: looked at again once the next may go.
+            self.store.delete(f"autopilot:judged:{question['id']}")
             return
-        else:
+        if task and not go_on and not reason:
             verdict, offered = await self.judged(
                 kind="question", question=text, options=list(question.get("options") or []),
                 why=question.get("why") or "", task=task, context=self.context_of(task),
@@ -830,6 +846,9 @@ class Answers:
             return  # Answered (by the owner, the Router) meanwhile, or asked again.
         if not ticket:
             return
+        if go_on and task and reading and self.holds(ticket):
+            await self.follow_up_question(row, task, question, go_on, reading, ticket)
+            return
         run_id = ticket[0]
         if not self.holds(ticket):
             reason = STOPPED.replace("decided", "answered")
@@ -839,7 +858,7 @@ class Answers:
                     run_id, PARKED, f"Set aside “{text[:120]}”: {reason}",
                     state=PARKED, subject=f"question:{question['id']}",
                     task_id=(task or {}).get("id", ""),
-                    why={"rule": "parked", "reason": reason, "judge": verdict.reason},
+                    why={"rule": "parked", "reason": reason, "judge": verdict.reason or found},
                     payload={"question": text},
                 )  # fmt: skip
                 self.store.set(f"autopilot:setaside:{question['id']}",

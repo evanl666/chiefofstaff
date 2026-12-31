@@ -525,8 +525,9 @@ class Logbook:
         )
         return bool(cursor.rowcount)
 
-    def withdraw_item(self, row: dict, why: str) -> bool:
-        """A queued item that will not go out, and its `withdrawn` entry (one transaction)."""
+    def withdraw_item(self, row: dict, why: str, returned: str = RETURNED) -> bool:
+        """A queued item that will not go out, and its `withdrawn` entry (one transaction);
+        what it answered is the owner's again, saying `returned`."""
         with self.store.transaction():
             cursor = self.store.execute(
                 "UPDATE autopilot_outbox SET state=?, outcome=?, ended_at=? WHERE id=? AND state=?",
@@ -546,7 +547,7 @@ class Logbook:
                 why={"rule": "stopped", "reason": why},
                 payload={"item": row["id"], "kind": row["kind"]},
             )
-            self.give_back(row, withdrawn["id"])
+            self.give_back(row, withdrawn["id"], returned)
         return True
 
     def withdraw_claimed(self, row: dict, why: str, returned: str = RETURNED) -> bool:

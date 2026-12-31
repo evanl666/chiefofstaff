@@ -1,5 +1,4 @@
-"""Autopilot accepts verified results and starts what waited on them (autopilot.md §5.1, B1, B3),
-and nudges a stalled task once more (B9).
+"""Autopilot accepts verified results and starts what waited on them (autopilot.md §5.1, B1, B3).
 
 - **A result to accept** (a task in review, its receipts read, in scope): verified by Chief
   itself (verify.py), once per commit; accepted when that passes and its branch head is still
@@ -8,8 +7,6 @@ and nudges a stalled task once more (B9).
   One that does not verify waits for the owner, saying why.
 - **What waited on it** (a task whose dependency needs it accepted) starts, carrying the
   acceptance's origin.
-- **A stalled task** (*No progress*: asked once where it stands, nothing since) is asked once
-  more, then waits; among its follow-ups in a run (followups.py: MOST_PER_TASK).
 
 Each is one transaction: the change, its entry, and what to do after it in the outbox."""
 
@@ -18,13 +15,10 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from datetime import datetime
 from typing import TYPE_CHECKING
 
-from ..digest import stalled
 from ..workspaces import checkout_git
 from . import verify
-from .followups import MOST_PER_TASK
 from .logbook import UNDONE
 
 if TYPE_CHECKING:
@@ -34,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 
 class Results:
-    """The mixin of Autopilot that verifies, accepts and nudges."""
+    """The mixin of Autopilot that verifies and accepts."""
 
     async def check_results(self: Autopilot):  # type: ignore[misc]
         """Results waiting for Accept, in this run's scope: verified one at a time, at the lowest
@@ -268,38 +262,3 @@ class Results:
         self.runtime.task_actions.publish(tasks.get(task["id"]))
         self.runtime.publish_state()
         return f"“{task['title']}” waits for your Accept again."
-
-    # B9: one more nudge.
-
-    async def check_stalled(self: Autopilot, moment: datetime | None = None):  # type: ignore[misc]
-        run = self.run()
-        if run is None or self.paused():
-            return
-        moment = moment or datetime.now().astimezone()
-        for task in self.store.all("SELECT * FROM tasks WHERE status='running'"):
-            row = self.store.find_session(task["session_id"])
-            if not row or not self.takes(row) or not stalled(self.runtime, task, moment):
-                continue
-            asked = self.store.get(f"stallnudge:{task['id']}") or ""
-            if self.store.get(f"autopilot:nudged:{task['id']}"):
-                continue  # Once: then it waits for the owner.
-            if self.ended_for(run, task) or len(self.followed(run, task["id"])) >= MOST_PER_TASK:
-                continue  # Followed up as often as it is in a run (followups.py).
-            text = (
-                f"Autopilot asks again, for the owner (they are away), where task {task['id']} "
-                f"“{task['title']}” stands: nothing has happened on it since it was asked. Go on "
-                "with it now; or report it (done, or a question); or, if it waits for something "
-                "outside, check_back when to look again."
-            )
-            with self.store.transaction():
-                entry = self.book.append(
-                    run["id"], "nudged", f"Asked “{task['title']}” where it stands, once more",
-                    subject=f"task:{task['id']}", task_id=task["id"],
-                    why={"rule": "stalled", "asked_before": asked},
-                )  # fmt: skip
-                self.store.set(f"autopilot:nudged:{task['id']}", asked or entry["at"])
-                self.book.queue(run["id"], entry["id"], "worker", {
-                    "session_id": row["id"], "task_id": task["id"], "text": text,
-                    "display": "Autopilot asked where it stands.",
-                }, self.book.generation())  # fmt: skip
-        self.runtime.background(self.dispatch())  # (Not awaited: the periodic round goes on.)

@@ -266,6 +266,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
         self.verify_job: asyncio.Task | None = None
         # Reported questions being judged now (one pass at a time, off the periodic loop).
         self.questioning = False
+        # Workers being followed up now (one pass at a time, off the periodic loop).
+        self.following = False
         self.runner: Any = None
 
     # The switch.
@@ -560,6 +562,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
                 keep = item in pending or bool(self.store.get(f"ownerq:{item}"))
             if not keep:
                 self.store.delete(key)
+        for key in self.store.keys("autopilot:followups:done:"):
+            self.store.delete(key)  # Tasks it left to the owner for that run (followups.py).
         for key in self.store.keys("autopilot:judged:"):
             if not self.store.get(f"ownerq:{key.removeprefix('autopilot:judged:')}"):
                 self.store.delete(key)
@@ -792,8 +796,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
 
     async def tick(self):
         """Periodic: a run at its end ends; what is queued goes out; questions are judged,
-        results verified, stalled work nudged, idle workers followed up, commands waiting
-        allowed or left for the owner. Never waits for a judgment, a verification or a delivery:
+        results verified, idle and stalled workers followed up, commands waiting allowed or left
+        for the owner. Never waits for a judgment, a verification or a delivery:
         each is a job of its own (one at a time), so no other periodic job waits."""
         if not self.ticked:
             return
@@ -806,9 +810,10 @@ class Autopilot(Answers, Results, Permissions, FollowUps):
             if not self.questioning:
                 self.questioning = True
                 self.runtime.background(self.question_pass())
+            if not self.following:
+                self.following = True
+                self.runtime.background(self.follow_pass())
             await self.check_results()
-            await self.check_stalled()
-            await self.check_followups()
             await self.check_commands()
 
     async def question_pass(self):

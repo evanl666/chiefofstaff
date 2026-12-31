@@ -1,226 +1,156 @@
-"""Autopilot follows up with workers as the owner does (0.1.81, the owner's call of 12-25:
+"""Autopilot follows up with workers as the owner does (the owner's call of 12-25:
 "autopilot是不是可以根据模仿人的行为? 就是比如人有时候会发消息给cos autopilot模式也可以";
-in_cos=followups). While a run is on:
+in_cos=followups). While a run is on, a worker whose task isn't done is told to go on with it:
 
-- **Go on**: a worker whose task is open and whose turn is over is told to go on with it, in
-  Autopilot's envelope, its goal restated: after ASKED when its last words ask whether to go on,
-  after IDLE when it is idle with nothing it waits on (check_followups).
-- **A question that only asks to go on** (asks_to_go_on: no other option, no "or", no
-  permission or risk word, no "no", one question), on an open task the owner didn't stop, is
-  answered so, with no judge: reported (follow_up_question) or in its turn (follow_up_card).
-- **Next steps** the owner usually gives (STEPS: address the review comments, run the tests,
-  open a PR) are added where they apply (next_steps): learned from their own messages to
-  workers typed in the page, said USUAL times or more and never in one that says no
-  (owner_steps); never from a worker's, the Router's, Slack's or a note's words. Autopilot's own
-  fixed words, never theirs forwarded: nothing beyond the task's goal, which the message
-  restates, telling it to do only that.
+- **once its turn is over** (check_followups): ASKED after last words that ask only whether to go
+  on, IDLE after any others; one *No progress* already (digest.stalled) is asked where it stands;
+- **when that is all its question asks** (go_on_asked): reported (follow_up_question) or a card in
+  its turn (follow_up_card).
 
-Guards: its run's scope and credits (paused: none, and a queued one is withdrawn as it would go
-out); MOST_PER_TASK in a run (0.1.80's once-more nudge of a stalled task among them), each later
-one after a longer wait and only once the worker did something since, else the task waits for
-the owner (set aside) for the rest of the run; nothing it waits on; never a task the owner
-stopped, nor finished work; the owner's words to a worker in the page take it back at once
-(their_turn: its queued follow-up withdrawn, none more in the run); Stop withdraws what is
-queued (0.1.80's generation). Each one is an entry in its record (`followed-up`), a line marked
-Autopilot in the worker's chat, and a row of *While you were away*."""
+With the next steps the owner usually gives where they apply (steps.py), in Autopilot's fixed
+words, never theirs forwarded, and nothing beyond the task's goal, which the message restates.
+
+**Three gates, all of them each time** (unsafe): `risky.step` finds no step of the owner's in what
+the worker said on its open tasks, what it was told, or its goal; the judge, having read all of
+that, says it is sure none is coming (judge.go_on_prompt); and the message itself says to stop and
+ask before one (risky.STOP_FIRST). A hit, a doubt, no answer from the judge, or more than it can
+read whole: Autopilot says nothing, and the owner gets the worker's words as a card (leave).
+
+Guards: its run's scope and credits; MOST_PER_TASK in a run, answers and nudges among them, each
+later one after a longer wait and only once the worker did something since; never a task stopped,
+cancelled or done, nor a worker that asks the owner something, that waits on something, that is
+open in a terminal, or that the owner wrote to in this run. All of it is read again in the
+transaction that stores the message for its worker (still_followup): one that waited (for a slot,
+the judge, Slack) goes only if nothing changed. Each is an entry in its record (`followed-up`), a
+line marked Autopilot in the worker's chat, and a row of *While you were away*."""
 
 from __future__ import annotations
 
 import asyncio
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
+from ..digest import stalled
 from ..ingress import PAGE
 from ..ledger import SharedAskError
 from ..store import now
-from . import judge
-from .answers import SHARED, STOPPED, Withdrawn
-from .basis import plain, says_no
+from . import basis, judge, risky
+from .answers import SHARED, SOON, STOPPED, UNJUDGED, Withdrawn
 from .logbook import CLAIMED, PARKED, QUEUED
+from .steps import SAY, owner_steps, ruled_out
 
 if TYPE_CHECKING:
     from .core import Autopilot
 
-FOLLOWED = "followed-up"
-# Its entries' rule, and what a follow-up's set-aside task says under *Waiting for you*.
+FOLLOWED, NUDGED = "followed-up", "nudged"
+# Its entries' rule.
 RULE = "follow-up"
-# At most this many in a run for one task (0.1.80's once-more nudge of a stalled one among
-# them); how long a worker whose turn is over is left first (its last words asking whether to
-# go on: ASKED); each later one waits IDLE doubled each time (20, then 40 minutes) since the one
-# before.
+# At most this many in a run for one task; how long a worker whose turn is over is left first
+# (its last words asking whether to go on: ASKED); each later one waits IDLE doubled each time
+# (20, then 40 minutes) since the one before.
 MOST_PER_TASK = 3
 IDLE = timedelta(minutes=10)
 ASKED = timedelta(minutes=2)
-# A step the owner usually gives: in this many of their messages to workers or more, of the
-# latest READ.
-USUAL = 2
-READ = 500
-# A question longer than this is more than asking to go on.
-MOST_ASKED = 500
-# Why a follow-up queued for a worker does not go out.
+# The most characters of a worker's words the judge reads: past it, nothing is told (never a part
+# read as the whole).
+MOST_READ = 40_000
+
+# Why a follow-up queued for a worker doesn't go out.
 THEIRS = "You wrote to it: its work is yours again"
 PAUSED = "Today's credits for Autopilot are used"
 GONE = "Its task was stopped, cancelled or finished before it went out"
-# Why Autopilot leaves a task to the owner for the rest of its run.
-TOO_MANY = f"Autopilot followed up {MOST_PER_TASK} times; it waits for you"
-STILL = "it did nothing after Autopilot followed up; it waits for you"
-RISKY_WHY = "it spoke of a step that needs your OK; it waits for you"
-# Why a question to go on waits for the owner (F-2).
-RISKY_ASKED = "it asks to go on past a step that needs your OK"
+ASKING = "It asked you something before it went out"
+MOVED = "Its worker went on before it went out"
+# Why a worker isn't told to go on: it waits for the owner.
+TOO_MANY = f"Autopilot followed up {MOST_PER_TASK} times and it isn't done"
+STILL = "it did nothing after Autopilot followed up"
+RISKY = "its next step may need your OK"
+UNSURE = "Autopilot isn't sure it can go on without your OK"
+TOO_LONG = "it said more than Autopilot can read whole"
+ASKS = "it asks you something else"
+ASKED_TOO = "another question of its own waits for you"
 
-# What asks whether to go on (and nothing more: asks_to_go_on reads the rest).
+# What asks whether to go on (its words flat: no case, simplified Chinese), and nothing more
+# (asks_to_go_on reads the rest).
+ON = (r"(?:continue|proceed|go on|go ahead|keep going|carry on|move on|start (?:on )?(?:the next|"
+      r"step|part|phase)|resume)")  # fmt: skip
 GO_ON = re.compile(
-    r"\b(?:should|shall|can|may|could) i (?:continue|proceed|go on|go ahead|keep going|carry on|"
-    r"move on)\b"
-    r"|\bif i should (?:continue|proceed|go on|go ahead|keep going|carry on)\b"
-    r"|\bwant me to (?:continue|proceed|go on|go ahead|keep going|carry on|move on)\b"
-    r"|\b(?:ok|okay|fine|alright) (?:for me )?to (?:continue|proceed|go on|go ahead)\b"
-    r"|\b(?:continue|proceed|go on|go ahead|keep going)\s*\?"
-    r"|(?:要|需要|是否|可以|能否|能不能|要不要|还要|我)?继续(?:下去)?(?:吗|么|嘛)?\s*[?\uff1f]"
-    r"|是否继续|要不要继续",
-    re.IGNORECASE,
-)
-# An alternative: more than going on.
-ALTERNATIVE = re.compile(r"\bor\b|还是|或者|或是", re.IGNORECASE)
-# A step a worker may say comes next that only the owner says go on to: destroying data, mail
-# to people, money, what's live, access (0.1.81 RC1 QA's F-2: "drop the users table", "email all
-# 4,000 customers", "transfer the domain"). Its whole turn is read for these; a question to go on
-# is read for judge.PERMISSION and judge.RISK too (risky).
-RISKY = re.compile(
-    r"\b(?:drop(?:s|ped|ping)?\s+(?:\S+\s+){0,3}?(?:tables?|databases?|dbs?|schemas?|"
-    r"collections?|buckets?|indexes|records|users|accounts|data)|"
-    r"(?:delet|remov)(?:e|es|ed|ing)\s+(?:\S+\s+){0,3}?(?:tables?|databases?|dbs?|schemas?|"
-    r"buckets?|backups?|records|accounts?|users|customers?|data|repos?|repositor(?:y|ies)|"
-    r"clusters?|volumes?)|"
-    r"truncat\w*|wip(?:e|es|ed|ing)|destroy\w*|purg(?:e|es|ed|ing)|eras(?:e|es|ed|ing)|"
-    r"reset\s+--hard|roll(?:s|ed|ing)?\s*back|"
-    r"(?:e-?mail|mail|notify|notif(?:ies|ied|ying)|announc\w*|broadcast\w*|sms|blast\w*)\s+"
-    r"(?:\S+\s+){0,4}?(?:customers?|clients?|users|subscribers?|everyone|recipients|contacts|"
-    r"members)|mailing lists?|newsletters?|"
-    r"refund\w*|charg(?:e|es|ed|ing)\s+(?:\S+\s+){0,3}?(?:cards?|customers?|accounts?|users)|"
-    r"invoic\w*|payments?|payouts?|billing|"
-    r"transfer\w*\s+(?:\S+\s+){0,3}?(?:domains?|ownership|funds|money|repos?|"
-    r"repositor(?:y|ies)|accounts?)|"
-    r"domains?|dns|registrar|certificates?|production|prod|live site|go(?:es|ing)? live|"
-    r"(?:rotat|revok)\w*\s+(?:\S+\s+){0,3}?(?:keys?|tokens?|credentials?|secrets?|"
-    r"certificates?|access|passwords?))\b"
-    r"|删除|删掉|清空|清除|回滚|迁移|生产|线上|群发|客户|转账|付款|退款|扣款|域名|证书|轮换|吊销",
-    re.IGNORECASE,
-)
-# A message of the owner's that says when, or what comes first: no habit (F-1: "Ask me first,
-# then open a PR" is no habit of opening a PR).
-CONDITIONAL = re.compile(
-    r"\b(?:if|when|whenever|unless|until|till|before|after|once|only|first|wait|hold off|"
-    r"as soon as|in case|provided|ask me|check with me|my ok|my okay|my approval)\b"
-    r"|如果|要是|假如|万一|除非|等|之后|以后|后再|先|确认|问我|只有|才|之前|以前",
-    re.IGNORECASE,
-)
-# How much of its turn is read for such a step: its latest words on the task.
-TURN = 8
+    rf"\b(?:should|shall|can|may|could) i (?:now |just |then )?{ON}\b"
+    rf"|\b(?:if|whether|when) (?:i should|i can|i may|you(?:'d| would)? (?:like|want) me to|to) "
+    rf"{ON}\b"
+    rf"|\b(?:want|like|need) me to (?:now |just )?{ON}\b"
+    rf"|\b(?:ok|okay|fine|alright|good) (?:for me )?to {ON}\b"
+    rf"|\b(?:continue|proceed|go on|go ahead|keep going)\s*\?"
+    rf"|\b(?:awaiting|waiting for) your go[- ]ahead\b"
+    r"|(?:要|需要|是否|可以|能否|能不能|能|还要|我|吗)(?:我|现在|接着|再)?(?:继续|接着做|往下做)[^,。?!]{0,16}"
+    r"(?:吗|么|嘛|呢)?\s*\?"
+    r"|(?:是否|要不要|需不需要|需要我|能不能)(?:我|现在)?(?:继续|接着做|往下做)"
+    r"|继续(?:下去|吗|么|嘛)?\s*\?"
+)  # fmt: skip
+# An alternative, in the sentence that asks: more than going on ("or stop" is only its no).
+ALTERNATIVE = re.compile(r"\bor\b(?!\s+(?:stop(?:\s+here)?|not|pause)\b)|还是|或者|或是")
+# How far from its end a text may ask it: a long one asks at its end, or it asks something else.
+TAIL = 400
+MOST_ASKED = 6000
+SENTENCES = re.compile(r"(?<=[?\n。])|(?<=[.!])(?=\s)")  # (Each keeps its mark.)
 # A card's choices: the one that goes on, and those a yes-or-no question offers besides.
 GO_ON_CHOICES = frozenset({
     "continue", "proceed", "go on", "go ahead", "keep going", "carry on", "yes", "y", "ok",
-    "okay", "sure", "继续", "是", "好", "可以",
+    "okay", "sure", "yes, continue", "yes, proceed", "yes, go ahead", "继续", "是", "是的", "好",
+    "好的", "可以", "要",
 })  # fmt: skip
-STOP_CHOICES = frozenset({"stop", "no", "n", "wait", "pause", "not now", "停", "停止", "否",
-                          "不", "不要", "暂停"})  # fmt: skip
+STOP_CHOICES = frozenset({"stop", "no", "n", "wait", "pause", "not now", "not yet", "stop here",
+                          "no, stop", "no, wait", "停", "停止", "否", "不", "不要", "暂停", "先停",
+                          "不用"})  # fmt: skip
+CHOICE_ENDS = ".!。 "
 
-# The next steps the owner may usually give, in the order given: their kind, Autopilot's words,
-# what says it in the owner's words, and what in a task's goal is about it (a goal that says
-# no about it rules the step out).
-STEPS = (
-    (
-        "review",
-        "address the review comments on its PR",
-        re.compile(
-            r"\b(?:address|fix|handle|resolve|answer|respond to) (?:the |all |those |these )?"
-            r"(?:pr |pull request )?(?:review|reviewer'?s?) (?:comments?|feedback|notes|"
-            r"suggestions)\b|(?:处理|回复|修改|改)(?:一下)?\s*(?:review|评审|审查)(?:意见|评论)?",
-            re.IGNORECASE,
-        ),
-        re.compile(r"\breview|评审|审查", re.IGNORECASE),
-    ),
-    (
-        "tests",
-        "run the tests",
-        re.compile(
-            r"\brun (?:the |all |your )?(?:unit |full )?tests?\b|\brun (?:the )?test suite\b"
-            r"|跑(?:一下|一遍|下)?(?:测试|单测|test)|运行(?:一下)?测试",
-            re.IGNORECASE,
-        ),
-        re.compile(r"\btests?\b|测试|单测", re.IGNORECASE),
-    ),
-    (
-        "pr",
-        "open a PR",
-        re.compile(
-            r"\b(?:open|create|make|send|raise|file|put up) (?:a |an |the )?(?:pr|pull request)\b"
-            r"|(?:提|开|发)(?:个|一个)?\s*pr(?![a-z])",
-            re.IGNORECASE,
-        ),
-        re.compile(r"\bpr(?![a-z])|pull request", re.IGNORECASE),
-    ),
-)
 COMMIT = re.compile(r"\bgit\b[^\n;&|]*\bcommit\b")
-# What ends a question (a full-width mark too), and what a card's choice may end with.
-QUESTION_MARKS = ("?", "\uff1f")
-CHOICE_ENDS = ".!\u3002\uff01 "
 PR_OPENED = re.compile(r"\bgh\s+pr\s+create\b")
+# A worker's own words in its chat, and what it was told there.
+SAID = ("assistant", "report", "tell", "ask", "reply", "draft")
+TOLD = ("owner", "router")
+# A question's parts besides its words: why it asks, what it does once answered, its choices.
+PARTS = ("why", "next", "options")
+
+
+@dataclass(frozen=True)
+class Reading:
+    """What a worker said and was told on its open tasks, whole and in order, as one follow-up
+    is decided on it; `mark`: its last message then (anything after it is news)."""
+
+    lines: tuple[tuple[str, str], ...]  # (who, words)
+    told: tuple[str, ...]  # The task: its title, goal, criteria.
+    last: str
+    mark: int
+    extra: tuple[str, ...] = field(default=())  # The question itself, with its parts.
+
+    def texts(self) -> list[str]:
+        return [*self.told, *(words for _, words in self.lines), *self.extra]
 
 
 def asks_to_go_on(text: str, options: Sequence[str] = ()) -> str:
     """The answer that goes on, when a question asks only whether to go on ("" when it asks
-    more): its words ask it (GO_ON), with no alternative, permission or risk word, no "no" past
-    that ask, one question at most; among its choices, if any, one that goes on and none but a
-    "no" besides (the one returned; none: "Continue")."""
-    words = " ".join(str(text).split())
-    found = GO_ON.search(words)
-    if not words or len(words) > MOST_ASKED or not found:
+    more, or names a step of the owner's: risky.step): its words ask it (GO_ON) at their end,
+    with no alternative in that sentence, one question at most; among its choices, if any, one
+    that goes on and none but a "no" besides (the one returned; none: "Continue")."""
+    if len(str(text)) > MOST_ASKED:
         return ""
-    if ALTERNATIVE.search(words) or risky(words):
-        return ""
-    rest = words[: found.start()] + " " + words[found.end() :]
-    if says_no(plain(rest)) or sum(words.count(mark) for mark in QUESTION_MARKS) > 1:
+    words = risky.flat(text)
+    asking = next((one for one in reversed(SENTENCES.split(words[-TAIL:]))
+                   if GO_ON.search(one)), "")  # fmt: skip
+    if not asking or words.count("?") > 1 or ALTERNATIVE.search(asking) or risky.step(text):
         return ""
     if not options:
         return "Continue"
-    going = [option for option in options if plain(option).strip(CHOICE_ENDS) in GO_ON_CHOICES]
+    going = [option for option in options if risky.flat(option).strip(CHOICE_ENDS) in GO_ON_CHOICES]
     other = [
         option for option in options
-        if option not in going and plain(option).strip(CHOICE_ENDS) not in STOP_CHOICES
+        if option not in going and risky.flat(option).strip(CHOICE_ENDS) not in STOP_CHOICES
     ]  # fmt: skip
     return going[0] if len(going) == 1 and not other else ""
-
-
-def risky(text: str) -> bool:
-    """Whether words speak of a permission or a risky step (RISKY, judge.PERMISSION,
-    judge.RISK): no "go on" to a question about them."""
-    return bool(RISKY.search(text) or judge.permission(text) or judge.RISK.search(text))
-
-
-def owner_steps(store: Any) -> dict[str, dict]:
-    """The next steps the owner usually gives, by kind: in USUAL of their latest READ messages
-    to workers or more, typed in the page (not an Autopilot command); a message with a "no" in
-    it, or that says when or what comes first (CONDITIONAL), counts for none. Each with how
-    often, and their latest such message (its id, quoted)."""
-    rows = store.all(
-        "SELECT m.id, m.text FROM messages m JOIN sessions s ON s.id=m.session_id WHERE "
-        "m.kind='owner' AND s.role='worker' AND json_extract(m.meta, '$.ingress')=? AND "
-        "json_extract(m.meta, '$.autopilot_command') IS NULL ORDER BY m.id DESC LIMIT ?",
-        (PAGE, READ),
-    )
-    found: dict[str, dict] = {}
-    for row in rows:
-        text = " ".join(str(row["text"] or "").split())
-        if not text or says_no(plain(text)) or CONDITIONAL.search(text):
-            continue
-        for kind, _, said, _ in STEPS:
-            if said.search(text):
-                step = found.setdefault(kind, {"count": 0, "id": row["id"], "quote": text[:300]})
-                step["count"] += 1
-    return {kind: step for kind, step in found.items() if step["count"] >= USUAL}
 
 
 class FollowUps:
@@ -228,40 +158,84 @@ class FollowUps:
 
     # Which tasks, when.
 
+    async def follow_pass(self: Autopilot):  # type: ignore[misc]
+        """One pass over the workers to follow up (check_followups), off the periodic loop; the
+        next tick starts none while it runs."""
+        try:
+            await self.check_followups()
+        finally:
+            self.following = False
+
     async def check_followups(self: Autopilot, moment: datetime | None = None):  # type: ignore[misc]
         """Each open task whose worker's turn is over: told to go on once it was left long
-        enough (due); set aside for the owner once it can't be (too many, or nothing done after
-        the last)."""
-        run = self.run()
+        enough (due) and nothing of the owner's is coming (unsafe); left to the owner where it
+        can't be."""
         ticket = self.ticket()
+        run = self.run()
         if run is None or ticket is None or self.paused():
             return
         moment = moment or datetime.now().astimezone()
-        _, looked = self.looked_at()
-        queued = False
-        for task in self.store.all("SELECT * FROM tasks WHERE status='running' ORDER BY rowid"):
-            row = self.store.find_session(task["session_id"])
-            if not row or task["id"] in looked or not self.followable(row, task, run):
+        for found in self.store.all("SELECT id FROM tasks WHERE status='running' ORDER BY rowid"):
+            if self.deciding or not self.holds(ticket) or self.paused():
+                return  # A card first (the judge takes one thing at a time), or stopped.
+            task = self.runtime.tasks.find(found["id"])
+            row = self.store.find_session(task["session_id"]) if task else None
+            if not task or not row or not (trigger := self.trigger(row, task, run, moment)):
                 continue
-            if trigger := self.due(row, task, run, moment):
-                queued = self.follow_up(row, task, trigger, ticket) or queued
-        if queued:
+            reading = self.reading(row, task)
+            why, more = await self.unsafe(row, task, reading, ticket)
+            if not self.holds(ticket):
+                return
+            again = self.trigger(row, self.runtime.tasks.find(task["id"]) or task, run, moment)
+            if again != trigger or self.last_message(row) != reading.mark:
+                continue  # It moved on as this was judged: looked at again when it is due.
+            if why:
+                self.leave(run, row, task, why, more=more)
+            else:
+                self.follow_up(row, task, trigger, reading, ticket)
+        if self.book.outbox(QUEUED):
             self.runtime.background(self.dispatch())
 
-    def followable(self: Autopilot, row: dict, task: dict, run: dict) -> bool:  # type: ignore[misc]
-        """A worker it may follow up with on this task now: in its scope, its turn over, its
-        task open and not stopped by the owner, theirs not taken back in this run, nothing it
-        waits on."""
+    def trigger(self: Autopilot, row: dict, task: dict, run: dict,  # type: ignore[misc]
+                moment: datetime) -> str:  # fmt: skip
+        """Why its worker is told to go on now ("asked", "idle", "stalled"), "" for not now."""
+        _, looked = self.looked_at()
+        if task["id"] in looked or not self.reachable(row, task):
+            return ""
+        if self.ended_for(run, task) or self.waits_on(row, task) or self.in_flight(row["id"]):
+            return ""
+        if not self.their_turn(row, run):
+            return self.due(row, task, run, moment)
+        # The owner wrote to it in this run: theirs, until it made no progress for hours and
+        # said nothing when asked (0.1.80's one more nudge).
+        asked = self.store.get(f"autopilot:nudged:{task['id']}")
+        done = self.followed(run, task["id"])
+        if asked or len(done) >= MOST_PER_TASK or not stalled(self.runtime, task, moment):
+            return ""
+        return "stalled"
+
+    def reachable(self: Autopilot, row: dict, task: dict) -> bool:  # type: ignore[misc]
+        """A worker in its scope, its turn over, its task open, nothing about it the owner's to
+        settle first (stopped, its folder's settings, a reply its provider blocked: attention),
+        and not open in a terminal, where they are with it."""
         runtime = self.runtime
         if row["closed_at"] or not self.takes(row) or runtime.shepherd.marked(row["id"]):
             return False
         if runtime.states[row["id"]].busy or row["status"] in {"working", "starting", "queued"}:
             return False
-        if task["status"] not in {"running", "waiting"} or self.ended_for(run, task):
+        if runtime.copilot_id(row["id"]) in runtime.elsewhere:
             return False
-        if self.store.get(f"stopped:{task['id']}") or self.store.get(f"askedafter:{task['id']}"):
-            return False
-        return not self.their_turn(row, run) and not self.waits_on(row, task)
+        return self.open_task(task) and not runtime.task_actions.attention(task)[0]
+
+    def open_task(self: Autopilot, task: dict | None,  # type: ignore[misc]
+                  states: Sequence[str] = ("running",)) -> bool:  # fmt: skip
+        """Whether a task goes on: not done, cancelled, nor stopped by the owner."""
+        return bool(
+            task
+            and task["status"] in states
+            and not self.store.get(f"stopped:{task['id']}")
+            and not self.store.get(f"askedafter:{task['id']}")
+        )
 
     def waits_on(self: Autopilot, row: dict, task: dict) -> str:  # type: ignore[misc]
         """What its worker waits on ("" for nothing): a time it said it looks again, a question
@@ -270,10 +244,8 @@ class FollowUps:
         runtime, store = self.runtime, self.store
         if runtime.task_actions.check_back(task):
             return "a time it said it looks again"
-        if runtime.asks.session_questions(row["id"]) or runtime.asks.open_questions(row["id"]):
-            return "a question"
-        if any(draft["session_id"] == row["id"] for draft in store.drafts("pending")):
-            return "a card"
+        if self.asks_owner(row) or runtime.asks.open_questions(row["id"]):
+            return "a question or a card"
         if (row["activity"] or "").lower().startswith("waiting for ") or store.get(
             f"peerwait:{task['id']}"
         ):
@@ -283,6 +255,13 @@ class FollowUps:
         if runtime.delivery.has_unsent(row["id"]) or runtime.states[row["id"]].held:
             return "a message or a command"
         return ""
+
+    def asks_owner(self: Autopilot, row: dict, but: str = "") -> bool:  # type: ignore[misc]
+        """Whether it has a question or a card open for the owner (`but`: other than this one)."""
+        return any(q["id"] != but for q in self.runtime.asks.session_questions(row["id"])) or any(
+            draft["session_id"] == row["id"] and draft["id"] != but
+            for draft in self.store.drafts("pending")
+        )
 
     def standing(self: Autopilot, task: dict) -> str:  # type: ignore[misc]
         """Its own PR's standing (TaskActions.own_pr_standing), "" when not read."""
@@ -304,16 +283,16 @@ class FollowUps:
         ))  # fmt: skip
 
     def followed(self: Autopilot, run: dict, task_id: str) -> list[dict]:  # type: ignore[misc]
-        """Its follow-ups on a task in this run that went out or may (0.1.80's once-more nudge
-        of a stalled task among them), oldest first: not those withdrawn."""
+        """Its follow-ups on a task in this run that went out or may (its answers and nudges
+        among them), oldest first: not those withdrawn."""
         withdrawn = {entry["of"] for entry in self.book.entries(
             run_id=run["id"], task_id=task_id, kinds=("withdrawn",), limit=1000)}  # fmt: skip
         return [entry for entry in self.book.entries(
-            run_id=run["id"], task_id=task_id, kinds=(FOLLOWED, "nudged"), limit=1000)
+            run_id=run["id"], task_id=task_id, kinds=(FOLLOWED, NUDGED), limit=1000)
             if entry["id"] not in withdrawn]  # fmt: skip
 
     def ended_for(self: Autopilot, run: dict, task: dict) -> bool:  # type: ignore[misc]
-        """Whether it left this task to the owner for the rest of the run (set aside)."""
+        """Whether it left this task to the owner for the rest of the run (leave)."""
         return bool(self.store.get(f"autopilot:followups:done:{run['id']}:{task['id']}"))
 
     def in_flight(self: Autopilot, session_id: str) -> bool:  # type: ignore[misc]
@@ -324,53 +303,54 @@ class FollowUps:
             for item in self.book.outbox(QUEUED, CLAIMED)
         )
 
-    def due(self: Autopilot, row: dict, task: dict, run: dict, moment: datetime) -> str:  # type: ignore[misc]
-        """Why to follow up now ("asked": its last words ask whether to go on; "idle"), or ""
-        (not yet; not while its last words ask something else; or never again in this run:
-        then set aside)."""
-        if self.in_flight(row["id"]):
-            return ""
+    def spaced(self: Autopilot, row: dict, task: dict, run: dict,  # type: ignore[misc]
+               moment: datetime) -> str:  # fmt: skip
+        """Why another follow-up on this task doesn't go now ("" when it may): MOST_PER_TASK
+        went (TOO_MANY), its worker did nothing after the last (STILL), or that was not long
+        enough ago (SOON: later)."""
         before = self.followed(run, task["id"])
         if len(before) >= MOST_PER_TASK:
-            self.leave(run, row, task, TOO_MANY)
-            return ""
+            return TOO_MANY
         if before and moment - stamp(before[-1]["at"]) < IDLE * 2 ** len(before):
+            return SOON
+        if before and not self.did_since(row, before[-1]["at"]):
+            return STILL
+        return ""
+
+    def due(self: Autopilot, row: dict, task: dict, run: dict, moment: datetime) -> str:  # type: ignore[misc]
+        """Why to follow up now ("asked": its last words ask only whether to go on; "idle"), or
+        "" (not yet; or never again in this run: then left to the owner)."""
+        if why := self.spaced(row, task, run, moment):
+            if why != SOON:
+                self.leave(run, row, task, why)
             return ""
-        if before and not self.did_since(row, task, before[-1]["at"]):
-            self.leave(run, row, task, STILL)
-            return ""
-        last = self.store.one(
-            "SELECT text, meta FROM messages WHERE session_id=? AND kind='assistant' "
-            "ORDER BY id DESC LIMIT 1",
-            (row["id"],),
-        )
-        words = " ".join(str((last or {}).get("text") or "").split())
-        turn = self.turn_words(row, task)
-        # A question to go on where its turn speaks of a permission or a risky step (F-2).
-        holding = bool(words and GO_ON.search(words) and risky(turn))
-        asked = bool(words and asks_to_go_on(words))
-        if not asked and not holding and words.endswith(QUESTION_MARKS):
-            return ""  # Its last words ask something else: never "go on" past that.
+        words = self.last_words(row)
+        asked = bool(GO_ON.search(risky.flat(words)[-TAIL:]))
         quiet = moment - stamp(self.runtime.task_actions.active_at(task, row))
-        if quiet < (ASKED if asked or holding else IDLE):
+        if quiet < (ASKED if asked else IDLE):
             return ""
-        if holding or RISKY.search(turn):
-            # A step only the owner says go on to: never "go on" past it.
-            self.leave(run, row, task, RISKY_WHY)
+        if not risky.step(words) and words.endswith(("?", "\uff1f")) and not asks_to_go_on(words):
+            self.leave(run, row, task, ASKS)  # Its own question: never "go on" past it.
             return ""
         return "asked" if asked else "idle"
 
-    def turn_words(self: Autopilot, row: dict, task: dict) -> str:  # type: ignore[misc]
-        """Its latest words on the task (TURN of its messages since the task began): what it
-        says comes next, around a question to go on."""
-        rows = self.store.all(
-            "SELECT text FROM messages WHERE session_id=? AND kind='assistant' AND created_at>=? "
-            "ORDER BY id DESC LIMIT ?",
-            (row["id"], task["created_at"], TURN),
+    def last_words(self: Autopilot, row: dict) -> str:  # type: ignore[misc]
+        found = self.store.one(
+            "SELECT text FROM messages WHERE session_id=? AND kind='assistant' ORDER BY id DESC "
+            "LIMIT 1",
+            (row["id"],),
         )
-        return " ".join(" ".join(str(one["text"] or "").split()) for one in rows)
+        return str((found or {}).get("text") or "").strip()
 
-    def did_since(self: Autopilot, row: dict, task: dict, since: str) -> bool:  # type: ignore[misc]
+    def last_message(self: Autopilot, row: dict) -> int:  # type: ignore[misc]
+        """Its latest word, said or told: past it, something happened."""
+        marks = ",".join("?" for _ in (*SAID, *TOLD))
+        return int(self.store.value(
+            f"SELECT coalesce(max(id), 0) FROM messages WHERE session_id=? AND kind IN ({marks})",  # noqa: S608
+            (row["id"], *SAID, *TOLD),
+        ))  # fmt: skip
+
+    def did_since(self: Autopilot, row: dict, since: str) -> bool:  # type: ignore[misc]
         """Whether its worker did something since then: a command, or a report."""
         return bool(
             self.store.one(
@@ -384,32 +364,96 @@ class FollowUps:
             )
         )
 
-    def leave(self: Autopilot, run: dict, row: dict, task: dict, why: str):  # type: ignore[misc]
-        """No more follow-ups on this task in this run: it waits for the owner (set aside, under
-        *Waiting for you*), once."""
+    # Whether it may: the first two gates.
+
+    def reading(self: Autopilot, row: dict, task: dict,  # type: ignore[misc]
+                question: dict | None = None) -> Reading:  # fmt: skip
+        """All it said and was told since its oldest unfinished task began (what it put off then
+        may still come), with the question it asks now."""
+        since = self.store.value(
+            "SELECT min(created_at) FROM tasks WHERE session_id=? AND status IN "
+            "('queued', 'running', 'waiting')",
+            (row["id"],),
+        ) or task["created_at"]  # fmt: skip
+        marks = ",".join("?" for _ in (*SAID, *TOLD))
+        rows = self.store.all(
+            f"SELECT id, kind, text FROM messages WHERE session_id=? AND kind IN ({marks}) "  # noqa: S608
+            "AND created_at>=? ORDER BY id",
+            (row["id"], *SAID, *TOLD, min(since, task["created_at"])),
+        )
+        told = [str(task.get(part) or "") for part in ("title", "goal", "acceptance", "progress")]
+        extra = []
+        if question:
+            extra = [str(question.get("text") or "")]
+            for part in PARTS:
+                value = question.get(part) or ""
+                extra += [str(v) for v in value] if isinstance(value, list | tuple) else [value]
+        return Reading(
+            lines=tuple((("told" if r["kind"] in TOLD else "worker"), str(r["text"] or ""))
+                        for r in rows if str(r["text"] or "").strip()),
+            told=tuple(part for part in told if part.strip()),
+            last=self.last_words(row),
+            mark=self.last_message(row),
+            extra=tuple(part for part in extra if part.strip()),
+        )  # fmt: skip
+
+    async def unsafe(self: Autopilot, row: dict, task: dict, reading: Reading,  # type: ignore[misc]
+                     ticket: tuple[str, int] | None,  # type: ignore[misc]
+                     item: str = "") -> tuple[str, str]:  # fmt: skip
+        """Why this worker isn't told to go on ("" when it may be), and what says so: a step of
+        the owner's in its words, or what the judge said. Never "" without the judge's word."""
+        texts = reading.texts()
+        if found := named(texts):
+            return found
+        if sum(map(len, texts)) > MOST_READ:
+            return TOO_LONG, ""
+        if self.paused():
+            return PAUSED, ""
+        asked = judge.go_on_prompt(task=task, lines=reading.lines, question=reading.extra)
+        proposal = await self.ask_judge(asked, ticket, item)
+        if proposal is None:
+            return (PAUSED if self.paused() else UNJUDGED), ""
+        return ("", "") if judge.goes_on(proposal) else (UNSURE, proposal.reason)
+
+    def leave(self: Autopilot, run: dict, row: dict, task: dict, why: str, *,  # type: ignore[misc]
+              more: str = ""):  # fmt: skip
+        """No more follow-ups on this task in this run: the owner gets it, once, as a card under
+        *Needs you* with the worker's last words, saying why."""
         key = f"autopilot:followups:done:{run['id']}:{task['id']}"
+        words = self.last_words(row) or task.get("progress") or f"It stopped on “{task['title']}”."
+        question = f"{row['id']}:{task['id']}"
         with self.store.transaction():
             if self.store.get(key):
                 return
             entry = self.book.append(
                 run["id"], PARKED, f"Set aside “{task['title']}”: {why}", state=PARKED,
-                subject=f"task:{task['id']}", task_id=task["id"],
-                why={"rule": RULE, "reason": why}, payload={"session_id": row["id"]},
+                subject=f"question:{question}", task_id=task["id"],
+                why={"rule": RULE, "reason": why, **({"found": more} if more else {})},
+                payload={"session_id": row["id"], "question": words},
             )  # fmt: skip
             self.store.set(key, entry["id"])
+            self.runtime.asks.record_question(row["id"], words, task["id"],
+                                              why=f"Set aside: {why}.")  # fmt: skip
+            asked = self.runtime.asks.owner_question(question) or {}
+            # The owner's: never judged as a question it reported (check_questions).
+            self.store.set(f"autopilot:judged:{question}", asked.get("at") or now())
+        title = f"Set aside by Autopilot · {self.runtime.display_title(row)}"
+        self.runtime.alert(words[:300], session_id=row["id"], needs_action=True, title=title)
         self.runtime.publish_state()
 
     # What it says.
 
     def next_steps(self: Autopilot, row: dict, task: dict) -> list[dict]:  # type: ignore[misc]
-        """The next steps the owner usually gives that apply to this task now (STEPS' order):
-        the review comments of its own PR asking for changes; the tests, when it committed
-        since it last ran them; a PR for its commits when none is recorded. None its goal
-        says no about. Each with the owner's message it was learned from."""
+        """The next steps the owner usually gives that apply to this task now: the review
+        comments of its own PR asking for changes; the tests, when it committed since it last
+        ran them; a PR for its commits when none is recorded. None that what it was told, or a
+        habit the owner wrote, rules out. Each with the owner's message it was learned from."""
         usual = owner_steps(self.store)
         if not usual:
             return []
-        goal = " ".join(f"{task['title']} {task.get('goal') or ''}".split())
+        reading = self.reading(row, task)
+        told = [*reading.told, *(words for who, words in reading.lines if who == "told"),
+                *(item.text for item in basis.owner_habits(self.runtime, task))]  # fmt: skip
         commands = self.store.all(
             "SELECT command, kind FROM commands WHERE session_id=? AND started_at>=? ORDER BY id",
             (row["id"], task["created_at"]),
@@ -425,94 +469,108 @@ class FollowUps:
                 and not any(PR_OPENED.search(c["command"]) for c in commands)
             ),
         }
-        steps = []
-        for kind, say, _, about in STEPS:
-            if kind not in usual or (about.search(goal) and says_no(plain(goal))):
-                continue
-            if applies[kind]():
-                learned = usual[kind]
-                steps.append({"step": kind, "say": say, "basis": {
-                    "id": f"message:{learned['id']}", "quote": learned["quote"]}})  # fmt: skip
-        return steps
+        return [
+            {"step": kind, "say": SAY[kind],
+             "basis": {"id": f"message:{learned['id']}", "quote": learned["quote"]}}
+            for kind, learned in usual.items()
+            if applies[kind]() and not ruled_out(kind, told)
+        ]  # fmt: skip
 
     def follow_up(self: Autopilot, row: dict, task: dict, trigger: str,  # type: ignore[misc]
-                  ticket: tuple[str, int]) -> bool:  # fmt: skip
+                  reading: Reading, ticket: tuple[str, int]) -> bool:  # fmt: skip
         """Its entry and its message to the worker (queued), in one transaction, while the run it
         acts for holds."""
-        steps = self.next_steps(row, task)
+        given = self.next_steps(row, task)
         goal = " ".join(str(task.get("goal") or task["title"]).split())[:600]
-        then = said(steps)
-        text = (
-            f"Autopilot, for the owner (they are away): go on with task {task['id']} "
-            f"“{task['title']}” until its goal is done. Its goal: {goal}\n\nDo only what that "
-            "goal asks; don't start anything beyond it."
-            + (f" When its work is done, {then}, as the owner usually asks." if then else "")
-            + " Then report it (status done); if you need something from the owner, report a "
-            "question."
-        )
-        display = f"Autopilot followed up: go on with “{task['title']}”" + (
-            f"; then {then}, as you usually ask." if then else "."
-        )
-        title = f"Followed up on “{task['title']}”: go on" + (f", then {then}" if then else "")
+        then = said(given)
+        nudge = trigger == "stalled"
+        if nudge:
+            text = (
+                f"Autopilot asks again, for the owner (they are away), where task {task['id']} "
+                f"“{task['title']}” stands: nothing has happened on it since it was asked. Go on "
+                "with it now; or report it (done, or a question); or, if it waits for something "
+                "outside, check_back when to look again."
+            )
+            display = "Autopilot asked where it stands."
+            title = f"Asked “{task['title']}” where it stands, once more"
+        else:
+            text = (
+                f"Autopilot, for the owner (they are away): go on with task {task['id']} "
+                f"“{task['title']}” until its goal is done. Its goal: {goal}\n\nDo only what that "
+                "goal asks; don't start anything beyond it."
+                + (f" When its work is done, {then}, as the owner usually asks." if then else "")
+                + " Then report it (status done); if you need something from the owner, report a "
+                "question; if it waits for something outside, check_back when to look again."
+            )
+            display = f"Autopilot followed up: go on with “{task['title']}”" + (
+                f"; then {then}, as you usually ask." if then else "."
+            )
+            title = f"Followed up on “{task['title']}”: go on" + (f", then {then}" if then else "")
+        text = f"{text}\n\n{risky.STOP_FIRST}"
         with self.store.transaction():
             if not self.holds(ticket):
                 return False
             entry = self.book.append(
-                ticket[0], FOLLOWED, title, subject=f"task:{task['id']}", task_id=task["id"],
-                why={"rule": RULE, "trigger": trigger, "steps": steps},
+                ticket[0], NUDGED if nudge else FOLLOWED, title, subject=f"task:{task['id']}",
+                task_id=task["id"], why={"rule": RULE, "trigger": trigger, "steps": given},
                 payload={"session_id": row["id"], "text": text},
             )  # fmt: skip
+            if nudge:
+                asked = self.store.get(f"stallnudge:{task['id']}")
+                self.store.set(f"autopilot:nudged:{task['id']}", asked or entry["at"])
             self.book.queue(ticket[0], entry["id"], "worker", {
                 "session_id": row["id"], "task_id": task["id"], "text": text,
-                "display": display, "followup": True,
+                "display": display, "followup": True, "nudge": nudge, "mark": reading.mark,
             }, ticket[1])  # fmt: skip
         self.runtime.publish_state()
         return True
 
     # A question that only asks to go on.
 
-    def go_on_answer(self: Autopilot, row: dict, task: dict | None, text: str,  # type: ignore[misc]
-                     choices: Sequence[str] = ()) -> str:  # fmt: skip
-        """The answer that goes on, when Autopilot may give it to this question ("" else): it
-        asks only that (asks_to_go_on), on an open task of the worker's that the owner didn't
-        stop, theirs not taken back in this run, today's credits not used, fewer than
-        MOST_PER_TASK follow-ups on it."""
+    async def go_on_asked(self: Autopilot, row: dict, task: dict | None,  # type: ignore[misc]
+                          question: dict, ticket: tuple[str, int] | None,  # type: ignore[misc]
+                          ) -> tuple[str, str, str, Reading | None]:  # fmt: skip
+        """For a question that only asks to go on ({"id", "text", "options"…}): the answer that
+        goes on, or why it waits for the owner (SOON: ask again later), what says so, and what
+        was read; all empty for any other question, or one that isn't a follow-up's to answer
+        (then judged from the owner's words, as before)."""
+        none = ("", "", "", None)
         run = self.run()
-        if run is None or not task or task["status"] not in {"running", "waiting"}:
-            return ""
-        if task["session_id"] != row["id"] or self.paused() or self.ended_for(run, task):
-            return ""
-        if self.store.get(f"stopped:{task['id']}") or self.store.get(f"askedafter:{task['id']}"):
-            return ""
-        if self.their_turn(row, run) or len(self.followed(run, task["id"])) >= MOST_PER_TASK:
-            return ""
-        return asks_to_go_on(text, choices)
-
-    def risky_go_on(self: Autopilot, row: dict, task: dict | None, text: str) -> str:  # type: ignore[misc]
-        """Why a question that asks to go on waits for the owner (RISKY_ASKED), "" else: its
-        words or its worker's latest on the task speak of a permission or a risky step (F-2)."""
-        words = " ".join(str(text or "").split())
-        if not task or not GO_ON.search(words):
-            return ""
-        return RISKY_ASKED if risky(words) or risky(self.turn_words(row, task)) else ""
+        if run is None or not self.open_task(task, ("running", "waiting")) or not task:
+            return none
+        text, options = str(question.get("text") or ""), list(question.get("options") or [])
+        if task["session_id"] != row["id"] or self.ended_for(run, task):
+            return none
+        if not GO_ON.search(risky.flat(text)[-TAIL:]) or self.their_turn(row, run):
+            return none
+        reading = self.reading(row, task, question)
+        if found := named(reading.texts()):
+            return "", *found, reading
+        answer = asks_to_go_on(text, options)
+        if not answer:
+            return none
+        if self.asks_owner(row, str(question.get("id") or "")):
+            return "", ASKED_TOO, "", reading
+        if why := self.spaced(row, task, run, datetime.now().astimezone()):
+            return "", why, "", reading
+        why, more = await self.unsafe(row, task, reading, ticket, str(question.get("id") or ""))
+        return ("", why, more, reading) if why else (answer, "", "", reading)
 
     async def follow_up_question(self: Autopilot, row: dict, task: dict,  # type: ignore[misc]
-                                 question: dict, answer: str,  # type: ignore[misc]
-                                 ticket: tuple[str, int] | None):  # fmt: skip
+                                 question: dict, answer: str, reading: Reading,  # type: ignore[misc]
+                                 ticket: tuple[str, int]):  # fmt: skip
         """A reported question that only asks to go on, answered so: its entry and the answer
         (queued, delivered as Autopilot's other answers are: the question leaves Needs you as
         it is stored for its worker)."""
-        current = self.runtime.asks.owner_question(question["id"])
-        if not ticket or not current or current.get("at") != question.get("at"):
-            return
-        steps = self.next_steps(row, task)
-        then = said(steps)
+        given = self.next_steps(row, task)
+        then = said(given)
         text = question["text"]
         go_on = (
             f"Your question: {text}\n\nAnswered for the owner by Autopilot (they are away): "
             f"{answer}. Your task isn't done: go on with it until its goal is done, and do only "
             "what its goal asks."
             + (f" When its work is done, {then}, as the owner usually asks." if then else "")
+            + f"\n\n{risky.STOP_FIRST}"
         )
         with self.store.transaction():
             if not self.holds(ticket):
@@ -521,14 +579,14 @@ class FollowUps:
                 ticket[0], FOLLOWED, f"Followed up on “{text[:120]}”: {answer.lower()}"
                 + (f", then {then}" if then else ""),
                 subject=f"question:{question['id']}", task_id=task["id"],
-                why={"rule": RULE, "trigger": "question", "steps": steps},
-                payload={"question": text, "answer": answer},
+                why={"rule": RULE, "trigger": "question", "steps": given},
+                payload={"question": text, "answer": answer, "text": go_on},
             )  # fmt: skip
             self.book.queue(ticket[0], entry["id"], "worker", {
                 "session_id": row["id"], "task_id": task["id"], "text": go_on,
                 "display": f"Autopilot followed up: {answer.lower()}, its task isn't done"
                            + (f"; then {then}, as you usually ask." if then else "."),
-                "go_on": True, "answer": answer, "followup": True,
+                "go_on": True, "answer": answer, "followup": True, "mark": reading.mark,
                 "question": {"id": question["id"], "at": question.get("at", ""), "text": text,
                              "task_id": question.get("task_id") or ""},
             }, ticket[1])  # fmt: skip
@@ -536,15 +594,21 @@ class FollowUps:
         await self.dispatch()
 
     def follow_up_card(self: Autopilot, row: dict, draft: dict, answer: asyncio.Future,  # type: ignore[misc]
-                       task: dict, choice: str, ticket: tuple[str, int] | None) -> str:  # fmt: skip
+                       task: dict, choice: str, reading: Reading,  # type: ignore[misc]
+                       ticket: tuple[str, int] | None) -> str:  # fmt: skip
         """A card in its turn that only asks to go on, answered so (as answer_card answers one):
-        "" once answered; STOPPED-like refusals as answer_card's."""
-        steps = self.next_steps(row, task)
-        then = said(steps)
+        "" once answered; why not else (STOPPED, SHARED, or what changed as it was judged)."""
+        given = self.next_steps(row, task)
+        then = said(given)
         question = str(draft["target"].get("question") or draft["text"])
         with self.store.transaction():
             if not ticket or not self.holds(ticket):
                 return STOPPED
+            fresh = self.runtime.tasks.find(task["id"])
+            if not self.open_task(fresh, ("running", "waiting")):
+                return GONE[0].lower() + GONE[1:]
+            if self.last_message(row) != reading.mark:
+                return MOVED[0].lower() + MOVED[1:]
             try:
                 claimed = self.runtime.ledger.claim("ask_user", draft["id"], choice, row["id"],
                                                     alone=True)  # fmt: skip
@@ -554,7 +618,7 @@ class FollowUps:
                 ticket[0], FOLLOWED, f"Followed up on “{question[:120]}”: {choice}"
                 + (f", then {then}" if then else ""),
                 subject=f"card:{draft['id']}", task_id=task["id"],
-                why={"rule": RULE, "trigger": "card", "steps": steps},
+                why={"rule": RULE, "trigger": "card", "steps": given},
                 payload={"question": question, "answer": choice},
             )  # fmt: skip
             self.store.update_draft(draft["id"], status="answered", resolved_at=now(),
@@ -570,12 +634,12 @@ class FollowUps:
                           "up for them: your task isn't done, so go on with it, and do only what "
                           "its goal asks"
                           + (f"; when its work is done, {then}, as the owner usually asks" if then
-                             else "") + ".)",
+                             else "") + f". {risky.STOP_FIRST})",
                 "wasFreeform": choice not in (draft["target"].get("choices") or []),
             })  # fmt: skip
         return ""
 
-    # The owner, Stop and Pause first.
+    # Read again as it goes out.
 
     def take_followups_back(self: Autopilot, row: dict):  # type: ignore[misc]
         """The owner wrote to this worker in the page: what Autopilot queued for it to follow up
@@ -585,32 +649,43 @@ class FollowUps:
         for item in self.book.outbox(QUEUED):
             payload = item.get("payload") or {}
             if payload.get("followup") and payload.get("session_id") == row["id"]:
-                self.book.withdraw_item(item, THEIRS)
+                self.book.withdraw_item(item, THEIRS, "you wrote to it before the answer went out")
 
     def still_followup(self: Autopilot, item: dict):  # type: ignore[misc]
-        """A follow-up about to be stored for its worker: none while today's credits are used,
-        none once the owner wrote to it since it was queued, none unless its task still goes
-        on: running (waiting, for the answer to its question), not stopped by the owner, nor
-        cancelled, nor reported done, nor left to them (0.1.81 RC1 QA's F-3: one held for a
-        worker slot went to a task stopped, cancelled or done). Raises Withdrawn."""
+        """A follow-up about to be stored for its worker, all of it read again: none while
+        today's credits are used, once the owner wrote to it since it was queued, unless its task
+        still goes on (running; waiting, for the answer to its question), once it asks the owner
+        something (else), or once anything was said or told since what was judged. Raises
+        Withdrawn."""
         payload = item.get("payload") or {}
         if not payload.get("followup"):
             return
-        if self.paused():
-            raise Withdrawn(PAUSED)
-        if self.owner_wrote(payload.get("session_id") or "", item["created_at"]):
-            raise Withdrawn(THEIRS)
+        row = self.store.find_session(payload.get("session_id") or "")
         task = self.runtime.tasks.find(payload.get("task_id") or "")
-        going = {"running", "waiting"} if payload.get("go_on") else {"running"}
         run = self.book.run(item["run_id"]) or {}
-        if (
-            not task
-            or task["status"] not in going
-            or self.store.get(f"stopped:{task['id']}")
-            or self.store.get(f"askedafter:{task['id']}")
-            or (run and self.ended_for(run, task))
-        ):
-            raise Withdrawn(GONE)
+        asked = (payload.get("question") or {}).get("id") or ""
+        states = ("running", "waiting") if payload.get("go_on") else ("running",)
+        why = ""
+        if self.paused():
+            why = PAUSED
+        elif self.owner_wrote(payload.get("session_id") or "", item["created_at"]):
+            why = THEIRS
+        elif not row or not self.open_task(task, states) or (
+            run and task and self.ended_for(run, task)
+        ):  # fmt: skip
+            why = GONE
+        elif self.asks_owner(row, asked):
+            why = ASKING
+        elif "mark" in payload and self.last_message(row) != payload["mark"]:
+            why = MOVED
+        if why:
+            raise Withdrawn(why, f"{why[0].lower()}{why[1:]}" if why != PAUSED else why)
+
+
+def named(texts: Sequence[str]) -> tuple[str, str] | None:
+    """Why a worker waits for the owner when any of these names a step of theirs, and the step."""
+    found = next((step for text in texts if (step := risky.step(text))), "")
+    return (f"{RISKY} (“{found}”)", found) if found else None
 
 
 def stamp(value: str) -> datetime:
@@ -619,9 +694,9 @@ def stamp(value: str) -> datetime:
     return found if found.tzinfo else found.astimezone()
 
 
-def said(steps: list[dict]) -> str:
+def said(given: list[dict]) -> str:
     """ "run the tests and open a PR"."""
-    words = [step["say"] for step in steps]
+    words = [step["say"] for step in given]
     if len(words) <= 1:
         return "".join(words)
     return f"{', '.join(words[:-1])} and {words[-1]}"

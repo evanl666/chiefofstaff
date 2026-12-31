@@ -81,7 +81,7 @@ from chiefofstaff import (
     tools,
     workers,
 )
-from chiefofstaff.autopilot import grammar
+from chiefofstaff.autopilot import followups, grammar, risky, steps
 from chiefofstaff.decisions import Decisions
 from chiefofstaff.limits import MAX_OWNER_TEXT
 from chiefofstaff.runtime import REF_SAID, Runtime
@@ -399,6 +399,15 @@ SCANS = {
     "a worker named as waited for": lambda text: peers.named_as(text, "Build check worker"),
     "what it waits for": workers.waited_for,
     "an Autopilot command": lambda text: grammar.parse(text, MORNING),
+    # A worker's words before Autopilot tells it to go on, and what its task was told.
+    "a step only the owner says go on to": risky.step,
+    "a question to go on": followups.asks_to_go_on,
+    "a step the owner orders": steps.taught,
+    "a step its goal rules out": lambda text: [steps.ruled_out(k, [text]) for k in steps.SAY],
+    "a step its goal rules out, about it": lambda text: [
+        steps.ruled_out(k, [f"Run the tests, open a PR, answer the review {text}"])
+        for k in steps.SAY
+    ],
     "an acknowledgement": tools.acknowledgement,
     "a bare yes to a command waiting": approvals.said_yes,
     "related workers": lambda text: catalog.rank(text, DOCS),
