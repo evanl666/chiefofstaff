@@ -78,8 +78,7 @@ class AskDecision(NestedArguments):
     )
     distinct: bool = Field(
         default=False,
-        description="After ask_decision answered with an open card or an earlier decision: true "
-        "when yours is another question",
+        description="After ask_decision listed open decisions: true when yours is a different one",
     )
     seen_precedents: bool = Field(
         default=False,

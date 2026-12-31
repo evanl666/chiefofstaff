@@ -544,8 +544,9 @@ class Ledger:
                 "UPDATE asks SET text=?, options=? WHERE id=?", (text, given, found["id"])
             )
             now_asked = Ask(text, tuple(options or ()))
-            if compare(now_asked, Ask(found["text"], tuple(json.loads(found["options"] or "[]")))):
-                found["subject_id"] = self.asks_else(found, text)
+            before = Ask(found["text"], tuple(json.loads(found["options"] or "[]")))
+            if verdict := compare(now_asked, before):
+                found["subject_id"] = self.asks_else(found, text, verdict)
             return {**found, "text": text, "options": given}
         anchor = self.anchor(session_id, task_id)
         if not subject and join:
@@ -573,10 +574,11 @@ class Ledger:
         self.changed()
         return self.store.row("SELECT * FROM asks WHERE id=?", (identifier,))
 
-    def asks_else(self, ask: dict, text: str) -> str:
-        """An open ask updated to name something else ("Run `make`?", then "Run `make install`?"):
-        its subject is what it asks now, so its answer is never kept as the first one's. A
-        subject others asked too, or decided already, stays theirs: it gets one of its own."""
+    def asks_else(self, ask: dict, text: str, verdict: Verdict) -> str:
+        """An open ask updated to name more, or something else ("Run `make`?", then "Run `make
+        install`?"): its subject is what it asks now, so its answer is never kept as the first
+        one's. A subject others asked too, or decided already, stays as it is: an ask of
+        something else gets one of its own."""
         subject = self.subject(ask["subject_id"])
         others = self.store.one(
             "SELECT 1 FROM asks WHERE subject_id=? AND id!=?", (ask["subject_id"], ask["id"])
@@ -587,7 +589,7 @@ class Ledger:
                 (clip(text, 300), now(), subject["id"]),
             )
             return subject["id"]
-        return self.split(ask["id"])["id"]
+        return self.split(ask["id"])["id"] if verdict > Verdict.MORE else ask["subject_id"]
 
     def changed(self):
         """An ask filed or settled: a Slack thread it is asked in says so at once

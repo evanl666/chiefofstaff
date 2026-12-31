@@ -674,6 +674,29 @@ async def test_a_question_changed_to_another_is_kept_as_what_it_asks_now(harness
     assert "Asked the owner" in await ask(runtime, sid, NPM, ALLOW)
 
 
+@pytest.mark.parametrize(
+    ("then", "asked_by"),
+    [
+        ("Do I merge PR #12, with its flaky test?", "asked by 2 workers"),
+        ("Do I merge PR #13?", ""),
+    ],
+)
+async def test_a_question_two_workers_ask_changed_by_one_is_theirs_still_or_its_own(
+    harness, then, asked_by
+):
+    runtime = await harness.connect()
+    one = await spawn(runtime, harness.router_id, "Release the API")
+    two = await spawn(runtime, harness.router_id, "Release the site", why_new="parallel")
+    for worker in (one, two):
+        harness.store.set(f"req:{worker['task_id']}", "9001")
+        await call_tool(runtime, "report", worker["session_id"], status="question",
+                        summary="Do I merge PR #12?", options=DO)  # fmt: skip
+    await call_tool(runtime, "report", two["session_id"], status="question", summary=then,
+                    options=DO)  # fmt: skip
+    shared = [s["asked_by"] for s in runtime.snapshot().get("subjects", []) if len(s["asks"]) > 1]
+    assert shared == ([asked_by] if asked_by else [])
+
+
 async def test_the_routers_note_on_another_command_stays_when_one_is_answered(harness):
     """A Router's note that names a worker and its question's options goes with its answer (L5):
     not one that asks about another command among the same options."""
