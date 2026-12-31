@@ -2178,7 +2178,9 @@ its remote elsewhere first, `git config remote.origin.url …`, since 0.1.81; wh
 be told apart, or *Ask first* holds more of it, the whole line shows), then the whole command
 below it, folded when long (*Show all*, kept open as the page draws
 it again). A character that draws nothing or turns text around shows as an escape (`\u202E`; every
-default ignorable one, `\u034F` and the variation selectors among them). Your chat's line names each
+default ignorable one, `\u034F` and the variation selectors among them), and a program's name
+spelled with a letter drawn like another (`ſudo`, with a long s) says what it is read as (since
+0.1.83). Your chat's line names each
 part, as *You allowed once: …* does. A bare yes in that worker's chat (or to it from Home's
 @worker) counts too: a message that is only 允许, 可以, 同意, 好, 好的, 行, yes, y, ok, okay,
 sure, go ahead, allow, allow it or approved (any case, end punctuation aside), while exactly that

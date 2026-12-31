@@ -54,6 +54,7 @@ from .policy import (
     gh_repoint,
     joined_parts,
     line_parts,
+    names_read_as,
     part_moves,
     posted_words,
     run_folder,
@@ -947,6 +948,11 @@ class Approvals:
         target["shown"] = visible(whole)
         if parts := [visible(part) for part in held_parts(held, whole)]:
             target["parts"] = parts
+        # A program's name spelled with a letter drawn like another, and what it is read as.
+        if target["kind"] == "shell" and (named_so := names_read_as(whole)):
+            target["read_as"] = [
+                {"name": visible(name), "read": read} for name, read in named_so.items()
+            ]
         # The words each comment, review or approval in it posts, as posted, what draws nothing as
         # an escape: the card marks where they start and end (Gated.says, RC6-1).
         if says := [visible(words) for words in refusal.says]:

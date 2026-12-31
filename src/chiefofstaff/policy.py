@@ -7333,7 +7333,8 @@ def permission_denial(
         if reason and (reason in ASK_FIRST_PLAIN or reason.startswith(NOT_CHECKED)):
             return plain_said(reason)
         if reason:
-            return None if lifted else asked_first(reason)
+            card = elevated_words(command) if reason == SUDO_REFUSED else ""
+            return None if lifted else asked_first(reason, card)
     return None
 
 
@@ -15480,6 +15481,84 @@ def card_words(reason: str) -> str:
     for worker, owner in CARD_PHRASES:
         words = words.replace(worker, owner)
     return words
+
+
+# What an Ask-first card says a line held as SUDO_REFUSED runs its command with (page QA's HC35-L2
+# on 0.1.81: every such card said sudo, dzdo's and osascript's too). Its words alone: what is held,
+# and as what (Gated.base), is runs_elevated's.
+AS_ROOT = "running a command as root or another user"
+ADMIN_PRIVILEGES = "running a command with administrator privileges, through osascript"
+# The most programs of a line told apart (each reads the line once more).
+MOST_ELEVATORS_NAMED = 3
+
+
+def elevators_named(command: str) -> list[str]:
+    """The programs of runs_elevated a line's text names, however spelled, in order; osascript
+    where it asks for administrator privileges."""
+    text = squashed(command)
+    if "\\" in command:
+        text += " " + squashed(PRINTED_BREAKS.sub(" ", command))
+    admin = ["osascript"] if "osascript" in text and ADMIN_SCRIPT.search(text) else []
+    return list(dict.fromkeys([*ELEVATOR_WORD.findall(text), *admin]))
+
+
+def elevated_words(command: str) -> str:
+    """What a line that runs_elevated holds runs its command with, as its card says it: the one
+    program it names; of a few, each it would be held for with the others' names made `true`;
+    no name where that can't be told."""
+    names = elevators_named(command)
+    if len(names) > MOST_ELEVATORS_NAMED:
+        return AS_ROOT
+    if len(names) > 1:
+        used = []
+        for name in names:
+            alone = command
+            for other in names:
+                if other != name:
+                    alone = re.sub(rf"(?i)(?<![\w.-]){other}(?![\w.-])", "true", alone)
+            if elevators_named(alone) != [name]:
+                return AS_ROOT
+            if runs_elevated(alone):
+                used.append(name)
+        names = used
+    if names == ["sudo"]:
+        return CARD_WORDS[SUDO_REFUSED]
+    if names == ["osascript"]:
+        return ADMIN_PRIVILEGES
+    return f"{AS_ROOT}, with {' and '.join(names)}" if names else AS_ROOT
+
+
+# The letters a font may draw as another than the one the file system finds (APFS_LETTERS, and
+# the Kelvin sign), and a word of a line that may hold one.
+LOOK_ALIKES = re.compile(f"[\u212a{''.join(APFS_LETTERS)}]")
+BARE_WORD = re.compile(r"[^\s'\"`;&|(){}<>$=\\/]+")
+
+
+def names_read_as(command: str) -> dict[str, str]:
+    """The programs a line runs whose name is spelled with such a letter, each as written and as
+    the system finds it (program_of): its card says so, as sudo spelled with the long s (U+017F)
+    draws like "fudo" (page QA's HC38-L1 on 0.1.81). Not a word a line only says (`Straße`)."""
+    if not LOOK_ALIKES.search(command):
+        return {}
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        commands = ()
+    found = [
+        name
+        for words, rest in commands
+        for word in [*words[: max(0, len(words) - len(rest))], *rest[:1]]
+        if "=" not in word and LOOK_ALIKES.search(name := word.rsplit("/", 1)[-1])
+    ]
+    # (Where a runner or a shell it feeds runs it, `npx …`, `echo '…' | sh`: what Ask first holds.)
+    found += [
+        word
+        for word in dict.fromkeys(BARE_WORD.findall(command))
+        if LOOK_ALIKES.search(word)
+        and folded(word) in ELEVATORS | {"osascript"}
+        and not any(word in name for name in found)
+    ]
+    return {word: read for word in found if (read := program_of(word)).isascii()}
 
 
 def floor_said(reason: str, wanted: Iterable[str]) -> str:

@@ -24327,9 +24327,18 @@ async def round_long_command_card(runtime, browser, failures: list[str]):
     await runtime.drafts.resolve(joiner["id"], DraftDecision(action="reject"))
     await settle(runtime)
 
+    # (0.1.83, HC38-L1: a program's name drawn unlike what runs says what it is read as; a card
+    # with none has no such line.)
+    ligature = await raised("\ufb01nd ~ -delete")
+    node = page.locator(f'#needs .card.draft.command[data-id="{ligature["id"]}"]')
+    await expect(node.locator(".read-as")).to_have_text("“\ufb01nd” is read as find.")
+    await runtime.drafts.resolve(ligature["id"], DraftDecision(action="reject"))
+    await settle(runtime)
+
     comment = "gh pr comment 12 --body 'Fixed in 3f2a, thanks.'"
     said = await raised(f"cd api && {comment}")
     node = page.locator(f'#needs .card.draft.command[data-id="{said["id"]}"]')
+    await expect(node.locator(".read-as")).to_have_count(0)
     await expect(node.locator(".needs-ok pre.command")).to_have_text(comment)
     await expect(node.locator("pre.command.whole")).to_contain_text("Fixed in 3f2a, thanks.")
     await expect(node).to_contain_text("posting a comment, reply or review on GitHub as the owner")

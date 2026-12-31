@@ -487,6 +487,74 @@ async def test_a_card_says_each_thing_its_line_holds_once(tmp_path, yolo, comman
     assert card["target"]["what"] == what, card["target"]["what"]
 
 
+AS_ROOT = "running a command as root or another user"
+ADMIN = "running a command with administrator privileges, through osascript"
+
+
+@pytest.mark.parametrize(
+    ("command", "what"),
+    [
+        ("sudo ls /var/root", "running a command with sudo"),
+        ("\u017fudo true", "running a command with sudo"),
+        ("dzdo ls /var/root", f"{AS_ROOT}, with dzdo"),
+        ("/usr/bin/DOAS ls /var/root", f"{AS_ROOT}, with doas"),
+        ("printf 'doas ls /var/root\\n' | bash", f"{AS_ROOT}, with doas"),
+        ("printf 'ls\\npkexec ls /var/root\\n' | sh", f"{AS_ROOT}, with pkexec"),
+        ("systemd-run --uid=0 ls /var/root", f"{AS_ROOT}, with systemd-run"),
+        ("osascript -e 'do shell script \"ls /var/root\" with administrator privileges'", ADMIN),
+        # (What a line only names isn't said to run.)
+        ("doas ls /var/root; echo sudo", f"{AS_ROOT}, with doas"),
+        ("which sudo; dzdo ls /var/root", f"{AS_ROOT}, with dzdo"),
+        ("osascript -e 'do shell script \"cat /etc/pam.d/su\" with administrator privileges'",
+         ADMIN),
+        ("sudo ls /var/root; doas ls /var/root", f"{AS_ROOT}, with sudo and doas"),
+        # (More than it tells apart: none named.)
+        ("su -c ls; doas ls; pkexec ls; run0 ls", AS_ROOT),
+    ],
+)  # fmt: skip
+async def test_a_card_names_what_runs_the_command_as_root(tmp_path, command, what):
+    """HC35-L2: with Ask first, the cards for dzdo, doas fed to a shell and osascript's
+    administrator privileges each said "running a command with sudo". What is held, and as
+    what (Autopilot leaves it to the owner), is as it was."""
+    harness, runtime, worker = await started(tmp_path, yolo=False)
+    said = await asked(runtime, worker, command)
+    assert said and policy.SUDO_REFUSED in said, said
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["target"]["what"] == f"{what} (this worker asks first)", card["target"]["what"]
+    [entry] = entries(runtime, "parked")
+    assert policy.KIND_MACHINE in entry["title"], entry["title"]
+
+
+@pytest.mark.parametrize(
+    ("command", "read"),
+    [
+        ("\u017fudo true", [("\u017fudo", "sudo")]),
+        ("/usr/bin/\u017fudo true", [("\u017fudo", "sudo")]),
+        ("echo '\u017fudo true' | sh", [("\u017fudo", "sudo")]),
+        ("npx \u017fudo true", [("\u017fudo", "sudo")]),
+        ("\ufb01nd . -name x; npx \u017fudo true",
+         [("\ufb01nd", "find"), ("\u017fudo", "sudo")]),
+        ("\u017fu'do' true", [("\u017fudo", "sudo")]),
+        ("sudo true", None),
+        ("SUDO true", None),
+        # (Letters in what a line only says, or in a name nothing reads as another.)
+        ("sudo echo 'Stra\u00dfe \ufb01xed'", None),
+        ("GREETING=Stra\u00dfe sudo true", None),
+        ("sudo caf\u00e9", None),
+    ],
+)  # fmt: skip
+async def test_a_card_says_how_a_look_alike_name_is_read(tmp_path, command, read):
+    """HC38-L1: most fonts draw the long s (U+017F) like an f, so the card of a sudo spelled
+    with it showed "fudo true" under a reason that says sudo."""
+    harness, runtime, worker = await started(tmp_path, yolo=False, autopilot=False)
+    assert await asked(runtime, worker, command)
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    said = card["target"].get("read_as")
+    assert said == (read and [{"name": name, "read": plain} for name, plain in read]), said
+
+
 TOOLS = ("create_pull_request", "add_issue_comment")
 
 
