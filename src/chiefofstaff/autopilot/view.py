@@ -7,6 +7,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from .core import ACTIONS
+from .followups import FOLLOWED
 from .logbook import PARKED, UNDONE, sources_of
 from .summary import ACTION, action_of, still_waits
 
@@ -14,8 +15,8 @@ if TYPE_CHECKING:
     from .core import Autopilot
 
 # Shown as actions (one line each); the rest are states of them, or of the run.
-SHOWN = ("answered", "decided", "allowed", "repeated", "accepted", "released", "nudged", PARKED,
-         "not-done", "stopping", "handed-back")  # fmt: skip
+SHOWN = ("answered", "decided", "allowed", "repeated", "accepted", "released", "nudged",
+         FOLLOWED, PARKED, "not-done", "stopping", "handed-back")  # fmt: skip
 STATES = {"withdrawn": "withdrawn", "undone": "undone", "unknown": "not known whether it went "
           "out", "done": "done", "failed": "failed"}  # fmt: skip
 

@@ -338,7 +338,7 @@ class Answers:
         self.runtime.publish_state()
         target, kind = draft["target"], draft["kind"]
         task = self.task_of(row["id"])
-        reason, verdict, offered = "", judge.Verdict(), []
+        reason, verdict, offered, go_on = "", judge.Verdict(), [], ""
         if kind in PARKED_ONLY:
             reason = "it asks for a sign-in or private values only you can give"
         elif not task:
@@ -347,6 +347,11 @@ class Answers:
             reason = "its worker can't take Autopilot's answer in this turn"
         elif self.runtime.ledger.shared("ask_user", draft["id"], row["id"]):
             reason = SHARED
+        elif why := self.risky_go_on(row, task, target.get("question") or draft["text"]):
+            reason = why  # It asks to go on past a step that needs the owner's OK (F-2).
+        elif go_on := self.go_on_answer(row, task, target.get("question") or draft["text"],
+                                        list(target.get("choices") or [])):  # fmt: skip
+            pass  # It only asks whether to go on, its task open: followed up (followups.py).
         else:
             with suppress(TimeoutError):
                 verdict, offered = await asyncio.wait_for(
@@ -360,6 +365,15 @@ class Answers:
         try:
             if answer.done():
                 return  # The owner answered it first.
+            if go_on and task:
+                if not self.holds(ticket):
+                    self.release_card(row, draft, task, ticket)
+                elif refused := self.follow_up_card(row, draft, answer, task, go_on, ticket):
+                    if refused == STOPPED:
+                        self.release_card(row, draft, task, ticket)
+                    else:
+                        self.park_card(row, draft, answer, task, refused, ticket=ticket)
+                return
             if not reason and task:
                 reason = self.basis_still(task, verdict, offered)
             if not self.holds(ticket):
@@ -794,6 +808,14 @@ class Answers:
             reason = "it is not about a task"
         elif self.runtime.ledger.shared("question", question["id"]):
             reason = SHARED
+        elif question.get("kind") != "blocked" and (why := self.risky_go_on(row, task, text)):
+            reason = why  # It asks to go on past a step that needs the owner's OK (F-2).
+        elif question.get("kind") != "blocked" and (
+            go_on := self.go_on_answer(row, task, text, list(question.get("options") or []))
+        ):
+            # It only asks whether to go on, its task open: followed up (followups.py).
+            await self.follow_up_question(row, task, question, go_on, ticket)
+            return
         else:
             verdict, offered = await self.judged(
                 kind="question", question=text, options=list(question.get("options") or []),
@@ -871,9 +893,11 @@ class Answers:
             raise Later("the owner's work waits for a slot")
 
         def holds():
-            """Stop since its claim withdraws it (Withdrawn); nothing else is done here."""
+            """Stop since its claim withdraws it (Withdrawn), and a follow-up the owner took back
+            or today's credits since (still_followup); nothing else is done here."""
             if not self.ticked or self.book.generation() != item["generation"]:
                 raise Withdrawn("Autopilot was stopped before it went out.")
+            self.still_followup(item)
 
         def still():
             """In the transaction that stores it for the worker (nothing awaited after): still

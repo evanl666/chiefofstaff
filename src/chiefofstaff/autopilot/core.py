@@ -33,6 +33,7 @@ from ..models import AS_SAVED, Settings
 from ..store import now
 from . import grammar, summary
 from .answers import Answers, Later, Withdrawn
+from .followups import FOLLOWED, FollowUps
 from .logbook import (
     DONE,
     ENDED,
@@ -56,7 +57,16 @@ logger = logging.getLogger(__name__)
 # The version of its rules, in each run's row and entries.
 RULES = "p1"
 # What counts as done for the owner (the header's *4 done*): its actions, not its parks.
-ACTIONS = ("answered", "decided", "accepted", "released", "nudged", "picked-folder", "allowed")
+ACTIONS = (
+    "answered",
+    "decided",
+    "accepted",
+    "released",
+    "nudged",
+    "picked-folder",
+    "allowed",
+    FOLLOWED,
+)
 # Said of anything done while the line is unticked.
 OFF_WORDS = "Autopilot is off: tick it in Settings → General first."
 
@@ -67,7 +77,7 @@ class AutopilotLog(BaseModel):
     kind: str = Field(
         default="",
         description="Only these: answered, decided, allowed, accepted, released, nudged, "
-        "parked, not-done, after, started, ended (comma separated)",
+        "followed-up, parked, not-done, after, started, ended (comma separated)",
     )
 
 
@@ -216,7 +226,7 @@ def said_receipts(done: dict) -> str:
     return ", ".join(parts) or "nothing more"
 
 
-class Autopilot(Answers, Results, Permissions):
+class Autopilot(Answers, Results, Permissions, FollowUps):
     """The switch and its runs, the outbox, and the hooks (inert while the line is unticked)."""
 
     def __init__(self, runtime: Runtime):
@@ -782,9 +792,9 @@ class Autopilot(Answers, Results, Permissions):
 
     async def tick(self):
         """Periodic: a run at its end ends; what is queued goes out; questions are judged,
-        results verified, stalled work nudged, commands waiting allowed or left for the owner.
-        Never waits for a judgment, a verification or a delivery: each is a job of its own (one
-        at a time), so no other periodic job waits."""
+        results verified, stalled work nudged, idle workers followed up, commands waiting
+        allowed or left for the owner. Never waits for a judgment, a verification or a delivery:
+        each is a job of its own (one at a time), so no other periodic job waits."""
         if not self.ticked:
             return
         run = self.run()
@@ -798,6 +808,7 @@ class Autopilot(Answers, Results, Permissions):
                 self.runtime.background(self.question_pass())
             await self.check_results()
             await self.check_stalled()
+            await self.check_followups()
             await self.check_commands()
 
     async def question_pass(self):
@@ -826,7 +837,8 @@ class Autopilot(Answers, Results, Permissions):
 
     def handed_back(self, row: dict):
         """The owner wrote to this worker in the page: its turns are theirs again (nothing it
-        does is Autopilot's)."""
+        does is Autopilot's), and what Autopilot queued to follow it up is withdrawn at once."""
+        self.take_followups_back(row)
         carried = self.origins.handed_back(row["id"])
         if not carried or not self.book.exists():
             return
@@ -868,8 +880,10 @@ class Autopilot(Answers, Results, Permissions):
         )
         task = self.runtime.tasks.current(row["id"]) if row["role"] == "worker" else None
         sources = [self.book.entry(entry_id) for entry_id in carried["entries"]]
-        if row["role"] == "worker" and any(s and s["kind"] == "nudged" for s in sources):
-            # A turn it started itself (a nudge): on its credits, on any agent.
+        if row["role"] == "worker" and any(
+            s and s["kind"] in {"nudged", FOLLOWED} for s in sources
+        ):
+            # A turn it started itself (a nudge, a follow-up): on its credits, on any agent.
             moment = datetime.fromisoformat(since).timestamp() if since else 0
             self.charge_later(row["id"], moment)
         found = [source for source in sources if source]
@@ -951,7 +965,7 @@ class Autopilot(Answers, Results, Permissions):
                                                            limit=100000))  # fmt: skip
         done = sum(1 for e in entries if e["kind"] in ACTIONS and e["id"] not in withdrawn)
         left = sum(1 for e in entries if e["kind"] in {PARKED, "not-done"}
-                   or (e["id"] in withdrawn and e["kind"] in summary.GIVEN_BACK))  # fmt: skip
+                   or (e["id"] in withdrawn and summary.gives_back(e)))  # fmt: skip
         return done, left
 
     def paused(self) -> bool:

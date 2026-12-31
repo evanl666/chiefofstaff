@@ -2,7 +2,8 @@
 ends, stored with its message (the same in every tab), drawn by the daily summary's component.
 
 What it did and left, in a few groups (P1: *Done*, *Decided for you*, *Waiting for you*; since
-0.1.80 *Allowed once*: each command it allowed, its worker and why its card asked), one line each
+0.1.80 *Allowed once*: each command it allowed, its worker and why its card asked; since 0.1.81
+*Followed up*: each time it told a worker to go on, with the steps it added), one line each
 with one action, under each answer or acceptance one quiet *then:* line with what its worker did
 next; the credits it spent; one line on how workers ran (as the owner's setting for workers has
 them). A daily summary or a Focus summary due during the run is folded into it:
@@ -14,7 +15,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from . import grammar
-from .logbook import sources_of
+from .followups import FOLLOWED, RULE
+from .logbook import PARKED, sources_of
 
 if TYPE_CHECKING:
     from .core import Autopilot
@@ -24,12 +26,14 @@ GROUPS = (
     ("Done", ("accepted", "released", "nudged")),
     ("Decided for you", ("answered", "decided")),
     ("Allowed once", ("allowed",)),
+    ("Followed up", (FOLLOWED,)),
     ("Waiting for you", ("parked", "not-done")),
 )
 ACTION = {"accepted": "Undo", "decided": "Change", "parked": "Answer", "not-done": "Review"}
 # What a withdrawal gives back to the owner (Logbook.give_back; an Allow once taken back as it
-# stopped: permissions.take_back_oks): their question or card again.
-GIVEN_BACK = ("answered", "decided", "allowed")
+# stopped: permissions.take_back_oks): their question or card again; a follow-up only where it
+# answered one (gives_back).
+GIVEN_BACK = ("answered", "decided", "allowed", FOLLOWED)
 # Rows a group shows before *View all*.
 SHOWN = 3
 
@@ -62,10 +66,22 @@ def window(started: str | None, ended: str | None) -> str:
     return f"{start.strftime('%a')} {shown(start)} \u2013 {end.strftime('%a')} {shown(end)}"
 
 
+def gives_back(entry: dict) -> bool:
+    """Whether its withdrawal gives the owner something back (GIVEN_BACK): a follow-up only
+    where it answered a question or a card of theirs."""
+    if entry["kind"] == FOLLOWED:
+        return not str(entry.get("subject") or "").startswith("task:")
+    return entry["kind"] in GIVEN_BACK
+
+
 def still_waits(autopilot: Autopilot, entry: dict) -> bool:
     """A parked item still waits for the owner (not answered or settled since)."""
     store = autopilot.store
     kind, _, ref = (entry.get("subject") or "").partition(":")
+    if kind == "task" and entry["kind"] == PARKED and (entry.get("why") or {}).get("rule") == RULE:
+        # A task its follow-ups left to the owner: while it is still open.
+        found = store.one("SELECT status FROM tasks WHERE id=?", (ref,))
+        return (found or {}).get("status") in {"running", "waiting"}
     if kind == "card":
         draft = store.one("SELECT session_id, kind, status FROM drafts WHERE id=?", (ref,))
         if not draft:
@@ -119,7 +135,7 @@ def card(autopilot: Autopilot, run: dict) -> tuple[str, dict[str, Any]]:
     for name, kinds in GROUPS:
         rows = []
         for entry in shown:
-            given_back = entry["id"] in withdrawn and entry["kind"] in GIVEN_BACK
+            given_back = entry["id"] in withdrawn and gives_back(entry)
             if entry["id"] in withdrawn and not given_back:
                 continue  # Never went out, nothing of the owner's in it (a note): not done.
             if name == "Waiting for you":

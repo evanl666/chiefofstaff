@@ -9,7 +9,7 @@ and nudges a stalled task once more (B9).
 - **What waited on it** (a task whose dependency needs it accepted) starts, carrying the
   acceptance's origin.
 - **A stalled task** (*No progress*: asked once where it stands, nothing since) is asked once
-  more, then waits.
+  more, then waits; among its follow-ups in a run (followups.py: MOST_PER_TASK).
 
 Each is one transaction: the change, its entry, and what to do after it in the outbox."""
 
@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING
 from ..digest import stalled
 from ..workspaces import checkout_git
 from . import verify
+from .followups import MOST_PER_TASK
 from .logbook import UNDONE
 
 if TYPE_CHECKING:
@@ -282,6 +283,8 @@ class Results:
             asked = self.store.get(f"stallnudge:{task['id']}") or ""
             if self.store.get(f"autopilot:nudged:{task['id']}"):
                 continue  # Once: then it waits for the owner.
+            if self.ended_for(run, task) or len(self.followed(run, task["id"])) >= MOST_PER_TASK:
+                continue  # Followed up as often as it is in a run (followups.py).
             text = (
                 f"Autopilot asks again, for the owner (they are away), where task {task['id']} "
                 f"“{task['title']}” stands: nothing has happened on it since it was asked. Go on "
