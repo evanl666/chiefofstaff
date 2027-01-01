@@ -261,3 +261,89 @@ def test_an_address_the_line_gives_is_rewritten_too(app):
                  f"git remote add up {APP} && git push up HEAD:main"):  # fmt: skip
         assert floor(line, app, repos=("acme/app",)), line
         assert floor(line, app, repos=("acme/web",)) is None, line
+
+
+# What leaves the folder on another branch before `git push … HEAD`, and the branch it is then on
+# by real git (run below, where it can be): a worker on a branch its push may force.
+MOVES = [
+    ("git rebase feature/x main", "main"),
+    ("git rebase --onto chief/y feature/x main", "main"),
+    ("git rebase --onto=chief/y -q feature/x main", "main"),
+    ("git rebase -qx true feature/x main", "main"),
+    ("git rebase --root main", "main"),
+    ("git rebase --strategy-o ours feature/x main", "main"),
+    ("git -c alias.r='rebase feature/x' r main", "main"),
+    ("git rb feature/x main", "main"),  # (The folder's alias.)
+    ("git stash branch main2", "main2"),
+    ("git bisect reset main", "main"),
+    ("git checkout -B main", "main"),
+    ("git checkout -qB main feature/x", "main"),
+    ("git switch -C main", "main"),
+    ("git switch --force-c main", "main"),
+    ("git checkout --orphan main2", "main2"),
+    ("git symbolic-ref HEAD refs/heads/main", "main"),
+    ("git branch -fm main2", "main2"),
+    ("git branch -qM main", "main"),
+    ("git checkout -qt origin/main2", "main2"),
+    ("git checkout --track=direct origin/main2", "main2"),
+    ("git worktree add -q tree main && cd tree", "main"),
+    ("git worktree add -qB main2 tree && cd tree", "main2"),
+    ("git worktree add -q ./main3 && cd main3", "main3"),
+]
+STAYS = [
+    "git rebase main", "git rebase origin/main", "git rebase --onto feature/x main",
+    "git rebase main {own}", "git rebase --root {own}",
+    "git pull --rebase origin main", "git stash && git rebase main && git stash pop",
+    "git stash branch {own}", "git branch -f main2 main", "git merge main", "git cherry-pick main",
+]  # fmt: skip
+
+
+@pytest.fixture
+def moving(app):
+    """The worker's checkout on chief/x, with a stash, a bisect's log and folders there for a
+    worktree, its remote's branches known."""
+    for folder in ("tree", "main3"):
+        (app / folder).mkdir()
+    git(app, "config", "alias.rb", "rebase")
+    git(app, "update-ref", "refs/remotes/origin/main2", "HEAD")
+    git(app, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    (app / "a.txt").write_text("mine")
+    git(app, "add", "a.txt")
+    git(app, "stash")
+    git(app, "bisect", "start")
+    return app
+
+
+@pytest.mark.parametrize(("line", "branch"), MOVES)
+def test_a_command_that_leaves_another_branch_checked_out_is_a_switch(line, branch, moving):
+    """`git rebase feature/x main && git push --force origin HEAD` forced main with no card: from
+    the worker's own branch, or by what the owner allowed for another."""
+    ways = [(("chief/x",), frozenset()),
+            ((), frozenset({("force-push", "acme/app:chief/x")}))]  # fmt: skip
+    facts = {"acme/app": {"private": False, "default": "main", "branches": ["main", "chief/x"]}}
+    row = {"role": "worker", "slack": 0, "cwd": str(moving)}
+    for own, oks in ways:
+        request = SimpleNamespace(
+            kind="shell", full_command_text=f"{line} && git push --force origin HEAD"
+        )
+        found = policy.floor_denial(row, request, own, facts=facts, oks=oks)
+        assert isinstance(found, policy.Gated), (line, own)
+    if branch == "main":
+        assert floor(f"{line} && git push origin HEAD", moving), "nor pushed on, unforced"
+    done = subprocess.run(
+        ["/bin/sh", "-c", f"{line} >/dev/null 2>&1; git symbolic-ref --short HEAD"],
+        cwd=moving, capture_output=True, text=True,
+    )  # fmt: skip
+    assert done.stdout.strip() == branch, "real git"
+
+
+@pytest.mark.parametrize("line", STAYS)
+def test_one_that_stays_on_the_workers_branch_leaves_its_push_as_it_was(line, moving):
+    line = line.format(own="chief/x")
+    for push in ("git push --force-with-lease origin HEAD", "git push -f", "git push origin HEAD"):
+        assert floor(f"{line} && {push}", moving) is None, (line, push)
+    # (A force push after these waits since 0.1.77: a command that may point git elsewhere.)
+    for other in ("git rebase -i --exec true main", "git bisect reset", "git bisect start",
+                  "git worktree add ../beside main",
+                  "git worktree add --detach tree main"):  # fmt: skip
+        assert floor(f"{other} && git push origin HEAD", moving) is None, other

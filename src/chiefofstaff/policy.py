@@ -2242,7 +2242,7 @@ def switch_of(arguments: list[str]) -> tuple[str, str] | None:
         return None  # Files restored (from that commit): no switch.
     if not named:
         return None
-    if {"-t", "--track"} & set(options) and "/" in named[0]:
+    if any(TRACKS.fullmatch(word) for word in options) and "/" in named[0]:
         return ("to", named[0].split("/", 1)[1])  # A branch made after the remote's.
     flags = [word for word in options if word.startswith("-")]
     if (
@@ -2262,6 +2262,7 @@ SWITCH_FLAGS = frozenset(
      "--ignore-other-worktrees", "--discard-changes", "--overwrite-ignore",
      "--no-overwrite-ignore"}
 )  # fmt: skip
+TRACKS = re.compile(r"-[a-zA-Z]*t[a-zA-Z]*|--track(?:=.*)?")
 # A branch's name as a switch is read for (plain: no variable, glob, `~`, `^`, `:` or `@{`).
 BRANCH_NAME = re.compile(r"(?!-)[A-Za-z0-9._/+-]+")
 
@@ -2271,7 +2272,7 @@ def renamed_or_made(arguments: list[str]) -> tuple[str, str] | None:
     switching to it; ("renamed", name) may rename the checkout's own branch to `name`."""
     rest = arguments[1:]
     named = [word for word in rest if not word.startswith("-")]
-    if {"-m", "-M", "--move"} & set(rest):
+    if any(MOVES.fullmatch(word) for word in rest):
         return ("renamed", named[-1]) if named else None
     listing = {"-d", "-D", "--delete", "-c", "-C", "--copy", "--list", "-l", "-a", "-r",
                "--all", "--remotes", "--show-current", "-v", "-vv", "--merged", "--no-merged",
@@ -2280,6 +2281,63 @@ def renamed_or_made(arguments: list[str]) -> tuple[str, str] | None:
     if listing & {word.partition("=")[0] for word in rest} or not named:
         return None
     return ("made", named[0])
+
+
+MOVES = re.compile(r"-[a-zA-Z]*[mM][a-zA-Z]*|--move")
+# git's other commands that may leave a checkout on another branch (moved_to): the options of each
+# that take the next word.
+REBASE_VALUED = ("--onto", "--strategy", "--strategy-option", "--exec", "--empty", "--whitespace")
+WORKTREE_VALUED = ("--reason",)
+
+
+def moved_to(arguments: list[str]) -> tuple[str, str] | None:
+    """What git's other commands that move HEAD do to the checkout's branch, as switch_of says it:
+    the branch a rebase names after its upstream (`git rebase main x`, `--onto a b x`, `--root
+    x`), which git checks out first; the one `git stash branch` makes; the commit `git bisect
+    reset` is given (none: where it was). Else None: a pull, an `am`, a rebase of the branch it is
+    on, a bisect's own checkouts (of a commit: no branch)."""
+    command, rest = arguments[0], arguments[1:]
+    if command == "rebase":
+        named = words_named(rest, REBASE_VALUED, "sXxC")[0 if "--root" in rest else 1 :]
+        return switch_of(["checkout", named[0]]) if named else None
+    if command == "stash" and rest[:1] == ["branch"]:
+        return ("new", rest[1]) if len(rest) > 1 else None
+    if command == "bisect" and rest[:1] == ["reset"] and len(rest) > 1:
+        return switch_of(["checkout", rest[1]])
+    return None
+
+
+def words_named(words: list[str], valued: Sequence[str], letters: str) -> list[str]:
+    """A git command's words that are no option nor one's value: the next word's for a long
+    option of `valued` and for one of `letters` at the end of short ones (`-qx make`)."""
+    found, skip = [], False
+    for at, word in enumerate(words):
+        if skip:
+            skip = False
+        elif word == "--":
+            return found + list(words[at + 1 :])
+        elif word[:2] == "--":
+            skip = word in valued
+        elif word[:1] == "-" and len(word) > 1:
+            first = next((n for n, letter in enumerate(word) if letter in letters), 0)
+            skip = first == len(word) - 1
+        else:
+            found.append(word)
+    return found
+
+
+def tree_added(arguments: list[str]) -> tuple[str, str] | None:
+    """The folder and the branch of a `git worktree add` ("" for none named: `--detach`); None for
+    git's other commands."""
+    if arguments[:2] != ["worktree", "add"]:
+        return None
+    named = words_named(arguments[2:], WORKTREE_VALUED, "bB")
+    if not named:
+        return None
+    for at, word in enumerate(arguments[2:-1], 3):
+        if re.fullmatch(r"-[a-zA-Z]*[bB]", word):
+            return named[0], arguments[at]
+    return named[0], named[1] if len(named) > 1 else named[0].rstrip("/").rsplit("/", 1)[-1]
 
 
 def pointed(arguments: list[str]) -> tuple[str, str] | None:
@@ -2653,6 +2711,8 @@ class Tally:
     # upstreams_set), delete or rename a branch a checkout then names (Push.bare_check).
     config_set: bool = False
     upstreams_set: bool = False
+    # Worktrees the line adds (`git worktree add`): each one's folder, and the branches it is on.
+    trees: dict[str, set[str]] = field(default_factory=dict)
     unbranched: bool = False
     # What the aliases git's configuration has that switch run, by folder and name (judged).
     aliases: dict[tuple[str, str], tuple | None] = field(default_factory=dict)
@@ -3638,7 +3698,7 @@ def read_git(
         git.moved = True  # (`env -C DIR git push origin "$(…)"`: that runs in the shell's folder.)
     git = aliases_run(git, index, line)
     fed = feeds == "*" or bool(feeds and any(feeds in word for word in words[1:]))
-    if fed and git.rest[0] in SWITCHING:
+    if fed and (git.rest[0] in SWITCHING | {"rebase"} or git.rest[:2] == ["stash", "branch"]):
         record_switch(git, index, line, ("unknown", ""))
         return
     if git.rest[0] == "config":
@@ -3736,6 +3796,9 @@ def placed_bare(push: Push, index: int, line: Line) -> Push:
             names = other.prior_also | other.also | ({other.new} if other.new else set())
             push.bare_also |= names
             push.unknown = push.unknown or other.unknown or other.prior_unknown
+    # (A worktree the line adds where a folder is already: git there, asked now, is the one
+    # around it.)
+    push.bare_also |= line.tally.trees.get(push.bare_in, set())
     if UNSETTLED.search(push.bare_in):
         push.unknown = True  # A folder not known (LOST): a switch "there" may be elsewhere.
     elif made := line.switched.get(push.bare_in):
@@ -3766,11 +3829,12 @@ SWITCHING = frozenset({"checkout", "switch", "branch", "symbolic-ref"})
 
 
 def record_switch(git: Git, index: int, line: Line, what: tuple[str, str] | None = None) -> None:
-    """What a `git checkout`, `git switch`, `git branch` or `git symbolic-ref HEAD` does to its
-    folder's branch (`what`, when told), for a bare push later in the line: a branch made and
-    switched to, or one switched to (a checkout's, if git has it), counts only when every join
-    from there is `&&` (it may have failed, and the line gone on: `;`, `||`, a new line); kept
-    as 0.1.45 read it too (Line.switched_old). One in a line a command runs, or in the
+    """What a `git checkout`, `git switch`, `git branch`, `git symbolic-ref HEAD` or another that
+    moves HEAD (moved_to) does to its folder's branch (`what`, when told), for a bare push later
+    in the line: a branch made and switched to, or one switched to (a checkout's, if git has it),
+    counts only when every join from there is `&&` (it may have failed, and the line gone on:
+    `;`, `||`, a new line); kept as 0.1.45 read it too (Line.switched_old). One in a line a
+    command runs, or in the
     background, may have gone anywhere before any push: Tally.aside."""
     if what is not None:
         pass
@@ -3780,8 +3844,11 @@ def record_switch(git: Git, index: int, line: Line, what: tuple[str, str] | None
         what = renamed_or_made(git.rest)
     elif git.rest[0] == "symbolic-ref":
         what = pointed(git.rest)
-    else:
+    elif tree := tree_added(git.rest):  # (Another folder's: placed_bare.)
+        line.tally.trees.setdefault(expanded(git.folder, tree[0], True), set()).add(tree[1])
         return
+    else:
+        what = moved_to(git.rest)
     if what is None:
         return
     kind, name = what
@@ -3932,12 +3999,12 @@ def alias_may_push(text: str) -> bool:
     return git is None or git.rest[0] not in GIT_COMMANDS
 
 
-def alias_switches_to(text: str) -> bool:
+def alias_switches_to(text: str, commands: frozenset[str] | None = None) -> bool:
     """Whether an alias of this text (that runs git's own command) switches branches or sets
-    configuration (EXPANDED)."""
+    configuration (EXPANDED, or `commands`)."""
     words = alias_words(text) if len(text) <= MOST_VALUE else None
     git = git_command(["git", *words], {}, "") if words else None
-    return git is not None and git.rest[0] in EXPANDED
+    return git is not None and git.rest[0] in (commands or EXPANDED)
 
 
 def squashed(command: str) -> str:
@@ -5114,7 +5181,8 @@ def pushing_of(entries: list[tuple[str, str | None]] | None) -> Pushing:
         if value is None or text.startswith("!"):
             pushing.pushers.add(name)
         shell = text.startswith("!")
-        if any(word in text for word in EXPANDED) if shell else alias_switches_to(value or ""):
+        words = alias_switches_to(value or "", MOVES_HEAD) if not shell else None
+        if any(word in text for word in EXPANDED) if shell else words:
             pushing.switchers.add(name)
     pushing.unknown = (
         pushing.unknown or pushing.mode == "?" or len(pushing.refspecs) > MOST_BRANCHES
@@ -5344,6 +5412,8 @@ def followed(git: Git, settings: Pushing) -> tuple[str, Git]:
 # (read as the line's own: alias_switches); a shell's alias that says one may.
 EXPANDED = frozenset({"checkout", "switch", "branch", "symbolic-ref", "update-ref", "config",
                       "worktree"})  # fmt: skip
+# And those of an alias of git's own that may leave another branch checked out (moved_to).
+MOVES_HEAD = EXPANDED | {"rebase", "stash", "bisect"}
 
 
 def alias_switches(found: tuple[Push, ...], cwd: str) -> dict[tuple[str, str], tuple | None]:
@@ -5362,7 +5432,7 @@ def alias_switches(found: tuple[Push, ...], cwd: str) -> dict[tuple[str, str], t
             words: tuple | None = None
         else:
             kind, final = followed(git, settings)
-            if kind == "none" or (kind == "git" and final.rest[0] not in EXPANDED):
+            if kind == "none" or (kind == "git" and final.rest[0] not in MOVES_HEAD):
                 continue
             if kind == "shell":
                 name = final.rest[0].lower()
