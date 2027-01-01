@@ -1478,3 +1478,245 @@ async def test_change_puts_its_decision_to_the_owner_who_then_decides(harness):
     assert changed["of"] == decided["id"]
     with pytest.raises(ValueError, match="changed it already"):
         runtime.autopilot.change(decided["id"])
+
+
+# 0.1.83, the second review: an answer stored for its worker and not sent to it yet.
+
+
+async def no_slot(harness, monkeypatch, decide: bool = False):
+    """Answered (or its decision card decided), the message stored for a worker that waits for a
+    worker slot: not sent."""
+    runtime = harness.runtime
+    await on(runtime)
+    made = await worker(runtime, harness.router_id)
+    session, full = made["session_id"], {"is": True}
+    owner = await said_in_page(runtime, session, "Name it sessions_v1.")
+    running = runtime.workers.running
+    if not decide:
+        await call_tool(
+            runtime, "report", session, status="question", task_id=made["task_id"],
+            summary="What should the table be called?", why="The migration names it.",
+            options=["sessions_v1", "sessions_v2"], next="I write the migration.",
+        )  # fmt: skip
+        for _ in range(5):
+            await settle(runtime)
+            if harness.store.session(harness.router_id)["status"] != "working":
+                break
+            harness.session(harness.router_id).emit("session.idle")
+    else:
+        await call_tool(runtime, "ask_decision", session, question="What is the table called?",
+                        options=[{"choice": "sessions_v1", "effect": "a"},
+                                 {"choice": "sessions_v2", "effect": "b"}])  # fmt: skip
+    asked_first = next(iter(questions(harness)), "")
+    before = runtime.asks.owner_question(asked_first) if asked_first else None
+    harness.session(session).emit("session.idle")  # (Not settle: it would wait for the judge.)
+    await until(lambda: not runtime.states[session].busy)
+    monkeypatch.setattr(runtime.workers, "running", lambda: 99 if full["is"] else running())
+    if not decide:
+        await settle(runtime)
+        await asyncio.wait_for(runtime.autopilot.tick(), 5)
+    await judge_proposes(harness, answer="sessions_v1", basis=[cite(owner, "Name it sessions_v1")])
+    await until(lambda: entries(runtime, "decided" if decide else "answered"))
+    await settle(runtime)
+    assert runtime.delivery.has_unsent(session), "stored for it"
+    assert autopilots(harness, session) == [], "not sent"
+    return runtime, made, full, before
+
+
+def autopilots(harness, session: str) -> list[str]:
+    return [text for text in harness.session(session).sent if 'type="autopilot"' in text]
+
+
+async def slot_free(runtime, full):
+    full["is"] = False
+    await runtime.workers.pump()
+    await settle(runtime)
+
+
+NEVER_GOES = ["stopped", "its run ended", "its time passed", "unticked", "its project left out",
+              "its task stopped", "the owner wrote to the Router"]  # fmt: skip
+
+
+async def moved(runtime, made, how: str):
+    ap = runtime.autopilot
+    if how == "stopped":
+        await ap.stop(by="you", why="you pressed Stop")
+    elif how == "its run ended":
+        await ap.end(ap.run(), by="time", at_its_time=True)
+    elif how == "its time passed":
+        ap.book.move_run(ap.run()["id"], "on", until="2026-01-01T00:00:00+00:00")
+    elif how == "unticked":
+        old = runtime.store.settings()
+        new = old.model_copy(update={"autopilot": False})
+        runtime.store.save_settings(new)
+        ap.ticked = False  # (As the hooks read it, whatever Settings did of the run.)
+    elif how == "its project left out":
+        settings = runtime.store.settings().model_copy(update={"autopilot_repos": ["acme/web"]})
+        runtime.store.save_settings(settings)
+    elif how == "its task stopped":
+        runtime.store.set(f"stopped:{made['task_id']}", "you")
+    else:
+        await said_in_page(runtime, runtime.router_id(), "Don't name the table yet.")
+    await settle(runtime)
+
+
+@pytest.mark.parametrize("how", NEVER_GOES)
+async def test_an_answer_stored_and_not_sent_never_goes_past_stop(harness, monkeypatch, how):
+    """Since 0.1.80: one stored for a worker without a free slot went out after Stop, after the
+    run's end and with Autopilot unticked. Its question is the owner's again as it was: its
+    reason, its options, what comes next; not judged again."""
+    await harness.connect()
+    runtime, made, full, before = await no_slot(harness, monkeypatch)
+    session = made["session_id"]
+    assert questions(harness) == [], "it left Needs you as the answer was stored"
+    await moved(runtime, made, how)
+    await slot_free(runtime, full)
+    assert autopilots(harness, session) == []
+    assert not runtime.delivery.has_unsent(session), "nor with its next message"
+    assert runtime.asks.owner_question(before["id"]) == before, "as it was"
+    assert runtime.tasks.get(made["task_id"])["status"] == "waiting"
+    assert runtime.autopilot.origins.of(session) is None
+    [ask] = asks_of(harness, "question", before["id"])
+    assert (ask["status"], ask["answer"]) == ("open", "")
+    [withdrawn] = [e for e in entries(runtime, "withdrawn") if e["task_id"] == made["task_id"]]
+    assert withdrawn["why"]["reason"]
+    asked_judge = len(harness.store.keys("judge:"))
+    runtime.autopilot.ticked = True
+    if runtime.autopilot.run() is None:
+        await on(runtime)
+    await runtime.autopilot.check_questions()
+    assert len(harness.store.keys("judge:")) == asked_judge and not judging(harness)
+
+
+async def test_an_answer_stored_goes_once_a_slot_is_free(harness, monkeypatch):
+    """The other side: nothing changed meanwhile."""
+    await harness.connect()
+    runtime, made, full, _ = await no_slot(harness, monkeypatch)
+    await slot_free(runtime, full)
+    [sent] = autopilots(harness, made["session_id"])
+    assert "sessions_v1" in sent and questions(harness) == []
+
+
+@pytest.mark.parametrize("decide", [False, True])
+@pytest.mark.parametrize("road", ["page", "phone", "router"])
+async def test_a_worker_never_gets_both_answers(harness, monkeypatch, decide, road):
+    """Autopilot's answer stored for it, the owner answers it themselves, by any road (the Router
+    passing it on too): it reads theirs alone, as the answer to what it asked."""
+    await harness.connect()
+    runtime, made, full, _ = await no_slot(harness, monkeypatch, decide=decide)
+    session = made["session_id"]
+    full["is"] = False  # (Theirs takes a slot at once.)
+    if road == "router":
+        result = await call_tool(runtime, "message_session", harness.router_id, session_id=session,
+                                 text="The owner says: call it sessions_v2.")  # fmt: skip
+        assert result.result_type != "failure", result.text_result_for_llm
+    else:
+        with ingress.through(ingress.PAGE if road == "page" else "slack"):
+            await runtime.owner_send(session, "Call it sessions_v2.")
+    await slot_free(runtime, full)
+    told = "\n".join(harness.session(session).sent[1:])
+    assert "sessions_v2" in told and autopilots(harness, session) == []
+    if road != "router":
+        assert questions(harness) == [], "theirs is the answer"
+        assert not [d for d in harness.store.drafts("pending") if d["kind"] == "decision"]
+
+
+@pytest.mark.parametrize("how", ["stopped", "its time passed", "changed"])
+async def test_a_decision_stored_and_not_sent_is_the_owners_again(harness, monkeypatch, how):
+    """Its card said decided, and the decision stayed in force, though no worker heard of it: a
+    message stored counted as one sent. Changed by the owner meanwhile, it gets theirs alone."""
+    from chiefofstaff.models import DraftDecision
+
+    await harness.connect()
+    runtime, made, full, _ = await no_slot(harness, monkeypatch, decide=True)
+    session = made["session_id"]
+    [decided] = entries(runtime, "decided")
+    [card] = [d for d in harness.store.drafts("answered") if d["kind"] == "decision"]
+    if how == "changed":
+        change = runtime.autopilot.change(decided["id"])
+        await slot_free(runtime, full)
+        assert autopilots(harness, session) == [], "not while they change it"
+        with ingress.through(ingress.PAGE):
+            await runtime.drafts.resolve(
+                change["id"], DraftDecision(action="answer", text="sessions_v2")
+            )
+        await settle(runtime)
+        assert autopilots(harness, session) == []
+        assert "The owner decided: sessions_v2" in harness.session(session).sent[-1]
+        return
+    await moved(runtime, made, how)
+    await slot_free(runtime, full)
+    assert autopilots(harness, session) == []
+    assert harness.store.draft(card["id"])["status"] == "pending", "the owner's card again"
+    [kept] = runtime.autopilot.book.decisions(task_id=made["task_id"])
+    assert kept["status"] == "withdrawn", "never in force"
+    assert runtime.tasks.get(made["task_id"])["status"] == "waiting"
+    [ask] = asks_of(harness, "decision", card["id"])
+    assert ask["status"] == "open"
+
+
+async def test_a_decision_one_worker_was_told_stays_in_force(harness, monkeypatch):
+    """One of two that asked was sent it, the other's is stored: Stop takes the other's back, and
+    the decision stands for the first."""
+    await harness.connect()
+    runtime, made, full, _ = await no_slot(harness, monkeypatch, decide=True)
+    book, session = runtime.autopilot.book, made["session_id"]
+    [(item, _)] = book.stored_unsent()
+    with harness.store.transaction():
+        other = book.queue(item["run_id"], item["entry"], "worker",
+                           {**item["payload"], "session_id": harness.router_id},
+                           book.generation())  # fmt: skip
+    book.claim(other)
+    sent = harness.store.add_message(harness.router_id, "notice", "x", {"outbox": other})
+    harness.store.set(f"sent:{harness.router_id}", str(sent["id"]))
+    book.stored(other, sent["id"])
+    book.finish(other, "done")
+    await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    await slot_free(runtime, full)
+    assert autopilots(harness, session) == []
+    [kept] = book.decisions(task_id=made["task_id"])
+    assert kept["status"] == "active"
+
+
+@pytest.mark.parametrize("decide", [False, True])
+async def test_a_downgrade_gives_back_what_a_stored_answer_was_for(harness, monkeypatch, decide):
+    """The older version must find the question, or the card, not a worker that waits for an
+    answer nobody gives."""
+    from chiefofstaff.autopilot.downgrade import prepare_downgrade
+
+    await harness.connect()
+    runtime, made, _, before = await no_slot(harness, monkeypatch, decide=decide)
+    prepare_downgrade(harness.store)
+    assert not runtime.delivery.has_unsent(made["session_id"])
+    if decide:
+        assert [d["status"] for d in harness.store.drafts() if d["kind"] == "decision"] == [
+            "pending"
+        ]
+    else:
+        assert runtime.asks.owner_question(before["id"]) == before
+    assert runtime.autopilot.book.outbox("queued", "claimed") == []
+
+
+async def test_an_answer_waits_while_the_router_hears_the_owner(harness, monkeypatch):
+    """N3: one queued goes once the Router's turn on the owner's message is over, read again."""
+    runtime = await harness.connect()
+    made, _, owner = await reported(harness)
+    session, router = made["session_id"], harness.session(harness.router_id)
+    with monkeypatch.context() as held:
+        slot_wanted(runtime, held)
+        tick = asyncio.ensure_future(runtime.autopilot.tick())
+        await judge_proposes(
+            harness, answer="sessions_v1", basis=[cite(owner, "Name it sessions_v1")]
+        )
+        await asyncio.wait_for(tick, 5)
+        await until(lambda: entries(runtime, "answered"))
+        await settle(runtime)
+    await said_in_page(runtime, harness.router_id, "How is the table coming along?")
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert autopilots(harness, session) == [], "the Router is still on it"
+    router.emit("session.idle")
+    await settle(runtime)
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert len(autopilots(harness, session)) == 1

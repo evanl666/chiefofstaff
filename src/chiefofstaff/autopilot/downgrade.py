@@ -25,7 +25,7 @@ from __future__ import annotations
 import json
 
 from ..store import Store, now
-from .logbook import ENDED, ON, RESTARTED, STOPPING, WITHDRAWN, Logbook
+from .logbook import ENDED, ON, RESTARTED, STOPPING, Logbook
 from .origin import STICKY, TAG, TURN, merged
 from .permissions import take_back_oks
 
@@ -34,43 +34,15 @@ WHY = "before a downgrade"
 
 def withdraw_unsent(store: Store, book: Logbook, why: str) -> list[str]:
     """Autopilot's prompts stored and not yet transmitted (after their session's `sent:` mark):
-    their prompts removed, each with a `withdrawn` entry. Returns the tasks they were for."""
+    their prompts removed, each with a `withdrawn` entry, what they answered the owner's again.
+    Returns the tasks they were for."""
     tasks: list[str] = []
-    rows = store.all(
-        "SELECT id, entry, run_id, message_id FROM autopilot_outbox WHERE message_id IS NOT NULL "
-        "AND state!=? ORDER BY created_at, rowid",
-        (WITHDRAWN,),
-    )
-    for item in rows:
-        message = store.one("SELECT * FROM messages WHERE id=?", (item["message_id"],))
-        if not message:
-            continue
-        meta = store.message(message["id"])["meta"]
-        sent = int(store.get(f"sent:{message['session_id']}") or 0)
-        if "prompt" not in meta or message["id"] <= sent:
-            continue
+    for item, message in book.stored_unsent():
+        action = book.entry(item["entry"]) or {}
         with store.transaction():
-            store.update_message_meta(
-                message["id"],
-                {**{k: v for k, v in meta.items() if k != "prompt"}, "withdrawn": True},
-            )
-            store.execute(
-                "UPDATE autopilot_outbox SET state=?, outcome=?, ended_at=? WHERE id=?",
-                (WITHDRAWN, f"Withdrawn {why}.", now(), item["id"]),
-            )
-            action = book.entry(item["entry"]) or {}
-            book.append(
-                item["run_id"],
-                WITHDRAWN,
-                f"Withdrawn {why}: {action.get('title') or 'a message'}",
-                state=WITHDRAWN,
-                of=item["entry"],
-                subject=action.get("subject") or "",
-                task_id=action.get("task_id") or "",
-                why={"rule": "stopped", "reason": f"Not delivered yet, {why}."},
-                payload={"item": item["id"], "message": message["id"]},
-            )
-        if task_id := (meta.get("task_id") or action.get("task_id") or ""):
+            book.unsend(item, message, f"Not delivered yet, {why}.", RESTARTED,
+                        said=f"Withdrawn {why}")  # fmt: skip
+        if task_id := (message["meta"].get("task_id") or action.get("task_id") or ""):
             tasks.append(task_id)
     return list(dict.fromkeys(tasks))
 
@@ -208,6 +180,7 @@ def prepare_downgrade(store: Store) -> list[str]:
         said.append("Stopped Autopilot.")
     # Of a run that had ended already, too: nothing stays queued for another version to send.
     book.withdraw(f"Stopped {WHY}.")
+    book.told(WHY)
     if taken := take_back_oks(store, book):
         count = len(taken)
         said.append(

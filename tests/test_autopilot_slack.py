@@ -25,6 +25,7 @@ from test_autopilot_answers import on, said_in_page
 from test_slack_threads import FAKE, OWNER, World, make_world
 from test_web import ORIGIN, app_client, sign_in  # noqa: F401  (app_client: a fixture)
 
+from chiefofstaff import ingress
 from chiefofstaff.autopilot import consent
 from chiefofstaff.autopilot.addressed import addressed
 from chiefofstaff.autopilot.replies import fold
@@ -145,6 +146,8 @@ async def passed_on(world: World, words: str, key: str = ""):
                     session_id=slack_session(world),
                     text=f"About the team changes. The owner: {{owner:{ref}}}",
                     **({"follow": [key]} if key else {}))  # fmt: skip
+    world.harness.session(world.router).emit("session.idle")  # Its turn on it is over.
+    await settle(world.runtime)
 
 
 async def test_a_dm_reply_goes_out_two_minutes_later_marked_as_automatic(world, monkeypatch):
@@ -427,6 +430,8 @@ async def test_a_worker_with_slack_access_replies_in_its_scope(world, monkeypatc
     await said_in_page(world.runtime, world.router, "Tell Alice the nightly export is fixed now")
     answer = f"Answer Alice. The owner: {{owner:{last_ref(world)}}}"
     worker = await world.spawn(ask, title="Check the nightly export", instructions=answer)
+    world.harness.session(world.router).emit("session.idle")  # Its turn on it is over.
+    await settle(world.runtime)
     # What the owner types in its chat is said for no conversation in particular: not its own.
     await said_in_page(world.runtime, worker["session_id"], "Tell Alice the import is fixed now")
     said = await reply(world, ask, "The import is fixed now.", session=worker["session_id"])
@@ -592,6 +597,8 @@ async def test_the_router_binds_the_owners_words_by_the_conversations_key(world,
                     session_id=slack_session(world),
                     text=f"Answer Alice in slack:{ALICE_DM}. The owner: "
                     f"{{owner:{last_ref(world)}}}")  # fmt: skip
+    world.harness.session(world.router).emit("session.idle")
+    await settle(world.runtime)
     assert QUEUED in await reply(world, alice, "The nightly export is fixed now.")
     await due(world, monkeypatch)
     assert posted(world, ALICE_DM) == ["The nightly export is fixed now." + ROBOT]
@@ -989,6 +996,8 @@ async def told_router(world: World, words: str, *, turn: bool = True, text: str 
     await call_tool(world.runtime, "message_session", world.router,
                     session_id=session or slack_session(world), text=said,
                     **({"follow": [key]} if key else {}))  # fmt: skip
+    router.emit("session.idle")
+    await settle(world.runtime)
 
 
 async def test_the_routers_own_words_carry_the_owners_message_to_that_dm(world, monkeypatch):
@@ -2245,3 +2254,81 @@ async def test_only_the_message_itself_says_a_reply_went_out(wired, monkeypatch,
             assert "again" not in kept["outcome"], "nothing asks for a second send"
         mcp.meets = None
         await world.runtime.drafts.check_uncertain()
+
+
+# N3: the owner tells the main chat not to, while a reply waits.
+
+
+def routers_turn_ends(world: World):
+    router = world.harness.session(world.router)
+    router.emit("user.message", content=router.raw_sent[-1])
+    router.emit("session.idle")
+
+
+async def test_a_reply_waits_until_the_router_heard_the_owner(world, monkeypatch):
+    """N3: "don't" in the main chat stopped nothing. It waits while the Router is on it, then its
+    two minutes start again."""
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    await said_in_page(world.runtime, world.router, "Leave Alice to me, I'll write to her.")
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == [], "the Router is still on it"
+    assert autopilot(world)["sending"][card(world)["id"]], "it waits, with its Cancel"
+    await due(world, monkeypatch, 121 + 121)
+    assert posted(world, ALICE_DM) == []
+    routers_turn_ends(world)
+    await settle(world.runtime)
+    await due(world, monkeypatch, 121 + 121 + 60)
+    assert posted(world, ALICE_DM) == [], "two minutes from when it was heard"
+    await due(world, monkeypatch, 121 + 121 + 121 + 5)
+    assert posted(world, ALICE_DM) == [HOLDING + ROBOT], "nobody took it back"
+
+
+@pytest.mark.parametrize(
+    "when", ["before its time", "during its last look", "its session is at it"]
+)
+async def test_told_not_to_in_the_main_chat_it_never_goes(wired, monkeypatch, when):
+    """N3: the Router passes it on and the session that drafted it takes it back: at any moment
+    before its post, and however long that session takes."""
+    world, router = wired, wired.router
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    draft, session = card(world), slack_session(world)
+
+    async def tell():
+        await said_in_page(world.runtime, router, "Leave Alice to me, I'll write to her.")
+
+    if when == "during its last look":
+        sending, answers = await stuck_look(world, monkeypatch)
+        await tell()
+        answers.set()
+        await asyncio.wait_for(sending, 20)
+    else:
+        await tell()
+    await call_tool(world.runtime, "message_session", router, session_id=session,
+                    text="The owner answers Alice: take your draft back.")  # fmt: skip
+    routers_turn_ends(world)
+    await settle(world.runtime)
+    if when == "its session is at it":
+        for passed in (121, 242, 363, 600, 900):
+            await due(world, monkeypatch, passed)
+            assert posted(world, ALICE_DM) == [], "it reads what it was told"
+    await call_tool(world.runtime, "withdraw_draft", session, draft_id=draft["id"],
+                    reason="The owner answers")  # fmt: skip
+    world.harness.session(session).emit("session.idle")
+    await settle(world.runtime)
+    for passed in (1200, 1400, 1600):
+        await due(world, monkeypatch, passed)
+    assert posted(world, ALICE_DM) == []
+    assert world.store.draft(draft["id"])["status"] == "rejected"
+
+
+async def test_a_word_to_a_worker_or_an_autopilot_command_puts_nothing_off(world, monkeypatch):
+    """N3's other side: Home's copy of what went straight to a worker isn't for the Router."""
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    world.runtime.owner_told(world.store.session(slack_session(world)), "Looks fine.")
+    with ingress.through(ingress.PAGE):
+        await world.runtime.owner_send(world.router, "autopilot for 3 hours", typed=True)
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == [HOLDING + ROBOT]

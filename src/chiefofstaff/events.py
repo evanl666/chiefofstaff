@@ -1582,6 +1582,8 @@ class Events:
             # task left running.
             status = "idle"
         self.runtime.update_session(session_id, status=status, activity="")
+        if row["role"] == ROUTER:
+            self.runtime.autopilot.router_rests()  # (What waits to hear the owner was told.)
         if blocked:
             self.runtime.blocked_reply(row, blocked)  # Its task's status too (a worker's).
         else:

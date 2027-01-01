@@ -94,6 +94,10 @@ RESTARTED = "Chief of Staff stopped before Autopilot's answer went out"
 # What a Slack reply it didn't send says under its card (replies.py), withdrawn as Stop withdraws.
 UNSENT = "Autopilot was stopped before it sent this"
 
+# What tells of something already done (a result accepted): it goes after Stop, or the run's end,
+# too; taken back, the record would say that wasn't done.
+TELLS = frozenset({"accepted"})
+
 # The hash before the first entry.
 GENESIS = "0" * 64
 # A blob's parts, compressed; a payload's strings longer than this are kept as blobs.
@@ -493,7 +497,7 @@ class Logbook:
             row = self.item(item_id)
             if not row or row["state"] != QUEUED:
                 return None
-            if row["generation"] != self.generation():
+            if row["generation"] != self.generation() and row["kind"] not in TELLS:
                 self.withdraw_item(row, "Autopilot was stopped before it went out.")
                 return None
             self.store.execute(
@@ -509,6 +513,15 @@ class Logbook:
             "AND message_id IS NULL",
             (QUEUED, item_id, CLAIMED),
         )
+
+    def put_off(self, item_id: str, **changed: Any):
+        """An item that waits longer: its payload, with these changed."""
+        row = self.item(item_id)
+        if row and row["state"] in {QUEUED, CLAIMED}:
+            self.store.execute(
+                "UPDATE autopilot_outbox SET payload=? WHERE id=?",
+                (canonical({**row["payload"], **changed}), item_id),
+            )
 
     def stored(self, item_id: str, message_id: int):
         """The message a claimed item became (before it is transmitted)."""
@@ -552,10 +565,47 @@ class Logbook:
             self.give_back(row, withdrawn["id"], returned)
         return True
 
-    def unsend(self, row: dict, message: dict, why: str) -> dict:
+    def stored_unsent(self, run_id: str = "", session_id: str = "") -> list[tuple[dict, dict]]:
+        """What it has for a worker that is stored for it and not sent to it yet (each item and
+        its message; of one run, for one worker): it waits for a slot, say. One sent whose turn
+        failed, which goes again (Delivery.give_again), is not sent yet either."""
+        if not self.exists():
+            return []
+        found = []
+        for row in self.store.all(
+            "SELECT * FROM autopilot_outbox WHERE kind='worker' AND message_id IS NOT NULL "
+            "AND state!=? AND (?='' OR run_id=?) ORDER BY created_at, rowid",
+            (WITHDRAWN, run_id, run_id),
+        ):
+            item = loaded(row, "payload") or {}
+            message = self.store.one(
+                "SELECT id, session_id FROM messages WHERE id=? AND (?='' OR session_id=?) "
+                "AND json_type(meta, '$.prompt') IS NOT NULL",
+                (item["message_id"], session_id, session_id),
+            )
+            if message and not self.was_sent(item, message["session_id"]):
+                found.append((item, self.store.message(message["id"])))
+        return found
+
+    def was_sent(self, item: dict, session_id: str = "") -> bool:
+        """Whether an item's message was really sent to its worker: past its session's `sent:`
+        mark, and not given back to go again. Stored only, it waits still."""
+        session_id = session_id or (item.get("payload") or {}).get("session_id") or ""
+        stored = int(item.get("message_id") or 0)
+        if not stored or stored > int(self.store.get(f"sent:{session_id}") or 0):
+            return False
+        try:
+            again = json.loads(self.store.get(f"again:{session_id}") or "{}")
+        except ValueError:
+            again = {}
+        return stored not in (again.get("ids") or [] if isinstance(again, dict) else [])
+
+    def unsend(self, row: dict, message: dict, why: str, returned: str = "",
+               said: str = "Withdrawn") -> dict:  # fmt: skip
         """An item whose message was stored for a worker and not sent to it yet: never sent, its
-        prompt gone (so nothing gives it to anyone later), with its `withdrawn` entry (returned).
-        In the caller's transaction."""
+        prompt gone (so nothing gives it to anyone later), with its `withdrawn` entry (returned),
+        and what it answered the owner's again, as it was (give_back). In the caller's
+        transaction."""
         kept = {key: value for key, value in message["meta"].items() if key != "prompt"}
         self.store.update_message_meta(message["id"], {**kept, "withdrawn": True})
         self.store.execute(
@@ -563,12 +613,37 @@ class Logbook:
             (WITHDRAWN, why, now(), row["id"]),
         )
         action = self.entry(row["entry"]) or {}
-        return self.append(
-            row["run_id"], WITHDRAWN, f"Withdrawn: {action.get('title') or row['kind']}",
+        withdrawn = self.append(
+            row["run_id"], WITHDRAWN, f"{said}: {action.get('title') or row['kind']}",
             state=WITHDRAWN, of=row["entry"], subject=action.get("subject") or "",
             task_id=action.get("task_id") or "", why={"rule": "stopped", "reason": why},
             payload={"item": row["id"], "kind": row["kind"], "message": message["id"]},
         )  # fmt: skip
+        self.ask_again(row, returned or why)
+        self.give_back(row, withdrawn["id"], returned or why)
+        return withdrawn
+
+    def ask_again(self, row: dict, why: str):
+        """The question a stored answer was for, which left Needs you as it was stored: there
+        again, as it stood (its reason and options; an answer stored before 0.1.83 kept neither),
+        never judged again. Not once its worker is gone, or the task it was on is over."""
+        payload = row.get("payload") or {}
+        if not (asked := payload.get("question")) or self.store.get(f"ownerq:{asked['id']}"):
+            return
+        session = self.store.find_session(payload.get("session_id") or "")
+        task = self.store.one("SELECT status FROM tasks WHERE id=?", (payload.get("task_id"),))
+        over = {"cancelled", "failed", "done"} if payload.get("followup") else {"cancelled"}
+        if not session or session["closed_at"] or (task and task["status"] in over):
+            return
+        was = {part: value for part, value in (payload.get("asked") or {}).items() if value}
+        question = {
+            "text": asked.get("text") or "", "task_id": asked.get("task_id") or "",
+            "at": asked.get("at") or now(), "kind": "question", "options": [], "next": "",
+            "why": f"Set aside: {why[0].lower()}{why[1:]}.", **was,
+        }  # fmt: skip
+        self.store.set(f"ownerq:{asked['id']}", json.dumps(question))
+        self.store.set(f"autopilot:judged:{asked['id']}", question["at"])
+        reopen(self.store, "question", asked["id"])
 
     def withdraw_claimed(self, row: dict, why: str, returned: str = RETURNED) -> bool:
         """A claimed item Stop overtook before it was stored for its session (or what it
@@ -620,12 +695,12 @@ class Logbook:
         decision = self.decision(payload.get("decision") or "")
         if not decision or decision["status"] != ACTIVE:
             return ""
-        told = self.store.value(
-            "SELECT count(*) FROM autopilot_outbox WHERE kind='worker' AND "
-            "json_extract(payload, '$.decision')=? AND (state=? OR message_id IS NOT NULL)",
-            (decision["id"], DONE),
+        told = self.store.all(
+            "SELECT * FROM autopilot_outbox WHERE kind='worker' AND id!=? AND state!=? AND "
+            "json_extract(payload, '$.decision')=? AND message_id IS NOT NULL",
+            (row["id"], WITHDRAWN, decision["id"]),
         )
-        if told:
+        if any(self.was_sent(loaded(other, "payload") or {}) for other in told):
             return ""  # In force for a worker told of it (Change is the owner's way back).
         self.store.execute(
             "UPDATE autopilot_decisions SET status=?, changed_by=?, changed_at=? WHERE id=? "
@@ -673,11 +748,19 @@ class Logbook:
                 self.finish(item["id"], UNKNOWN, why)
         return withdrawn
 
+    def told(self, why: str):
+        """What tells of something done (TELLS), queued still: not told, and nothing withdrawn."""
+        for row in self.outbox(QUEUED):
+            if row["kind"] in TELLS and self.claim(row["id"]):
+                self.finish(row["id"], DONE, f"not told, {why}")
+
     def withdraw(self, why: str, run_id: str = "") -> list[dict]:
         """Every queued item (of one run, or all): none of them goes out. Returns them."""
         with self.store.transaction():
             rows = [row for row in self.outbox(QUEUED) if not run_id or row["run_id"] == run_id]
-            return [row for row in rows if self.withdraw_item(row, why)]
+            return [
+                row for row in rows if row["kind"] not in TELLS and self.withdraw_item(row, why)
+            ]
 
     # Autopilot's decisions: never in `decisions` or `task_decisions`.
 

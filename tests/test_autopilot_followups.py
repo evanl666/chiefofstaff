@@ -1258,3 +1258,59 @@ async def test_a_follow_up_lost_on_its_way_is_read_again_before_it_goes_again(
     if how != "nothing changed":
         assert entries(runtime, "withdrawn")
         assert not runtime.states[session].echo_wait, "nor looked for again"
+
+
+# N3 (0.1.83): the owner writes to the Router while a follow-up waits.
+
+
+async def test_a_follow_up_waits_while_the_router_hears_the_owner(harness, monkeypatch):
+    """N3: one queued goes only once the Router's turn on the owner's message is over, and read
+    again then: what the Router told its worker takes it back."""
+    runtime, made, item = await queued(harness, monkeypatch)
+    session = made["session_id"]
+    monkeypatch.undo()
+    await said_in_page(runtime, harness.router_id, "Leave the session store alone for now.")
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert autopilots(harness, session) == [], "the Router is still on it"
+    assert runtime.autopilot.book.item(item["id"])["state"] == "queued"
+    await call_tool(runtime, "message_session", harness.router_id, session_id=session,
+                    text="Hold on: the owner wants to look first.")  # fmt: skip
+    harness.session(harness.router_id).emit("session.idle")
+    await settle(runtime)
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert autopilots(harness, session) == []
+    assert runtime.autopilot.book.item(item["id"])["outcome"] == followups.MOVED
+
+
+async def test_a_follow_up_stored_is_taken_back_once_the_owner_wrote_to_the_router(
+    harness, monkeypatch
+):
+    """N3: past the Router's reach once stored, so it doesn't go, whatever they said."""
+    runtime, made, full = await stored(harness, monkeypatch)
+    session = made["session_id"]
+    await said_in_page(runtime, harness.router_id, "Leave the session store alone for now.")
+    harness.session(harness.router_id).emit("session.idle")
+    await settle(runtime)
+    full["is"] = False
+    await runtime.workers.pump()
+    await settle(runtime)
+    assert autopilots(harness, session) == []
+    [withdrawn] = [e for e in entries(runtime, "withdrawn") if e["task_id"] == made["task_id"]]
+    assert withdrawn["why"]["reason"] == followups.TOLD_ROUTER
+
+
+async def test_a_card_is_the_owners_while_the_router_hears_them(harness):
+    """N3: "should I continue?" on a card in its worker's turn, judged as the owner writes."""
+    runtime, made = await started(harness)
+    session = made["session_id"]
+    asking = await asked(runtime, session, ASKS_ON, ["Continue", "Stop here"])
+    await until(lambda: judging(harness))
+    await said_in_page(runtime, harness.router_id, "Don't let the session store go on.")
+    async with judge(harness, **MAY):
+        answer = await asyncio.wait_for(asking, 10)
+    assert answer["answer"].startswith(PARKED_ANSWER), "not Continue"
+    [parked] = entries(runtime, "parked")
+    assert parked["why"]["reason"].startswith("you wrote to Chief of Staff")
+    assert entries(runtime, FOLLOWED) == [] and cards(harness), "theirs to answer"

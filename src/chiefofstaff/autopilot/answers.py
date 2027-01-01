@@ -68,6 +68,9 @@ ENDED_FIRST = "Autopilot's run ended before it went out"
 NOT_ITS = "its project isn't one Autopilot acts in any more"
 # Why what was in flight when Autopilot stopped goes to the owner instead.
 STOPPED = "Autopilot was stopped before it decided"
+# Why an answer that waited for its worker doesn't go out.
+TASK_OVER = "Its task was stopped or cancelled before the answer went out"
+TOLD_ELSE = "Its worker was told something else before the answer went out"
 # A decision card it was judging when Chief of Staff stopped (kept across it: cut_short).
 RESTARTED_JUDGING = "Chief of Staff restarted before Autopilot decided"
 JUDGING = "autopilot:judging:"
@@ -670,7 +673,7 @@ class Answers:
                 self.book.queue(run_id, entry["id"], "worker", {
                     "session_id": asker["session_id"], "task_id": asker.get("task_id") or "",
                     "text": said, "display": f"Autopilot decided: {verdict.answer}",
-                    "decision": decided, "go_on": True,
+                    "decision": decided, "go_on": True, "told": self.last_told(asker["session_id"]),
                 }, ticket[1])  # fmt: skip
         self.runtime.bus.publish("draft", self.store.draft(card["id"]))
         self.runtime.background(
@@ -893,6 +896,9 @@ class Answers:
                 "answer": verdict.answer,
                 "question": {"id": question["id"], "at": question.get("at", ""), "text": text,
                              "task_id": question.get("task_id") or ""},
+                # As it stood, for the owner should its answer never go out (Logbook.ask_again).
+                "asked": {part: question[part] for part in question if part != "id"},
+                "told": self.last_told(row["id"]),
             }, ticket[1])  # fmt: skip
         self.runtime.publish_state()
         await self.dispatch()
@@ -917,6 +923,10 @@ class Answers:
         others = [o for o in self.store.open_sessions("worker") if o["id"] != row["id"]]
         if any(self.runtime.workers.wants_slot(other) for other in others):
             raise Later("the owner's work waits for a slot")
+        if self.hearing():
+            raise Later("the owner wrote to the Router")
+        if told := self.told_since(item):  # Heard: what decides this is read again below.
+            self.book.put_off(item["id"], heard=told)
 
         def holds():
             """Stop since its claim, its run's end or its time passed withdraws it (Withdrawn), as
@@ -926,6 +936,9 @@ class Answers:
             if not self.takes(self.store.find_session(row["id"]) or row):
                 raise Withdrawn(NOT_ITS, NOT_ITS)
             self.still_followup(item)
+            self.still_answer(item)
+            if self.hearing():
+                raise Later("the owner wrote to the Router")
 
         def still():
             """In the transaction that stores it for the worker (nothing awaited after): still
@@ -933,9 +946,6 @@ class Answers:
             worker carries its origin from here, its task going on."""
             holds()
             if asked := payload.get("question"):
-                current = self.runtime.asks.owner_question(asked["id"])
-                if not current or current.get("at") != asked.get("at"):
-                    raise Withdrawn("Its question was answered before it went out.")
                 try:
                     claimed.append(self.runtime.ledger.claim(
                         "question", asked["id"], payload.get("answer") or "", alone=True
@@ -946,9 +956,6 @@ class Answers:
                 self.store.delete(f"autopilot:setaside:{asked['id']}")
                 # The Router hears it is no longer open (with its next message).
                 self.runtime.asks.closed(row["id"], [asked], "")
-            decided = payload.get("decision")
-            if decided and (self.book.decision(decided) or {}).get("status") != ACTIVE:
-                raise Withdrawn("Its decision was changed before it went out.")
             self.origins.keep(row["id"], origin)
             fresh = self.runtime.tasks.find(task["id"]) if task else None
             if fresh and payload.get("go_on") and fresh["status"] == "waiting":
@@ -968,6 +975,36 @@ class Answers:
             self.runtime.publish_state()
         return ""
 
+    def last_told(self: Autopilot, session_id: str) -> int:  # type: ignore[misc]
+        """The owner's or the Router's newest message to a worker (0 for none)."""
+        return int(self.store.value(
+            "SELECT coalesce(max(id), 0) FROM messages WHERE session_id=? AND "
+            "kind IN ('owner', 'router')", (session_id,)
+        ))  # fmt: skip
+
+    def still_answer(self: Autopilot, item: dict, stored: bool = False):  # type: ignore[misc]
+        """What it has for a worker, before it is stored for it and again (`stored`) as it is sent:
+        none once its question was answered, its task stopped or cancelled, or that worker told
+        something else by the owner or the Router (never both answers), or once its decision was
+        changed, or is being. Raises Withdrawn."""
+        payload = item.get("payload") or {}
+        if (asked := payload.get("question")) and not stored:  # (Stored: it left Needs you.)
+            current = self.runtime.asks.owner_question(asked["id"])
+            if not current or current.get("at") != asked.get("at"):
+                raise Withdrawn("Its question was answered before it went out.")
+        task = self.runtime.tasks.find(payload.get("task_id") or "")
+        if task and (task["status"] == "cancelled" or self.store.get(f"stopped:{task['id']}")):
+            raise Withdrawn(TASK_OVER, TASK_OVER)
+        if "told" in payload and self.last_told(payload.get("session_id") or "") > payload["told"]:
+            raise Withdrawn(TOLD_ELSE, TOLD_ELSE)
+        if not (decided := payload.get("decision")):
+            return
+        if (self.book.decision(decided) or {}).get("status") != ACTIVE:
+            raise Withdrawn("Its decision was changed before it went out.")
+        if any(card["kind"] == "decision" and card["target"].get("changes") == decided
+               for card in self.store.drafts("pending")):  # fmt: skip
+            raise Withdrawn("You're changing its decision.")
+
     def still_on(self: Autopilot, item: dict):  # type: ignore[misc]
         """What was queued for a worker goes only while the run it was queued in is on."""
         if self.holds((item["run_id"], item["generation"])):
@@ -979,7 +1016,7 @@ class Answers:
             raise Withdrawn(ENDED_FIRST, ENDED_FIRST)
         raise Withdrawn("Autopilot was stopped before it went out.")
 
-    def draw_returned(self: Autopilot, rows: list[dict]):  # type: ignore[misc]
+    def draw_returned(self: Autopilot, rows: list[dict], alert: bool = True):  # type: ignore[misc]
         """What withdrawn answers were for, the owner's again (Logbook.give_back): each card
         drawn for them, with its notification, as one set aside is; Needs you says why."""
         drawn = set()
@@ -996,9 +1033,10 @@ class Answers:
             if session and not session["closed_at"]:
                 self.runtime.add_message(session["id"], "draft", card["text"],
                                          {"draft_id": card["id"], "label": "Decision"})  # fmt: skip
-                self.runtime.alert(card["text"], session_id=session["id"], needs_action=True,
-                                   title=f"Decision · {session['title']}",
-                                   draft_id=card["id"])  # fmt: skip
+                if alert:
+                    self.runtime.alert(card["text"], session_id=session["id"], needs_action=True,
+                                       title=f"Decision · {session['title']}",
+                                       draft_id=card["id"])  # fmt: skip
             self.runtime.bus.publish("draft", card)
         if rows:
             self.runtime.publish_state()

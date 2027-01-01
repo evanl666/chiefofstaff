@@ -34,6 +34,7 @@ from ..store import now
 from . import grammar, summary
 from .answers import ENDED_FIRST, Answers, Later, NotKnown, Withdrawn
 from .followups import FOLLOWED, FollowUps
+from .hearing import Hearing
 from .logbook import (
     CLAIMED,
     DONE,
@@ -43,6 +44,7 @@ from .logbook import (
     PARKED,
     QUEUED,
     RESTARTED,
+    RETURNED,
     STOPPING,
     UNKNOWN,
     Logbook,
@@ -247,7 +249,7 @@ def withdrawn_words(items: list[dict]) -> list[str]:
     ]
 
 
-class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
+class Autopilot(Answers, Results, Permissions, FollowUps, Replies, Hearing):
     """The switch and its runs, the outbox, and the hooks (inert while the line is unticked)."""
 
     def __init__(self, runtime: Runtime):
@@ -466,8 +468,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
                 posting = sum(map(self.posting, sending))
                 withdrawn = self.book.withdraw(why, run["id"])
                 withdrawn += [item for item in sending if not self.posting(item)]
-                # A follow-up stored for its worker and not sent to it yet (followups.py).
-                withdrawn += self.unsend_followups(run["id"], f"Autopilot was stopped: {why}")
+                # What is stored for a worker and not sent to it yet (followups.py).
+                withdrawn += self.unsend_stored(run["id"], RETURNED)
                 # An Allow once it gave that wasn't used yet: withdrawn, its card the owner's.
                 taken = take_back_oks(self.store, self.book)
             self.abandon()
@@ -549,7 +551,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
                 if item["run_id"] == run["id"] and item["kind"] == "worker"
                 and self.book.withdraw_item(item, ENDED_FIRST, ENDED_FIRST)
             ]  # fmt: skip
-            self.unsend_followups(run["id"], ENDED_FIRST)
+            returned += self.unsend_stored(run["id"], ENDED_FIRST)
             actions, _ = self.counted(run["id"])
             entry = self.book.append(
                 run["id"],
@@ -917,8 +919,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
 
     def handed_back(self, row: dict):
         """The owner wrote to this worker in the page: its turns are theirs again (nothing it
-        does is Autopilot's), and what Autopilot queued to follow it up is withdrawn at once."""
-        self.take_followups_back(row)
+        does is Autopilot's)."""
         carried = self.origins.handed_back(row["id"])
         if not carried or not self.book.exists():
             return

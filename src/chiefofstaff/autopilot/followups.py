@@ -67,6 +67,7 @@ MOST_READ = 40_000
 
 # Why a follow-up queued for a worker doesn't go out.
 THEIRS = "You wrote to it: its work is yours again"
+WROTE_FIRST = "you wrote to it before the answer went out"
 PAUSED = "Today's credits for Autopilot are used"
 GONE = "Its task was stopped, cancelled or finished before it went out"
 ASKING = "It asked you something before it went out"
@@ -75,6 +76,7 @@ NOT_NOW = "You opened it in a terminal, or it isn't one Autopilot follows up any
 WAITS = "Its worker waits on {} now"
 TOLD_ANEW = "What its task asks, or what you usually ask next, changed before it went out"
 UNREAD = "Autopilot couldn't check it again before it went out"
+TOLD_ROUTER = "You wrote to Chief of Staff before it went out"
 # Why a worker isn't told to go on: it waits for the owner.
 TOO_MANY = f"Autopilot followed up {MOST_PER_TASK} times and it isn't done"
 STILL = "it did nothing after Autopilot followed up"
@@ -637,8 +639,8 @@ class FollowUps:
                 "about": about(task, given),
                 "question": {"id": question["id"], "at": question.get("at", ""), "text": text,
                              "task_id": question.get("task_id") or ""},
-                # As it stood, for the owner should its answer never go out (unsend).
-                "asked": {part: question.get(part) for part in ("why", "next", "options", "kind")},
+                # As it stood, for the owner should its answer never go out (Logbook.ask_again).
+                "asked": {part: question[part] for part in question if part != "id"},
             }, ticket[1])  # fmt: skip
         self.runtime.publish_state()
         await self.dispatch()
@@ -659,6 +661,8 @@ class FollowUps:
                 return GONE[0].lower() + GONE[1:]
             if self.paused():
                 return PAUSED
+            if self.hearing() or self.told_router(draft["created_at"]):
+                return TOLD_ROUTER[0].lower() + TOLD_ROUTER[1:]
             if not self.takes(row) or self.asks_owner(row, draft["id"]):
                 return NOT_ITS if not self.takes(row) else ASKED_TOO
             if self.last_message(row) != reading.mark:
@@ -695,15 +699,22 @@ class FollowUps:
 
     # Read again as it goes out.
 
-    def take_followups_back(self: Autopilot, row: dict):  # type: ignore[misc]
-        """The owner wrote to this worker in the page: what Autopilot queued for it to follow up
-        is withdrawn at once (their_turn keeps it from following up again in this run)."""
+    def take_worker_back(self: Autopilot, row: dict):  # type: ignore[misc]
+        """The owner writes to this worker (Runtime.owner_send, before what they say is read as
+        its answer): whatever Autopilot has for it, queued or stored and not sent, is withdrawn at
+        once, what it answered theirs again, which their words then answer. (Written in the page,
+        their_turn keeps Autopilot from following up again in this run.)"""
         if not self.book.exists():
             return
+        taken = []
         for item in self.book.outbox(QUEUED):
-            payload = item.get("payload") or {}
-            if payload.get("followup") and payload.get("session_id") == row["id"]:
-                self.book.withdraw_item(item, THEIRS, "you wrote to it before the answer went out")
+            ours = item["kind"] == "worker" and item["payload"].get("session_id") == row["id"]
+            if ours and self.book.withdraw_item(item, THEIRS, WROTE_FIRST):
+                taken.append(item)
+        for item, message in self.book.stored_unsent(session_id=row["id"]):
+            self.unsend(item, message, THEIRS)
+            taken.append(item)
+        self.draw_returned(taken, alert=False)  # (They are writing to it now.)
 
     def still_followup(self: Autopilot, item: dict, message: int = 0):  # type: ignore[misc]
         """A follow-up about to be stored for its worker, or (`message`: as stored) about to be
@@ -749,82 +760,83 @@ class FollowUps:
 
     def still_to_send(self: Autopilot, row: dict, pending: list[dict]) -> list[dict]:  # type: ignore[misc]
         """Of what is about to be sent to a worker (Delivery.send_pending, nothing awaited from
-        here to the send), what still goes: a follow-up stored for it may have waited since (a
-        worker slot, its folder's settings, its agent, a restart), past Stop or its run's end, so
-        all that decided it is read again. One that doesn't go is taken back (unsend)."""
-        going = []
+        here to the send), what still goes: an answer, a decision or a follow-up stored for it may
+        have waited since (a worker slot, its folder's settings, its agent, a restart), past Stop
+        or its run's end, so all that decided it is read again. One that doesn't go is taken back
+        (unsend); so is one the owner may have spoken of to the Router meanwhile (hearing.py)."""
+        going, taken = [], []
         for message in pending:
             item = self.book.item(str(message["meta"].get("outbox") or ""))
-            if item is None or not (item.get("payload") or {}).get("followup"):
+            if item is None or item["kind"] != "worker":
                 going.append(message)
                 continue
             try:
                 self.still_on(item)
+                if not self.takes(self.store.find_session(row["id"]) or row):
+                    raise Withdrawn(NOT_ITS, NOT_ITS)
                 self.still_followup(item, message["id"])
+                self.still_answer(item, stored=True)
+                if self.hearing() or self.told_since(item):
+                    raise Withdrawn(TOLD_ROUTER, TOLD_ROUTER)
+                going.append(message)
+                continue
             except Withdrawn as exc:
-                self.unsend(item, message, str(exc))
-                continue
+                why, returned = str(exc), exc.returned
             except Exception:
-                logger.warning("Autopilot couldn't read a follow-up again.", exc_info=True)
-                self.unsend(item, message, UNREAD)
-                continue
-            going.append(message)
+                logger.warning("Autopilot couldn't read a message again.", exc_info=True)
+                why = returned = UNREAD
+            self.unsend(item, message, why, returned)
+            taken.append(item)
+        if taken:
+            self.draw_returned(taken)
         return going
 
-    def unsend_followups(self: Autopilot, run_id: str, why: str) -> list[dict]:  # type: ignore[misc]
-        """Stop, or the run's end: its follow-ups stored for a worker and not sent to it yet are
-        taken back (unsend). Those taken."""
+    def unsend_stored(self: Autopilot, run_id: str, why: str) -> list[dict]:  # type: ignore[misc]
+        """Stop, or the run's end: what it stored for a worker and didn't send to it yet is taken
+        back (unsend). Those taken."""
         taken = []
-        for found in self.store.all(
-            "SELECT id, session_id FROM messages WHERE json_extract(meta, '$.autopilot.run')=? "
-            "AND json_extract(meta, '$.outbox') IS NOT NULL "
-            "AND json_type(meta, '$.prompt') IS NOT NULL",
-            (run_id,),
-        ):
-            sent = int(self.store.get(f"sent:{found['session_id']}") or 0)
-            again = found["id"] in self.runtime.delivery.again(found["session_id"])
-            if found["id"] <= sent and not again:
-                continue
-            message = self.store.message(found["id"])
-            item = self.book.item(message["meta"]["outbox"])
-            if item and (item.get("payload") or {}).get("followup"):
-                self.unsend(item, message, why)
-                taken.append(item)
+        for item, message in self.book.stored_unsent(run_id):
+            self.unsend(item, message, why)
+            taken.append(item)
         return taken
 
-    def unsend(self: Autopilot, item: dict, message: dict, why: str):  # type: ignore[misc]
-        """A follow-up stored for its worker that never reached it: its prompt gone, its turns not
-        Autopilot's for it, and the question it answered the owner's again, its task waiting."""
+    def unsend(self: Autopilot, item: dict, message: dict, why: str,  # type: ignore[misc]
+               returned: str = ""):  # fmt: skip
+        """Something stored for a worker that never reached it: its prompt gone, its turns not
+        Autopilot's for it, and the question or the card it answered the owner's again, as it was
+        (Logbook.unsend), its task waiting for them."""
         payload = item["payload"]
         session_id = payload["session_id"]
         with self.store.transaction():
-            withdrawn = self.book.unsend(item, message, why)
+            self.book.unsend(item, message, why, returned)
             self.origins.never_reached(session_id, item["entry"])
             self.runtime.delivery.drop_again(session_id, {message["id"]})
             row = self.store.find_session(session_id)
             task = self.runtime.tasks.find(payload.get("task_id") or "")
-            asked = payload.get("question")
-            if asked and row and not row["closed_at"] and task and (
-                task["status"] in {"running", "waiting"}
+            if task and task["status"] in {"running", "review", "done"} and (
+                asks := self.waits_for(payload)
             ):  # fmt: skip
-                was = payload.get("asked") or {}
-                self.runtime.asks.record_question(
-                    session_id, asked["text"], asked.get("task_id") or "",
-                    why=was.get("why") or f"Set aside: {why[0].lower()}{why[1:]}.",
-                    options=was.get("options") or (), next_step=was.get("next") or "",
-                    kind=was.get("kind") or "question",
-                )  # fmt: skip
-                again = self.runtime.asks.owner_question(asked["id"]) or {}
-                self.store.set(f"autopilot:judged:{asked['id']}", again.get("at") or now())
-                self.store.set(f"autopilot:setaside:{asked['id']}",
-                               json.dumps({"why": why, "entry": withdrawn["id"]}))  # fmt: skip
-                if task["status"] == "running":
-                    self.runtime.tasks.move(task["id"], "waiting", progress=asked["text"][:6000])
+                was = task["status"]
+                self.runtime.tasks.move(task["id"], "waiting", progress=asks[:6000])
+                if was != "running":  # (It asked about finished work: Asks.go_on puts it back.)
+                    self.store.set(f"askedafter:{task['id']}", was)
             if row and row["status"] == "queued" and not self.runtime.delivery.has_unsent(
                 session_id
             ):  # fmt: skip
                 self.runtime.update_session(session_id, status="idle", activity="")
         self.runtime.publish_state()
+
+    def waits_for(self: Autopilot, payload: dict) -> str:  # type: ignore[misc]
+        """What its task waits for again once an answer was taken back: its question, or its
+        decision card ("" when neither is the owner's again)."""
+        asked = (payload.get("question") or {}).get("id") or ""
+        if asked and (question := self.runtime.asks.owner_question(asked)):
+            return question["text"]
+        decision = self.book.decision(payload.get("decision") or "") or {}
+        card = decision.get("card_id") and self.store.draft(decision["card_id"])
+        if card and card["status"] == "pending":
+            return f"Needs your decision: {decision['question']}"
+        return ""
 
 
 def about(task: dict, given: Sequence[dict]) -> str:

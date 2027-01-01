@@ -136,6 +136,8 @@ TWICE = "Autopilot replied there twice in a day already"  # (MOST_PER_PLACE)
 CONTINUED = "Autopilot continued this work: its reply waits for you"
 NOT_SAID = "it says something you didn't say for this conversation"
 UNREAD = "Slack couldn't be read there just now"
+# (Put off, not taken back: Replies.put_off.)
+TOLD = "you wrote to Chief of Staff meanwhile"
 YOURS = "you wrote there yourself"
 TYPED = "you wrote to the session that drafted it"
 STALE = "the message it answers is more than a day old"
@@ -1082,6 +1084,7 @@ class Replies:
         if draft["status"] != "pending" or draft["text"] != payload["text"]:
             raise Withdrawn(REDRAFTED, "")
         if why := self.reply_still(item):
+            self.waits_to_hear(item, why)
             raise Withdrawn(why, why)
         judged = self.store.get(f"{JUDGED}{item['entry']}")
         if not judged:
@@ -1111,6 +1114,7 @@ class Replies:
                 self.count_reply(payload["place"])
 
         if why := await look():
+            self.waits_to_hear(item, why)
             raise await self.held_back(draft, why)
         # Exactly what was checked (refusal), and the app's own label after it.
         decision = DraftDecision(action="send", text=draft["text"].strip() + ROBOT)
@@ -1118,6 +1122,7 @@ class Replies:
             await self.runtime.drafts.resolve(draft["id"], decision,
                                               {"autopilot": True, "before": before})  # fmt: skip
         except Unsent as exc:
+            self.waits_to_hear(item, exc.why)
             raise await self.held_back(draft, exc.why) from None
         except NotKnownError as exc:
             # Slack may have taken it: never sent again by itself (Drafts.check_uncertain looks).
@@ -1193,7 +1198,32 @@ class Replies:
             (session_id, PAGE, item["created_at"]),
         ):
             return TYPED
-        return ""
+        return TOLD if self.hearing() or self.told_since(item) else ""
+
+    def waits_to_hear(self: Autopilot, item: dict, why: str):  # type: ignore[misc]
+        """Later, when that is why it doesn't go (TOLD): put off, not taken back."""
+        if why == TOLD:
+            self.put_off(item)
+            raise Later(TOLD)
+
+    def put_off(self: Autopilot, item: dict):  # type: ignore[misc]
+        """A reply whose owner wrote to the Router since it was queued, or is being heard there now
+        (hearing.py): its two minutes start again, and again until the Router handled what they
+        said and the session that drafted it is at rest (it may be taking it back)."""
+        told = self.told_since(item)
+        heard = self.hearing() or (told and self.at_work(item["payload"].get("session_id") or ""))
+        due = clock() + DELAY
+        self.book.put_off(item["id"], due=due, at=datetime.fromtimestamp(due, UTC).isoformat(),
+                          **({} if heard or not told else {"heard": told}))  # fmt: skip
+        loop_later(self, DELAY + 1)
+        self.runtime.publish_state()
+
+    def router_rests(self: Autopilot):  # type: ignore[misc]
+        """The Router's turn ended: the two minutes of each reply it was heard for start now."""
+        if self.ticked and self.book.exists():
+            for item in self.queued_replies():
+                if self.told_since(item):
+                    self.put_off(item)
 
     def posting(self: Autopilot, item: dict) -> bool:  # type: ignore[misc]
         """Whether a reply's post has begun: it may arrive, whatever is pressed now."""

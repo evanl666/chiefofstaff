@@ -1322,3 +1322,34 @@ async def test_a_reason_no_page_has_read_tells_no_page(tmp_path, git_repo):
     await settle(runtime)
     assert heard.count("state") == 0, "no page had its reason"
     assert task not in reasons(runtime)
+
+
+@pytest.mark.parametrize("how", ["its run ended", "stopped", "a downgrade"])
+async def test_an_acceptance_is_never_withdrawn_by_the_runs_end(tmp_path, git_repo, offline, how):
+    """0.1.83 N8: accepted, the line that tells its worker's chat still queued as the run ends:
+    the record said "Withdrawn: Accepted ...", of a result that was accepted."""
+    from chiefofstaff.autopilot.downgrade import prepare_downgrade
+
+    harness, runtime = await project(tmp_path, git_repo)
+    info, _ = await finished(harness, runtime, git_repo)
+    ap = runtime.autopilot
+    dispatch, ap.dispatch = ap.dispatch, lambda: asyncio.sleep(0)
+    await verified(runtime)
+    [item] = ap.book.outbox("queued")
+    assert item["kind"] == "accepted"
+    run = ap.run()
+    if how == "its run ended":
+        await ap.end(run, by="time", at_its_time=True)
+    elif how == "stopped":
+        await ap.stop(by="you", why="you pressed Stop")
+    else:
+        prepare_downgrade(harness.store)
+    ap.dispatch = dispatch
+    await ap.dispatch()
+    await settle(runtime)
+    assert entries(runtime, "withdrawn") == []
+    assert ap.book.item(item["id"])["state"] == "done"
+    assert runtime.tasks.get(info["task_id"])["status"] == "done"
+    told = [m["text"] for m in harness.store.messages(info["session_id"])
+            if "Autopilot accepted it" in m["text"]]  # fmt: skip
+    assert len(told) == (how != "a downgrade")

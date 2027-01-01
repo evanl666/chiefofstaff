@@ -13270,6 +13270,10 @@ class Runtime:
             await self.workers.reopen(session_id, restore=True)
         if row["role"] == WORKER:
             self.release_schedules(session_id)  # The owner's word: its schedules fire again.
+        if row["role"] == WORKER:
+            # Theirs, by any road: what Autopilot has for it and hasn't sent is taken back, so it
+            # never gets both (autopilot/followups.py).
+            self.autopilot.take_worker_back(row)
         if row["role"] == WORKER and ingress.current() == ingress.PAGE:
             # Written in the page: its work is the owner's again, not Autopilot's (origin.py).
             self.autopilot.handed_back(row)
