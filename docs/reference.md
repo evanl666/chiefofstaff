@@ -2544,7 +2544,8 @@ shell's `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`, `eval 
 (`… | base64 -d | sh`, `printf '\x73udo ls' | sh`) and a line it can't read at all, such as one too
 complex (refused outright before 0.1.83), where the floor didn't hold it already. gh run by a name
 the line makes, or one it can't be sure of (`$G pr merge 3`, a copy of gh), is asked for as gh is, a
-merge yours to make. Other ways a line may run these
+merge yours to make. *Allow once* is for what its card says: a check it didn't name, or one that
+couldn't read the line, has a card of its own (since 0.1.83). Other ways a line may run these
 commands or feed a shell code are known limits, an open class, and may run with no card: what a
 launcher or runner it doesn't know starts, now, later or elsewhere (`script -c`, `tmux`, `watch`,
 `flock -c`, `npx`, `at -f`, `ssh localhost`), a script a shell runs from a file (`sh s.sh`,

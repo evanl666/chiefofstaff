@@ -7,6 +7,7 @@ observed commands behind a task's receipts.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import os
@@ -1937,14 +1938,15 @@ class Events:
         )
 
     async def denial(
-        self, row: dict, request: Any, lifted: bool = False, *, owners: bool = False
+        self, row: dict, request: Any, lifted: bool | str = False, *, owners: bool = False
     ) -> str | None:
         """Why a session may not do this (policy.permission_denial; `lifted`: the owner allowed
-        this very request; `owners`: Autopilot did, which lets through only what it may allow,
-        policy.OWNERS_ONLY). A worker's own work runs as the floor, which read the request
-        first, lets it (OwnWork: the PRs its tasks opened, the repositories they created). A
-        shell command's check reads the whole line and may ask git: it runs aside, never holding
-        up the rest (every session's events, the page, Slack)."""
+        this very request, as its card said what it does: allowed_as; `owners`: Autopilot did,
+        which lets through only what it may allow, policy.OWNERS_ONLY). A worker's own work runs
+        as the floor, which read the request first, lets it (OwnWork: the PRs its tasks opened,
+        the repositories they created). A shell command's check reads the whole line and may ask
+        git: it runs aside, never holding up the rest (every session's events, the page,
+        Slack)."""
         if owners and not OWNERS_ONLY.get():
             token = OWNERS_ONLY.set(True)
             try:
@@ -1960,6 +1962,23 @@ class Events:
         if getattr(request, "kind", "") == "shell":
             return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
         return permission_denial(row, request, writable, lifted, own)
+
+    def allowed_as(self, row: dict, grant: dict) -> bool | str:
+        """What the owner's OK of a request is for: what its card said the request does, and every
+        other card of that very request they allowed and it didn't run by yet (QA's O-1: a check
+        its card didn't name has a card of its own; allowed too, the line runs). True where no
+        card says it."""
+        said: list[str] = []
+        for each in [grant, *self.runtime.approvals.grants(row["id"])]:
+            if (
+                (each["command"], each["cwd"]) == (grant["command"], grant["cwd"])
+                and each.get("allowed", True)
+                and each.get("by") != AUTOPILOT
+            ):
+                with contextlib.suppress(LookupError):
+                    card = self.store.draft(each.get("draft") or "")
+                    said.append(str(card["target"].get("what", "")))
+        return "; ".join(filter(None, said)) or True
 
     async def floor(
         self,
@@ -2377,6 +2396,7 @@ class Events:
         # what only the owner allows holds as without it (policy.OWNERS_ONLY), on a card of its own.
         owners = (grant or {}).get("by") == AUTOPILOT
         lifted = grant is not None and not owners
+        allowed = self.allowed_as(row, grant) if grant is not None and lifted else False
         if (
             (reason := await self.write_denial(row, request))
             or (reason := private_denial(request, self.runtime.private_folders()))
@@ -2387,7 +2407,7 @@ class Events:
             or (reason := await self.floor(row, request, lifted, owners=owners))
             or (
                 not self.runtime.yolo(row)
-                and (reason := await self.denial(row, request, lifted, owners=owners))
+                and (reason := await self.denial(row, request, allowed, owners=owners))
             )
         ):
             if stepping and (reason in OWNERS_CHECKOUTS or reason.startswith(OWNERS_TREE)):

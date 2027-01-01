@@ -431,7 +431,9 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   (`sh -c "$(…)"`, `eval "$CMD"`, `eval "$(ssh-agent -s)"`). So does code a line decodes for a shell
   or puts together for it (`… | base64 -d | sh`, `printf '\x73udo ls' | sh`,
   `printf '%s\n' ls | sh`), and a line *Ask first* can't read at all, such as one too complex
-  (refused outright before 0.1.83), where the floor didn't hold it already. Other ways a line may run these commands or feed a shell code are known limits, an
+  (refused outright before 0.1.83), where the floor didn't hold it already. *Allow once* is for what
+  its card says: a check it didn't name, or one that couldn't read the line, has a card of its own
+  (since 0.1.83). Other ways a line may run these commands or feed a shell code are known limits, an
   open class, and may run with no card: what a launcher or runner it doesn't know starts, now, later
   or elsewhere (`script -c`, `tmux`, `screen`, `watch`, `parallel :::`, `flock -c`, `npx`,
   `nix-shell --run`, `sg … -c`, `launchctl`, `crontab`, `at -f`, Terminal's `do script`, a shell on

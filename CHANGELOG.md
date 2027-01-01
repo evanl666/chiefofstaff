@@ -138,6 +138,9 @@
   program the line names by a variable (`PY=.venv/bin/python; $PY - <<'EOF'`) not as a shell's, and
   `rm -rf` of a folder the line makes (`T=$(mktemp -d)`, `"$(cd .. && pwd)/build"`) not as deleting
   your home folder.
+- ***Allow once* under *Ask first* is for what its card said.** It let the line past every check
+  after the first, one that couldn't read the line too (server QA's O-1 on 0.1.81 RC4). A check the
+  card didn't name has a card of its own now; what it named isn't asked again.
 
 ## 0.1.82 (2026-12-31)
 

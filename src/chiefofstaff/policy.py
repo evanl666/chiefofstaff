@@ -7272,13 +7272,15 @@ def permission_denial(
     row: dict,
     request: Any,
     writable: list[str] | None = None,
-    lifted: bool = False,
+    lifted: bool | str = False,
     own: "OwnWork | None" = None,
 ) -> str | None:
     """Why a session may not do this, or None when it is allowed. A worker's command or GitHub
     write it would ask first (0.1.73) waits for the owner's OK on a card (Gated); `lifted`: they
-    gave it for this very request; `own`: the floor read it for a worker and let it run, and its
-    own work (OwnWork) runs as the floor lets it."""
+    gave it for this very request (what its card said it does: their OK is for that, and a check
+    it didn't name, or one that can't read the line, still holds: ask_first_covered); `own`: the
+    floor read it for a worker and let it run, and its own work (OwnWork) runs as the floor lets
+    it."""
     kind = getattr(request, "kind", "")
     role = row["role"]
     reads_slack = role == SLACK or bool(row["slack"])
@@ -7329,16 +7331,45 @@ def permission_denial(
     if kind == "shell":
         command = getattr(request, "full_command_text", "") or ""
         try:
-            reason = shell_denial(command, run_folder(row, request), reads_slack, request, own)
+            reason = shell_denial(
+                command, run_folder(row, request), reads_slack, request, own, lifted
+            )
         except Exception as exc:  # Any failure to check asks, saying so.
             reason = FAILED_TO_CHECK.format(error=type(exc).__name__)
+            reason = None if ask_first_covered(reason, lifted) else reason
         if reason == MERGING_ASKS or (reason == PR_WRITES and merges_pr(command)):
             # (Its reason the owner's, as Autopilot reads it: CARD_KINDS.)
-            refused = f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
-            return None if lifted else worded(refused, MERGING_ASKS)
-        card = elevated_words(command) if reason == SUDO_REFUSED else ""
-        return None if lifted or not reason else asked_first(reason, card)
+            return worded(f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}", MERGING_ASKS)
+        return asked_first(reason, asks_for(reason, command)) if reason else None
     return None
+
+
+def asks_for(reason: str, command: str) -> str:
+    """What Ask first's card says it holds a line for: for sudo and its kin, what runs it."""
+    return elevated_words(command) if reason == SUDO_REFUSED else card_words(reason)
+
+
+def ask_first_covered(reason: str, lifted: bool | str, words: str = "") -> bool:
+    """Whether the owner's Allow once is for Ask first's `reason` too (0.1.83, QA's O-1: it let
+    a line run past every check after the one its card named, one that couldn't read the line
+    too). `lifted` is what the card said the line does: every reason, but, on a card for what the
+    floor holds, one Autopilot may allow or of a kind it named already (Approvals.held), which
+    are covered so. True where what it said isn't known: any, but one that can't read the line.
+    `words`: what the reason's card says (asks_for)."""
+    if lifted is True:
+        return reason not in ASK_FIRST_UNREAD and not reason.startswith(NOT_CHECKED)
+    if not lifted or (words or card_words(reason)) in lifted:
+        return bool(lifted)
+    if reason == MERGING_ASKS or all(said.endswith(ASKS_FIRST_SAID) for said in lifted.split("; ")):
+        return False
+    return (kind := card_kind(reason)) == "" or kind in kinds_named(lifted)
+
+
+@functools.lru_cache(maxsize=16)
+def kinds_named(said: str) -> frozenset[str]:
+    """The kinds of the owner's (CARD_KINDS) of what a card said its line does."""
+    named = {kind for base, kind in CARD_KINDS.items() if card_words(base) in said}
+    return frozenset(named | {kind for template, kind in CARD_TEMPLATES if template.search(said)})
 
 
 # 0.1.77 (the friction review, R3): with Ask first, a worker's own work runs as the floor lets
@@ -7470,8 +7501,12 @@ OUTSIDE_WRITE = (
 # add_repo were the worker's): the card shows where it writes and what.
 OUTSIDE_WRITE_CARD = "writing outside its folders"
 # A line Ask first can't read (or that it failed to: NOT_CHECKED), asked as the rest since 0.1.83
-# (the owner's decision: a card, not a refusal that leaves the worker stuck).
+# (the owner's decision: a card, not a refusal that leaves the worker stuck). An OK whose card
+# isn't known to have said so is not for it (ask_first_covered).
 ASK_FIRST_UNREAD = frozenset({TOO_LONG, TOO_COMPLEX, FED_SCRIPT})
+
+
+ASKS_FIRST_SAID = "(this worker asks first)"
 
 
 def asked_first(reason: str, card: str = "") -> str | None:
@@ -7479,7 +7514,7 @@ def asked_first(reason: str, card: str = "") -> str | None:
     card waits for it (Events), Allow once lets it run; the card says `card`, or the reason in
     the owner's words (card_words). None where Autopilot's OK lets it through (autopilot_lifts)."""
     found = Gated(f"Denied: {reason} (you ask first). {FLOOR_WAIT.format(card='')}")
-    found.reason = f"{card or card_words(reason)} (this worker asks first)"
+    found.reason = f"{card or card_words(reason)} {ASKS_FIRST_SAID}"
     found.base = getattr(reason, "base", "") or str(reason)
     found.ask_first = True
     return None if autopilot_lifts(found.base) or found.base in SPOKEN_FOR.get() else found
@@ -9139,13 +9174,20 @@ def shell_denial(
     reads_slack: bool,
     request: Any,
     own: "OwnWork | None" = None,
+    lifted: bool | str = False,
 ) -> str | None:
     """Why a worker may not run this command line on its own: the first reason that holds (the
-    checks after it are not run) but what is the worker's own work (`own`: OwnWork.covers) and
-    what a card names already (said_already); a line too long to check is asked before any check
-    reads it."""
+    checks after it are not run) but what is the worker's own work (`own`: OwnWork.covers), what
+    a card names already (said_already) and what the owner's OK is for (`lifted`:
+    ask_first_covered); a line too long to check is asked before any check reads it."""
+
+    def passed(reason: str) -> bool:
+        said = MERGING_ASKS if reason == PR_WRITES and merges_pr(command) else reason
+        words = asks_for(said, command) if lifted and lifted is not True else ""
+        return said_already(reason, command) or ask_first_covered(said, lifted, words)
+
     if len(command) > MOST_LINE:
-        return None if said_already(TOO_LONG, command) else TOO_LONG
+        return None if passed(TOO_LONG) else TOO_LONG
     answers, settings, checked = ANSWERS.set({}), SETTINGS.set({}), CHECKED.set({})
     shell = SHELL.set(str(getattr(request, "shell", "") or ""))
     try:
@@ -9156,13 +9198,13 @@ def shell_denial(
                 if found(command, cwd)
                 and not (own and own.covers(reason, command, cwd))
                 and not ask_first_lifts(reason, command)
-                and not said_already(reason, command)
+                and not passed(reason)
             ),
             None,
         )
         if not first or (first == PR_WRITES and not merges_pr(command)):
             named = asks_unread(command, cwd)
-            first = next((reason for reason in named if not said_already(reason, command)), first)
+            first = next((reason for reason in named if not passed(reason)), first)
     finally:
         SHELL.reset(shell)
         CHECKED.reset(checked)
@@ -9172,13 +9214,13 @@ def shell_denial(
         return first
     if gh_api_writes(command):
         said = f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
-        if not said_already(said, command):
+        if not passed(said):
             return said
     if (
         reads_slack
-        and slack_network(command, request)
+        and slack_network(command, request)  # (Read whatever the OK is for: it may not be able to.)
         and not sends_nothing(command)
-        and not said_already(SLACK_NETWORK, command)
+        and not passed(SLACK_NETWORK)
     ):
         return SLACK_NETWORK
     return None
