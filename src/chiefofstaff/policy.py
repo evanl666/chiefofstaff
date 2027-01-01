@@ -7665,8 +7665,9 @@ def permission_denial(
             return worded(f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}", MERGING_ASKS)
         if reason:
             # (Of what it can't read, none: an OK for the task is for what its card names.)
-            plain = own is not None and not isinstance(reason, Unread)
-            scopes = own.scopes(reason, command, run_folder(row, request)) if plain else ()
+            scopes: Iterable[tuple[str, str]] = ()
+            if own is not None and not isinstance(reason, Unread):
+                scopes = own.scopes(reason, command, run_folder(row, request))
             return asked_first(reason, asks_for(reason, command), scopes=scopes)
     return None
 
@@ -14355,7 +14356,7 @@ NAMED_SETTERS = frozenset({"wait", "vared", "sysread", "zstat", "stat", "strftim
                            "zformat", "zparseopts", "zstyle", "getln", "pcre_match", "ztcp",
                            "zsocket", "zcurses"})  # fmt: skip
 # Variables the shell itself sets from the line (its last word, its text, what matched).
-SHELL_SETS = frozenset({"_", "BASH_COMMAND", "BASH_EXECUTION_STRING", "ZSH_EXECUTION_STRING",
+SHELL_GIVES = frozenset({"_", "BASH_COMMAND", "BASH_EXECUTION_STRING", "ZSH_EXECUTION_STRING",
                         "REPLY", "MAPFILE", "OPTARG", "BASH_REMATCH", "MATCH", "match", "reply",
                         "BASH_ARGV", "FUNCNAME", "history"})  # fmt: skip
 # Those a line that may set any (`export $(cat .env)`) is not taken to.
@@ -14893,7 +14894,7 @@ class Making:
         C+=" $w"; done`)."""
         surroundings = Made((" ",)) if name == "IFS" else Made((f"${name}",))
         events = self.events.get(name)
-        if (self.any and name not in KEPT_NAMES) or name in SHELL_SETS:
+        if (self.any and name not in KEPT_NAMES) or name in SHELL_GIVES:
             surroundings = unread_made(surroundings.texts[0])
         if not events:
             return surroundings
