@@ -565,17 +565,20 @@ class Logbook:
             self.give_back(row, withdrawn["id"], returned)
         return True
 
-    def stored_unsent(self, run_id: str = "", session_id: str = "") -> list[tuple[dict, dict]]:
+    def stored_unsent(
+        self, run_id: str = "", session_id: str = "", kind: str = "worker", on_its_way: bool = False
+    ) -> list[tuple[dict, dict]]:
         """What it has for a worker that is stored for it and not sent to it yet (each item and
-        its message; of one run, for one worker): it waits for a slot, say. One sent whose turn
-        failed, which goes again (Delivery.give_again), is not sent yet either."""
+        its message; of one run, for one worker; of every `kind` for ""): it waits for a slot,
+        say. One sent whose turn failed, which goes again (Delivery.give_again), is not sent yet
+        either; one whose send has begun is (was_sent), and comes with `on_its_way` only."""
         if not self.exists():
             return []
         found = []
         for row in self.store.all(
-            "SELECT * FROM autopilot_outbox WHERE kind='worker' AND message_id IS NOT NULL "
+            "SELECT * FROM autopilot_outbox WHERE (?='' OR kind=?) AND message_id IS NOT NULL "
             "AND state!=? AND (?='' OR run_id=?) ORDER BY created_at, rowid",
-            (WITHDRAWN, run_id, run_id),
+            (kind, kind, WITHDRAWN, run_id, run_id),
         ):
             item = loaded(row, "payload") or {}
             message = self.store.one(
@@ -583,22 +586,51 @@ class Logbook:
                 "AND json_type(meta, '$.prompt') IS NOT NULL",
                 (item["message_id"], session_id, session_id),
             )
-            if message and not self.was_sent(item, message["session_id"]):
+            if message and (
+                not self.was_sent(item, message["session_id"])
+                or (on_its_way and self.being_sent(message))
+            ):
                 found.append((item, self.store.message(message["id"])))
         return found
 
     def was_sent(self, item: dict, session_id: str = "") -> bool:
-        """Whether an item's message was really sent to its worker: past its session's `sent:`
-        mark, and not given back to go again. Stored only, it waits still."""
+        """Whether an item's message was really sent to its worker: its send has begun (sending:
+        it may wait a minute to be admitted, and then it goes), or it is past its session's `sent:`
+        mark and not given back to go again. Stored only, it waits still; so does one whose send
+        failed."""
         session_id = session_id or (item.get("payload") or {}).get("session_id") or ""
-        stored = int(item.get("message_id") or 0)
-        if not stored or stored > int(self.store.get(f"sent:{session_id}") or 0):
+        stored = int(item.get("message_id") or 0) or int(
+            self.store.value(
+                "SELECT coalesce(max(id), 0) FROM messages WHERE session_id=? AND "
+                "json_extract(meta, '$.outbox')=?",
+                (session_id, item.get("id")),
+            )
+        )  # fmt: skip  (Kept on the item only once its delivery returns.)
+        if not stored:
+            return False
+        if stored <= self.sending(session_id):
+            return True
+        if stored > int(self.store.get(f"sent:{session_id}") or 0):
             return False
         try:
             again = json.loads(self.store.get(f"again:{session_id}") or "{}")
         except ValueError:
             again = {}
         return stored not in (again.get("ids") or [] if isinstance(again, dict) else [])
+
+    def being_sent(self, message: dict) -> bool:
+        """Whether a message's send has begun and isn't known to be over."""
+        sent = int(self.store.get(f"sent:{message['session_id']}") or 0)
+        return sent < message["id"] <= self.sending(message["session_id"])
+
+    def sending(self, session_id: str) -> int:
+        """The last message of the send to a session that is under way (Delivery.send_pending marks
+        it just before it, past every check); 0 for none."""
+        try:
+            marker = json.loads(self.store.get(f"sending:{session_id}") or "null")
+            return int(marker["upto"]) if marker else 0
+        except (ValueError, KeyError, TypeError):
+            return 0
 
     def unsend(self, row: dict, message: dict, why: str, returned: str = "",
                said: str = "Withdrawn") -> dict:  # fmt: skip
@@ -622,6 +654,27 @@ class Logbook:
         self.ask_again(row, returned or why)
         self.give_back(row, withdrawn["id"], returned or why)
         return withdrawn
+
+    def may_have_gone(self, row: dict, message: dict, why: str):
+        """An item whose send was under way as Chief of Staff stopped: not known whether it
+        arrived, and never sent again. Its entry says so; what it asked is asked again."""
+        kept = {key: value for key, value in message["meta"].items() if key != "prompt"}
+        self.store.update_message_meta(message["id"], kept)
+        self.store.execute(
+            "UPDATE autopilot_outbox SET state=?, outcome=?, ended_at=? WHERE id=?",
+            (UNKNOWN, why, now(), row["id"]),
+        )
+        action = self.entry(row["entry"]) or {}
+        unknown = self.append(
+            row["run_id"], UNKNOWN, f"Not known whether it went out: {action.get('title')}",
+            state=UNKNOWN, of=row["entry"], subject=action.get("subject") or "",
+            task_id=action.get("task_id") or "", why={"rule": "stopped", "reason": why},
+            payload={"item": row["id"], "kind": row["kind"], "message": message["id"]},
+        )  # fmt: skip
+        self.ask_again(row, why)
+        if asked := (row.get("payload") or {}).get("question"):
+            self.store.set(f"autopilot:setaside:{asked['id']}",
+                           json.dumps({"why": why, "entry": unknown["id"]}))  # fmt: skip
 
     def ask_again(self, row: dict, why: str):
         """The question a stored answer was for, which left Needs you as it was stored: there
@@ -699,7 +752,7 @@ class Logbook:
             return ""
         told = self.store.all(
             "SELECT * FROM autopilot_outbox WHERE kind='worker' AND id!=? AND state!=? AND "
-            "json_extract(payload, '$.decision')=? AND message_id IS NOT NULL",
+            "json_extract(payload, '$.decision')=?",
             (row["id"], WITHDRAWN, decision["id"]),
         )
         if any(self.was_sent(loaded(other, "payload") or {}) for other in told):

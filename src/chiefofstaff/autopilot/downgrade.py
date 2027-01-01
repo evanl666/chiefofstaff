@@ -33,15 +33,19 @@ WHY = "before a downgrade"
 
 
 def withdraw_unsent(store: Store, book: Logbook, why: str) -> list[str]:
-    """Autopilot's prompts stored and not yet transmitted (after their session's `sent:` mark):
-    their prompts removed, each with a `withdrawn` entry, what they answered the owner's again.
-    Returns the tasks they were for."""
+    """Autopilot's prompts stored and not yet transmitted (after their session's `sent:` mark), a
+    note of its to the Router too: their prompts removed, each with a `withdrawn` entry, what they
+    answered the owner's again. One whose send was under way may have arrived: said so, never
+    withdrawn (Logbook.may_have_gone). Returns the tasks they were for."""
     tasks: list[str] = []
-    for item, message in book.stored_unsent():
+    for item, message in book.stored_unsent(kind="", on_its_way=True):
         action = book.entry(item["entry"]) or {}
         with store.transaction():
-            book.unsend(item, message, f"Not delivered yet, {why}.", RESTARTED,
-                        said=f"Withdrawn {why}")  # fmt: skip
+            if book.being_sent(message):
+                book.may_have_gone(item, message, f"Chief of Staff stopped as it was sent, {why}")
+            else:
+                book.unsend(item, message, f"Not delivered yet, {why}.", RESTARTED,
+                            said=f"Withdrawn {why}")  # fmt: skip
         if task_id := (message["meta"].get("task_id") or action.get("task_id") or ""):
             tasks.append(task_id)
     return list(dict.fromkeys(tasks))

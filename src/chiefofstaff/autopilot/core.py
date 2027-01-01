@@ -32,7 +32,7 @@ from ..envelope import wrap
 from ..models import AS_SAVED, Settings
 from ..store import now
 from . import grammar, summary
-from .answers import ENDED_FIRST, Answers, Later, NotKnown, Withdrawn
+from .answers import BUSY, ENDED_FIRST, Answers, Later, NotKnown, Withdrawn
 from .followups import FOLLOWED, FollowUps
 from .hearing import Hearing
 from .logbook import (
@@ -523,6 +523,9 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies, Hearing):
             if row["status"] in {"working", "starting"} or state.busy:
                 on = self.runtime.working_on(session_id)
                 task = self.runtime.tasks.find(on) if on else None
+                if self.book.sending(session_id) and row["status"] not in BUSY:
+                    # Its turn starts now (its send waits to be admitted): stopped as one at work.
+                    self.runtime.update_session(session_id, status="working")
                 await self.runtime.workers.interrupt(session_id, by="Autopilot's Stop")
                 # Only a task still at work waits with Go on (Workers.mark_stopped).
                 if task and task["status"] in {"queued", "running"}:

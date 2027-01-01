@@ -1028,6 +1028,9 @@ class Delivery:
                     state.echo_wait[marker["digest"]] = before_wait
                 if before_ids is not None:
                     state.echo_ids[marker["digest"]] = before_ids
+            if worker["role"] == WORKER and any("outbox" in m["meta"] for m in pending):
+                # It never went: what of Autopilot's may go no more (Stop came) is taken back now.
+                self.runtime.autopilot.still_to_send(worker, pending)
             raise
         state.sends += 1
         if rules_digest:

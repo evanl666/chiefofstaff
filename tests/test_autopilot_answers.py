@@ -7,6 +7,7 @@ import json
 import subprocess
 import sys
 import time
+from contextlib import asynccontextmanager
 
 import pytest
 from conftest import Harness, call_tool, owner_framed, settle
@@ -1484,9 +1485,9 @@ async def test_change_puts_its_decision_to_the_owner_who_then_decides(harness):
 # 0.1.83, the second review: an answer stored for its worker and not sent to it yet.
 
 
-async def no_slot(harness, monkeypatch, decide: bool = False):
+async def no_slot(harness, monkeypatch, decide: bool = False, stored: bool = True):
     """Answered (or its decision card decided), the message stored for a worker that waits for a
-    worker slot: not sent."""
+    worker slot: not sent. Not `stored`: queued still (the owner's work wants the slot)."""
     runtime = harness.runtime
     await on(runtime)
     made = await worker(runtime, harness.router_id)
@@ -1519,7 +1520,7 @@ async def no_slot(harness, monkeypatch, decide: bool = False):
     await judge_proposes(harness, answer="sessions_v1", basis=[cite(owner, "Name it sessions_v1")])
     await until(lambda: entries(runtime, "decided" if decide else "answered"))
     await settle(runtime)
-    assert runtime.delivery.has_unsent(session), "stored for it"
+    assert runtime.delivery.has_unsent(session) == stored, "stored for it"
     assert autopilots(harness, session) == [], "not sent"
     return runtime, made, full, before
 
@@ -1656,12 +1657,13 @@ async def test_a_decision_stored_and_not_sent_is_the_owners_again(harness, monke
     assert ask["status"] == "open"
 
 
-@pytest.mark.parametrize("sent_one", [True, False])
+@pytest.mark.parametrize("sent_one", ["sent", "being sent", "stored"])
 async def test_a_decision_stays_in_force_only_once_a_worker_was_sent_it(
     harness, monkeypatch, sent_one
 ):
-    """Two asked. One was sent it, the other's is stored: Stop takes the other's back, and the
-    decision stands for the first. Both only stored: nobody was told, and it is the owner's."""
+    """Two asked. One was sent it, or is being sent it (its item doesn't name the message yet), the
+    other's is stored: Stop takes the other's back, and the decision stands for the first. Both only
+    stored: nobody was told, and it is the owner's."""
     await harness.connect()
     runtime, made, full, _ = await no_slot(harness, monkeypatch, decide=True)
     book, session = runtime.autopilot.book, made["session_id"]
@@ -1672,14 +1674,18 @@ async def test_a_decision_stays_in_force_only_once_a_worker_was_sent_it(
                            book.generation())  # fmt: skip
     book.claim(other)
     sent = harness.store.add_message(harness.router_id, "notice", "x", {"outbox": other})
-    harness.store.set(f"sent:{harness.router_id}", str(sent["id"] - (not sent_one)))
-    book.stored(other, sent["id"])
-    book.finish(other, "done")
+    harness.store.set(f"sent:{harness.router_id}", str(sent["id"] - (sent_one != "sent")))
+    if sent_one == "being sent":
+        marker = json.dumps({"upto": sent["id"], "digest": "x"})
+        harness.store.set(f"sending:{harness.router_id}", marker)
+    else:
+        book.stored(other, sent["id"])
+        book.finish(other, "done")
     await runtime.autopilot.stop(by="you", why="you pressed Stop")
     await slot_free(runtime, full)
     assert autopilots(harness, session) == []
     [kept] = book.decisions(task_id=made["task_id"])
-    assert kept["status"] == ("active" if sent_one else "withdrawn")
+    assert kept["status"] == ("withdrawn" if sent_one == "stored" else "active")
 
 
 @pytest.mark.parametrize("decide", [False, True])
@@ -1785,3 +1791,127 @@ def test_a_worker_is_in_a_project_only_by_what_was_made_for_it():
         ([{"project": "/p/web", "github": ""}], False),
     ):
         assert in_projects(checkouts, ["acme/web"]) is inside, checkouts
+
+
+# 0.1.83, the re-check: a message whose send has begun is on its way, not unsent.
+
+
+@asynccontextmanager
+async def being_sent(harness, monkeypatch, what: str, fails: bool = False):
+    """Something of Autopilot's for a worker (`what`) past its last check, its send begun and
+    waiting to be admitted (another agent's turn, until what the last one spent is in). Then it
+    goes, or fails."""
+    runtime = await harness.connect()
+    if what == "a follow-up":
+        import test_autopilot_followups as followed
+
+        runtime, made, full = await followed.stored(harness, monkeypatch, question=True)
+    else:
+        runtime, made, full, _ = await no_slot(harness, monkeypatch, decide=what == "a decision")
+    fake = harness.session(made["session_id"])
+    send, begun, admitted = fake.send, asyncio.Event(), asyncio.Event()
+
+    async def waits(*args, **kwargs):
+        begun.set()
+        await admitted.wait()
+        if fails:
+            raise RuntimeError("its agent stopped")
+        return await send(*args, **kwargs)
+
+    fake.send = waits
+    full["is"] = False
+    sending = asyncio.create_task(runtime.workers.pump())
+    await asyncio.wait_for(begun.wait(), 10)
+    yield runtime, made
+    admitted.set()
+    await asyncio.wait_for(asyncio.gather(sending, return_exceptions=True), 10)
+    fake.send = send
+    await settle(runtime)
+
+
+def withdrawn_for(runtime, made) -> list[dict]:
+    return [e for e in entries(runtime, "withdrawn") if e["task_id"] == made["task_id"]]
+
+
+WHAT = ["an answer", "a decision", "a follow-up"]
+
+
+@pytest.mark.parametrize("what", WHAT)
+async def test_stop_stops_the_turn_of_what_is_being_sent(harness, monkeypatch, what):
+    """H1: its last check passed and its send waiting to be admitted, Stop called it withdrawn and
+    let its turn start and run on. It is on its way: Stop stops that turn, and says so."""
+    async with being_sent(harness, monkeypatch, what) as (runtime, made):
+        said = (await runtime.autopilot.stop(by="you", why="you pressed Stop"))["said"]
+        assert harness.session(made["session_id"]).aborted, "its turn is stopped as it starts"
+        assert "withdrawn" not in said and "1 task it had continued waits with Go on" in said
+    harness.session(made["session_id"]).emit("session.idle")
+    await settle(runtime)
+    assert withdrawn_for(runtime, made) == []
+    task = runtime.tasks.get(made["task_id"])
+    assert task["status"] == "waiting" and harness.store.get(f"stopped:{task['id']}")
+    assert questions(harness) == [] and not harness.store.drafts("pending")
+    if what == "a decision":
+        [kept] = runtime.autopilot.book.decisions(task_id=made["task_id"])
+        assert kept["status"] == "active", "it was told"
+
+
+@pytest.mark.parametrize("what", WHAT)
+@pytest.mark.parametrize("how", ["its run ends", "the owner writes", "a downgrade"])
+async def test_what_is_being_sent_is_never_said_withdrawn(harness, monkeypatch, what, how):
+    """H1, at each other moment that takes back what wasn't sent."""
+    from chiefofstaff.autopilot.downgrade import prepare_downgrade
+
+    async with being_sent(harness, monkeypatch, what) as (runtime, made):
+        ap, session = runtime.autopilot, harness.store.session(made["session_id"])
+        if how == "its run ends":
+            await ap.end(ap.run(), by="time", at_its_time=True)
+        elif how == "the owner writes":
+            ap.take_worker_back(session)
+        else:
+            prepare_downgrade(harness.store)
+        assert withdrawn_for(runtime, made) == []
+        if how == "a downgrade":
+            [unknown] = entries(runtime, "unknown")
+            assert unknown["title"].startswith("Not known whether it went out")
+            assert what == "a decision" or len(questions(harness)) == 1, "asked again"
+        stored = [
+            m for m in harness.store.messages(session["id"]) if (m["meta"] or {}).get("outbox")
+        ]
+        assert not any(m["meta"].get("withdrawn") for m in stored), "nor in its chat"
+    assert withdrawn_for(runtime, made) == []
+    assert len(autopilots(harness, made["session_id"])) == 1, "it got it"
+
+
+@pytest.mark.parametrize("what", WHAT)
+async def test_what_failed_as_stop_came_is_taken_back(harness, monkeypatch, what):
+    """H1's other side: its send fails, so it never went: the owner's again, and said so."""
+    async with being_sent(harness, monkeypatch, what, fails=True) as (runtime, made):
+        await runtime.autopilot.stop(by="you", why="you pressed Stop")
+        assert withdrawn_for(runtime, made) == []
+    assert len(withdrawn_for(runtime, made)) == 1
+    assert autopilots(harness, made["session_id"]) == []
+    if what == "a decision":
+        [kept] = runtime.autopilot.book.decisions(task_id=made["task_id"])
+        assert kept["status"] == "withdrawn", "never in force"
+    else:
+        assert len(questions(harness)) == 1
+
+
+async def test_a_downgrade_takes_back_its_note_to_the_router(harness):
+    """Its "Autopilot is on" note, stored while the Router works, isn't sent: an older version
+    would give it to the Router after the downgrade."""
+    from chiefofstaff.autopilot.downgrade import prepare_downgrade
+
+    runtime = await harness.connect()
+    await said_in_page(runtime, harness.router_id, "Good morning.")
+    await on(runtime)
+    await settle(runtime)
+    [note] = [
+        m for m in harness.store.messages(harness.router_id) if (m["meta"] or {}).get("outbox")
+    ]
+    assert "prompt" in note["meta"]
+    assert note["id"] > int(harness.store.get(f"sent:{harness.router_id}") or 0), "not sent"
+    prepare_downgrade(harness.store)
+    assert "prompt" not in harness.store.message(note["id"])["meta"]
+    [withdrawn] = entries(runtime, "withdrawn")
+    assert withdrawn["title"].startswith("Withdrawn before a downgrade: Turned on")
