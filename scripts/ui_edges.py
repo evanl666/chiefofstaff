@@ -21612,6 +21612,11 @@ async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[s
     runtime.add_message(worker, "draft", text, {"draft_id": draft["id"]})
     delay = replies.DELAY
     replies.DELAY = 3600.0  # (Never due while the page is looked at.)
+
+    async def unread(_entry):
+        """(Its judge, which would take it back at once: this draft answers nothing in Slack.)"""
+
+    autopilot.judge_reply = unread
     try:
         queued = autopilot.queue_reply(store.session(worker), draft,
                                        {"kind": "dm", "key": "D0ALICE01",
@@ -21643,6 +21648,7 @@ async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[s
         await expect(card.get_by_role("button", name="Send")).to_be_visible()
         assert not errors, errors
     finally:
+        del autopilot.judge_reply
         await context.close()
         store.update_draft(draft["id"], status="rejected")
         if autopilot.run() is not None:

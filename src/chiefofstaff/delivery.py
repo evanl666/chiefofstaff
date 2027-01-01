@@ -297,7 +297,7 @@ class Delivery:
         def slot_back():
             """The slot this took, free again: not once another message's turn was sent with it
             (two that found the worker at rest, its slot then held up by a background step)."""
-            if self.states[session_id].sends == sends:
+            if row["role"] != WORKER or self.states[session_id].sends == sends:
                 self.states[session_id].busy = False
                 self.runtime.background(self.runtime.workers.pump())
 
