@@ -1045,23 +1045,23 @@ def header_at(lines: list[str], start: int, *patterns: re.Pattern) -> list[re.Ma
     return found
 
 
-def body_of(lines: list[str], start: int, stop: int) -> tuple[str, dict[str, int], bool]:
+def body_of(lines: list[str], start: int, stop: int) -> tuple[str, dict[str, int], str]:
     """A message's text between its header and the next one's (or the end), without the blank
-    lines around it; its reactions ("robot_face" -> how many), and whether Slack says it starts
-    a thread. Slack writes "Reactions: …" (and in a channel "Thread: 2 replies …") after the
-    text."""
+    lines around it; its reactions ("robot_face" -> how many), and Slack's line on the thread it
+    starts ("" for none). Slack writes "Reactions: …" (and in a channel "Thread: 2 replies …")
+    after the text."""
     kept = lines[start:stop]
     while kept and not kept[-1].strip():
         kept.pop()
     reactions: dict[str, int] = {}
-    replied = False
+    replied = ""
     while kept and (
         (found := REACTIONS_LINE.fullmatch(kept[-1])) or THREAD_INFO_LINE.fullmatch(kept[-1])
     ):
         if found:
             reactions = {name: int(count) for name, count in REACTION.findall(found["reactions"])}
         else:
-            replied = True
+            replied = replied or kept[-1]  # (Slack's own is the last: one above it is text.)
         kept.pop()
     # Its blank lines before it, left out at once (one at a time from the list's start, each
     # moved all the others: 40,000 of them before a word, 0.1 s each time its listing was read,
@@ -1084,9 +1084,11 @@ def section_entry(
     link: str = "",
     reactions: dict[str, int] | None = None,
     people: list[tuple[str, str]] | None = None,
+    replies: str = "",
 ) -> dict:
     """One message of Slack's JSON answers, in the fields `parse` gives (`head`: Slack's
-    line on who wrote it where, as its earlier format wrote it; never an email address)."""
+    line on who wrote it where, as its earlier format wrote it; never an email address), with
+    Slack's line on the thread it starts (`replies`: "Thread: 2 replies (latest: …)")."""
     words = unattributed(text)
     name = " ".join((person["name"] or "").split())
     where = where.strip().lstrip("#")
@@ -1113,6 +1115,7 @@ def section_entry(
         "said": entities("\n".join(line.rstrip() for line in words.splitlines())),
         "link": link,
         "head": head,
+        "replies": replies,
         "raw": text,
         "reactions": list(reactions or {}),
         "reacted": dict(reactions or {}),  # How many reacted with each.
@@ -1296,6 +1299,7 @@ def channel_listing(lines: list[str]) -> tuple[list[dict], bool, bool] | None:
                 where=where,
                 thread_ts=stamp if replied else "",
                 reactions=reactions,
+                replies=replied,
             )
         )
     forged = bool(set(headers) - set(accepted))

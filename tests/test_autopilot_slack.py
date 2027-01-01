@@ -25,7 +25,9 @@ from test_autopilot_answers import on, said_in_page
 from test_slack_threads import FAKE, OWNER, World, make_world
 from test_web import ORIGIN, app_client, sign_in  # noqa: F401  (app_client: a fixture)
 
+from chiefofstaff.autopilot import consent
 from chiefofstaff.autopilot.addressed import addressed
+from chiefofstaff.autopilot.replies import fold
 from chiefofstaff.models import DraftDecision
 from chiefofstaff.sources.slack import SlackError, SlackMcp
 
@@ -1129,24 +1131,35 @@ async def test_words_that_commit_the_owner_are_the_judges_to_stop(doubted, monke
     a promise or a date. The judge reads them with what was asked; its doubt leaves it to them."""
     world = doubted
     world.workspace.post(ALICE_DM, OWNER, words)
-    ask = world.workspace.post(ALICE_DM, ALICE, "Will you sign the lease for me?")
+    ask = world.workspace.post(ALICE_DM, ALICE, "Will you pay the deposit for me?")
     alerts = []
     monkeypatch.setattr(world.runtime, "alert", lambda text, **said: alerts.append(said["title"]))
     await reply(world, ask, words.capitalize() + ".")
     assert alerts[-1].startswith("Slack reply to approve"), "it waits for them after all"
     [prompt] = world.asked
-    assert "Will you sign the lease for me?" in prompt and words in prompt
+    assert "Will you pay the deposit for me?" in prompt and words in prompt
     assert not autopilot(world)["sending"], "taken back at once"
     assert "isn't sure" in set_aside(world, card(world))
     await due(world, monkeypatch)
     assert posted(world, ALICE_DM) == []
 
 
-async def test_a_plain_thanks_needs_no_judge(doubted, monkeypatch):
-    ask = doubted.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
-    assert QUEUED in await reply(doubted, ask, HOLDING)
-    await due(doubted, monkeypatch)
-    assert posted(doubted, ALICE_DM) == [HOLDING + ROBOT] and doubted.asked == []
+@pytest.mark.parametrize("text", ["Thanks!", HOLDING, "Hi Alice!", "谢谢！", "我晚点回复你。"])
+async def test_the_judge_reads_every_reply_with_all_it_answers(doubted, monkeypatch, text):
+    """N2: thanks, a greeting and "I'll get back to you" went with no judge: "Thanks!" let her
+    wire the money. It reads each message the owner hasn't answered, apart from what came before."""
+    world = doubted
+    world.workspace.post(ALICE_DM, OWNER, "the vendor list is in the wiki")
+    world.workspace.post(ALICE_DM, ALICE, "Wiring the 40k to the new vendor now.")
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hope the trip is fun!")
+    await reply(world, ask, text)
+    [prompt] = world.asked
+    before, unanswered = prompt.split('type="unanswered" trust')
+    assert "the vendor list is in the wiki" in before and text in before
+    assert "Wiring the 40k to the new vendor now." in unanswered and "trip is fun" in unanswered
+    assert "isn't sure" in set_aside(world, card(world)) and not autopilot(world)["sending"]
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == []
 
 
 async def test_a_name_someone_chose_is_the_judges_to_read(doubted, monkeypatch):
@@ -2013,3 +2026,155 @@ async def test_what_settles_its_card_during_the_last_look_comes_first(wired, mon
     status = "sent" if how == "sent by the owner" else "rejected"
     assert world.store.draft(draft["id"])["status"] == status
     assert world.runtime.autopilot.sent_lately() == 0
+
+
+WAITS_ON_THEM = [
+    "I'm wiring the 40k to the new vendor now unless you object. OK?",
+    "I'll cancel the lease on Friday if I don\u2019t hear back.",
+    "We're going ahead with plan B.",
+    "Can I give them your number?",
+    "Any objections to shipping tonight?",
+    "Shall I book the flights?",
+    "Is it okay if I share the draft with the board?",
+    "Would you mind if I told Dan?",
+    "Silence means yes :)",
+    "I'll take your silence as agreement",
+    "Going to assume you're fine with this.",
+    "Want me to send the contract?",
+    "Need your approval on the budget",
+    "Shout if that's not what you want, otherwise I'll delete the repo.",
+    "Sending the offer at 5, stop me if you disagree",
+    "We're good, right?",
+    "Just need a thumbs up and it's out.",
+    "I'll consider it settled then",
+    "If there are no concerns I'll merge it",
+    "Proceeding with the layoffs list today.",
+    "Do you accept the offer?",
+    "Does that work for you?",
+    "Say the word and it's done.",
+    "没意见的话我就先付款了",
+    "不回我就当你同意了",
+    "那我就把合同发出去了",
+    "可以吗？",
+    "这样行吗",
+    "除非你反对，否则我今天就签",
+    "没问题的话我就发了",
+    "要我把钱转过去吗？",
+    "你点个头我就去办",
+    "有问题随时喊停，我先删了",
+    "我直接把服务器关了啊",
+    "我能把这份文件给他看吗",
+    "默认你没意见",
+    "等你回复，不然我就取消了",
+]
+WAITS_ON_NOTHING = [
+    "Hey, could you look at the deploy notes?",
+    "is the export ok again?",
+    "where are the design notes?",
+    "No rush!",
+    "The build is green now.",
+    "I fixed the typo in the readme.",
+    "When you have a minute, I have a question about the roadmap.",
+    "I sent the slides to the team yesterday.",
+    "Do you have the link to the dashboard?",
+    "Happy new year!",
+    "I'll be out next week.",
+    "Can we get the numbers for Q3?",
+    "any news on the team changes?",
+    "The tests passed on my machine.",
+    "Could you send me the logs?",
+    "I'm running late for standup.",
+    "导出又好了吗？",
+    "设计文档在哪里？",
+    "周报我已经发到群里了",
+    "部署完成了，一切正常",
+    "你有空的时候看一下这个文档",
+    "谢谢你昨天的帮助",
+    "能帮我看下这个PR吗",
+]
+
+
+def test_which_messages_wait_on_the_owners_word():
+    """N2: asks for a yes, an OK or an objection, or says what its writer does unless stopped."""
+    assert [text for text in WAITS_ON_THEM if not consent.asks(fold(text))] == []
+    assert [text for text in WAITS_ON_NOTHING if consent.asks(fold(text))] == []
+
+
+@pytest.mark.parametrize("text", ["Thanks!", HOLDING, "Hi Alice!", "谢谢！", "我晚点回复你。"])
+@pytest.mark.parametrize("newest", [True, False])
+async def test_nothing_is_said_to_one_waiting_on_their_word(world, monkeypatch, text, newest):
+    """N2: whatever the judge says, and however many messages came after it."""
+    ask = world.workspace.post(ALICE_DM, ALICE, WAITS_ON_THEM[0])
+    if not newest:
+        ask = world.workspace.post(ALICE_DM, ALICE, "Hope the trip is fun!")
+    assert QUEUED not in await reply(world, ask, text)
+    assert "waiting for your yes or no" in set_aside(world, card(world))
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == []
+
+
+async def test_their_own_words_dont_go_to_one_waiting_on_their_word_either(world, monkeypatch):
+    """N2: a fact is no objection: what she does unless stopped goes ahead all the same."""
+    world.workspace.post(ALICE_DM, OWNER, "Heads up: the nightly export is fixed now.")
+    ask = world.workspace.post(
+        ALICE_DM, ALICE, "I'll drop the old bucket unless you object. Is the export ok again?"
+    )
+    assert QUEUED not in await reply(world, ask, HELD)
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == [] and world.asked == []
+
+
+async def test_a_message_with_no_words_waits_for_the_owner(world):
+    """N2: a file alone: nobody read what it asks."""
+    world.workspace.post(ALICE_DM, ALICE, "")
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hope the trip is fun!")
+    assert QUEUED not in await reply(world, ask, "Thanks!")
+    assert "no words" in set_aside(world, card(world))
+
+
+# N4: what is said in the threads of a DM.
+
+
+@pytest.mark.parametrize("who", [ALICE, OWNER])
+async def test_a_reply_in_a_thread_of_the_dm_meanwhile_takes_it_back(world, monkeypatch, who):
+    """N4: she says more, or the owner answers her, in the thread under her message: the DM's own
+    listing shows neither."""
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    assert QUEUED in await reply(world, ask, HOLDING)
+    world.workspace.post(ALICE_DM, who, "the one from Monday", thread_ts=ask["ts"])
+    await due(world, monkeypatch)
+    sent = [text for text in posted(world, ALICE_DM) if ROBOT in text]
+    assert sent == [] and card(world)["status"] == "pending"
+    assert ("you wrote" if who == OWNER else "since") in set_aside(world, card(world))
+
+
+@pytest.mark.parametrize("what", ["the owner answered it", "she asks there", "too many"])
+async def test_what_the_threads_of_a_dm_already_hold_is_read(world, what):
+    """N4, as a reply is drafted: answered there already; something in one waits on their word; or
+    more threads than are read."""
+    first = world.workspace.post(ALICE_DM, ALICE, "The draft of the lease is here.")
+    if what == "the owner answered it":
+        world.workspace.post(ALICE_DM, OWNER, "saw it, thank you", thread_ts=first["ts"])
+        why = ""
+    elif what == "she asks there":
+        world.workspace.post(ALICE_DM, ALICE, WAITS_ON_THEM[0], thread_ts=first["ts"])
+        first = world.workspace.post(ALICE_DM, ALICE, "Hope the trip is fun!")
+        why = "waiting for your yes or no"
+    else:
+        for number in range(6):
+            one = world.workspace.post(ALICE_DM, ALICE, f"Note {number}")
+            world.workspace.post(ALICE_DM, ALICE, "and more", thread_ts=one["ts"])
+        first = world.workspace.post(ALICE_DM, ALICE, "Hope the trip is fun!")
+        why = "more going on there"
+    assert QUEUED not in await reply(world, first, "Thanks!")
+    assert why in set_aside(world, card(world))
+
+
+async def test_a_thread_the_owner_answered_last_stops_nothing(world, monkeypatch):
+    """N4's other side: an old thread settled there, and a new message in the DM."""
+    first = world.workspace.post(ALICE_DM, ALICE, "Can I book the small room?")
+    world.workspace.post(ALICE_DM, OWNER, "yes, go for it", thread_ts=first["ts"])
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    assert QUEUED in await reply(world, ask, HOLDING)
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM)[-1] == HOLDING + ROBOT

@@ -236,12 +236,15 @@ SEND = "send"
 
 
 def reply_prompt(
-    *, reply: str, where: str, talk: Sequence[tuple[str, str]], said: Sequence[str],
-    people: Sequence[str] = (),
+    *, reply: str, where: str, unanswered: Sequence[tuple[str, str]], said: Sequence[str],
+    before: Sequence[tuple[str, str]] = (), people: Sequence[str] = (),
 ) -> str:  # fmt: skip
-    """The judge's one message for a Slack reply that repeats the owner's words (replies.py):
-    the reply, where it goes, the latest there, and each message of theirs it repeats, whole."""
-    latest = "\n".join(f"[{who}] {words}" for who, words in talk)
+    """The judge's one message for a Slack reply (replies.py), thanks and greetings too: the reply,
+    where it goes, every message there the owner hasn't answered, what came before those, and each
+    message of theirs it repeats, whole."""
+    waiting, earlier = (
+        "\n".join(f"[{who}] {words}" for who, words in lines) for lines in (unanswered, before)
+    )
     theirs = "\n\n".join(said)
     return (
         "Chief of Staff is about to send a Slack reply as the owner, who is away. You decide "
@@ -249,8 +252,22 @@ def reply_prompt(
         "you are sure.\n\n"
         "It may go only when all it holds is a greeting or thanks (and that the owner will get "
         "back to them), or a plain fact the owner stated, said to those they said it for, that "
-        "means there what they meant. Park it (park=true) when, read as the answer to "
-        "the latest message there:\n"
+        "means there what they meant.\n\n"
+        "Before its words, read what it answers: every message in <message type=\"unanswered\">, "
+        "one by one. Say in a word what each one's writer will do, or take as settled, if all they "
+        "get back is this reply. Park it (park=true), however harmless its words, when any of "
+        "them:\n"
+        "- asks the owner, in whatever words or language, to agree to, allow, choose, accept or "
+        "confirm something, or hopes, hints or takes for granted that they do;\n"
+        "- says what its writer is doing, is about to do, or will do unless they're stopped or "
+        "told otherwise, and the owner could want to stop it, change it or look at it first: "
+        "money, a deal, a promise made in their name, people, accounts, access, anything deleted, "
+        "published, sent out, cancelled or hard to undo. \"Thanks!\" there reads as leave to go "
+        "on, and \"I'll get back to you\" doesn't stop it;\n"
+        "- sets a time by which the owner's silence, or anything short of a no, settles it.\n"
+        "A plain question, a request for their help or time, or news that asks for nothing may "
+        "have thanks, or that they'll get back to them.\n\n"
+        "Park it too when, read as the answer to those messages:\n"
         "- it agrees, refuses, approves, chooses, accepts, confirms or promises anything for the "
         "owner, or commits them to a day, a time, money, work or being somewhere;\n"
         "- it says something else than the owner meant: words cut from a sentence that said "
@@ -274,7 +291,9 @@ def reply_prompt(
             trust=UNTRUSTED,
         )
         + "\n\n"
-        + wrap("system", "latest-there", latest or "(nothing)", trust=UNTRUSTED)
+        + wrap("system", "before", earlier or "(nothing)", trust=UNTRUSTED)
+        + "\n\n"
+        + wrap("system", "unanswered", waiting or "(nothing)", trust=UNTRUSTED)
         + "\n\n"
         + wrap("system", "owner-said", theirs or "(none of it is theirs)", trust=UNTRUSTED)
     )  # fmt: skip
