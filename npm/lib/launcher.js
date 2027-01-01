@@ -298,7 +298,8 @@ async function consent(env, target, io) {
   return io.ask(
     "Chief of Staff is a Python app that runs through uv, which isn't on this computer.\n" +
       `Download uv ${UV_VERSION} (about 17 MB, from github.com/astral-sh/uv) into ${target}?\n` +
-      "Nothing else on your system changes. [Y/n] ",
+      "uv then downloads Chief of Staff, and Python if you need it, into uv's own folders (about\n" +
+      "200 MB). Your PATH and shell profile stay as they are. [Y/n] ",
   );
 }
 

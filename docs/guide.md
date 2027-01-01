@@ -27,7 +27,8 @@ already use (see [Safety and privacy](#safety-and-privacy)).
 npx chiefofstaff --demo   # or, with uv: uvx chiefofstaff@latest --demo
 ```
 
-Without uv, `npx` asks once before fetching it (about 17 MB) into a cache folder of its own.
+Without uv, `npx` asks once before fetching it (about 17 MB) into a cache folder of its own. uv then
+keeps the app, and a Python if you have none, in its usual folders (about 200 MB).
 
 Your browser opens on Home and a short scenario plays on scripted agents: a request becomes three
 tasks on Copilot, Codex and Claude, one worker tells another what it changed, one asks you a
@@ -724,7 +725,9 @@ to remove what it made; your own checkouts were never changed.
 
 1. `uv tool uninstall chiefofstaff` (or `pipx uninstall chiefofstaff`, or delete the virtual
    environment you installed it in). Started with `npx`? Delete the uv it fetched, if it did:
-   `~/Library/Caches/chiefofstaff` on macOS, `~/.cache/chiefofstaff` on Linux.
+   `~/Library/Caches/chiefofstaff` on macOS, `~/.cache/chiefofstaff` on Linux. What that uv
+   downloaded (the app, maybe a Python) is in `~/.cache/uv` and `~/.local/share/uv`: delete these
+   too unless you use uv for something else.
 2. Delete the data folder and the task folders (`.chief/`), as above.
 3. Delete the Copilot runtimes it downloaded for itself, about 180 MB each:
    `~/Library/Caches/github-copilot-sdk` on macOS, `~/.cache/github-copilot-sdk` on Linux. Another

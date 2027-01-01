@@ -2,21 +2,22 @@
 
 ## 0.1.82 (2026-12-31)
 
-- **Workers can search with a regex again.** A command such as `grep -E "(red|blue).*car" notes.txt`
-  or `sed 's/.*x//' names.txt` was refused as reading your saved credentials, with no card: its `.*`
+- **Workers can search with a regex again.** A command such as `grep -E "(red|blue).*" notes.txt`
+  or `sed 's/.*\///' paths.txt` was refused as reading your saved credentials, with no card: its `.*`
   was taken for a shell's pattern that may match `.netrc`. So were `cat src/*/*` and
   `wc -l seeds/**/*.json`, though a shell's `*` matches no leading dot. A regex given to `grep`,
   `rg`, `sed` or `awk`, or to Python's or JavaScript's own regexes, no longer counts as a file's
   name. Naming one of those files stays refused wherever it stands, as does a pattern that may reach
   one (`cat ~/.*`, `cd ~ && cat .n*`, `sh -c 'cat ~/.*'`, a Python `glob('~/.*')`). What the check
   doesn't know for a regex is still refused, so some harmless commands are, such as `ls -d .*`,
-  `find . -name '.*'`, a search with an option it doesn't know (`rg -g '*.py' '.*'`), or a regex kept
-  in a variable.
+  `find . -name '.*'`, a search with an option it doesn't know (`grep -r --include='*.py' '.*' src`,
+  `rg -g '*.py' '.*'`), or a regex kept in a variable.
 - **`npx chiefofstaff` starts it too.** With Node 18+, `npx chiefofstaff --demo` or `npx
   chiefofstaff` runs the newest release, as `uvx chiefofstaff@latest` does: through your uv, or,
   when there is none, a uv it downloads after asking (0.14.0, about 17 MB, checked against its
-  pinned SHA-256 and kept in a cache folder of its own; nothing else on your system changes). In a
-  script or an agent's shell it downloads nothing unless `CHIEFOFSTAFF_YES=1` is set;
+  pinned SHA-256 and kept in a cache folder of its own; uv then keeps Chief of Staff, and a Python
+  if you have none, in its usual folders, about 200 MB, and your PATH stays as it is). In a
+  script or an agent's shell it downloads no uv unless `CHIEFOFSTAFF_YES=1` is set;
   `CHIEFOFSTAFF_VERSION=0.1.81` runs that release. The launcher is published to npm with each
   release.
 

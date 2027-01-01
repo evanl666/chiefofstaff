@@ -23,7 +23,7 @@ ZH_INSTALL = """
 <p class="eyebrow">开始使用</p><h1>先看看，再交给它<br>第一件真事。</h1>
 <p class="lead">Chief 在你的电脑上运行。无需注册 Chief 账号，也不用部署服务器。</p>
 <h2 id="demo">1. 看脚本演示</h2><p>有 Node 18+ 的话，运行：</p>
-<pre><code>npx chiefofstaff --demo</code></pre><p>已<a href="https://docs.astral.sh/uv/getting-started/installation/">安装 uv</a> 也可以运行 <code>uvx chiefofstaff@latest --demo</code>。没有 uv 时，npx 会先问你一次，再把 uv（约 17 MB）下载到它自己的缓存文件夹，不改动系统其他地方。</p><p>浏览器打开真实界面，里面是脚本生成的任务、决策和结果。无需登录 agent，也不调用真实模型。演示数据不代表你的真实工作已经完成。</p>
+<pre><code>npx chiefofstaff --demo</code></pre><p>已<a href="https://docs.astral.sh/uv/getting-started/installation/">安装 uv</a> 也可以运行 <code>uvx chiefofstaff@latest --demo</code>。没有 uv 时，npx 会先问你一次，再把 uv（约 17 MB）下载到它自己的缓存文件夹；之后 uv 会把应用（没有 Python 的话还有 Python）放在 uv 自己的文件夹里，约 200 MB，不改你的 PATH。</p><p>浏览器打开真实界面，里面是脚本生成的任务、决策和结果。无需登录 agent，也不调用真实模型。演示数据不代表你的真实工作已经完成。</p>
 <h2 id="real-work">2. 安装并开始真实工作</h2><p>需要 macOS 或 Linux、Python 3.11+、git，以及一个可用的 coding agent。Windows 为实验性支持，目前仅支持 Copilot。</p>
 <pre><code>uv tool install chiefofstaff
 chiefofstaff</code></pre><p>已使用 pipx？可运行 <code>pipx install chiefofstaff</code>，再运行 <code>chiefofstaff</code>。也可以不安装，每次直接运行最新版：<code>npx chiefofstaff</code> 或 <code>uvx chiefofstaff@latest</code>。</p>
