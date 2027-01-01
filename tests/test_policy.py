@@ -3499,7 +3499,7 @@ def test_each_letter_unicode_folds_to_plain_ones_is_read_so():
 def test_the_docs_say_a_name_is_read_with_the_letters_the_file_system_folds():
     """QA's E-5r: RC4's docs said a name is read in any case "as macOS's file system finds it",
     which also folds letters past ASCII's. Each says so of the letters too."""
-    for name in ("CHANGELOG.md", "SECURITY.md", "docs/reference.md"):
+    for name in ("SECURITY.md", "docs/reference.md"):
         assert re.search(r"in any case and with (?:the|those) letters", docs_text(name)), name
 
 
@@ -3699,8 +3699,7 @@ def test_what_ask_first_doesnt_read_runs_and_the_docs_name_it(command, feature):
     named = LIMITS[command]
     assert named in docs_text("SECURITY.md"), named
     if command in list(LIMITS)[:2]:  # (QA's E-4 lines that run: named in each doc.)
-        for name in ("CHANGELOG.md", "docs/reference.md"):
-            assert named in docs_text(name), (name, named)
+        assert named in docs_text("docs/reference.md"), named
 
 
 # 0.1.83 (server QA's E-4r2 and H-1 on 0.1.81 RC5): code fed to

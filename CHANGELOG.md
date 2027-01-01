@@ -2,137 +2,37 @@
 
 ## 0.1.83 (unreleased)
 
-- **A line the floor can't read runs when it names nothing it holds, and gets a card when it does.**
-  Such a line (a command's name the shell makes, code fed to a shell, a gh or git it couldn't be
-  sure of, git configuration that runs a command, one too complex, and the like) was refused as it
-  was written, which left workers stuck on ordinary work. It runs at once now unless it names the
-  action itself, such as `gh repo delete`, `npm publish`, a push to `main` or `rm -rf ~`, as code or
-  as text a shell may run, with its values put in and its escapes and base64 read; then it waits for
-  your OK on a card that shows the line, which Autopilot allows only where it may allow everything
-  the line names. So `gh api repos/o/r/issues/$n` runs without quotes around it, and
-  `n="1 -X DELETE"; gh api repos/o/r/hooks/$n` waits. A line that names printing your credentials
-  (`gh auth token`) stays refused, with no card. Words such as push, token or gh in a Python
-  heredoc, a message or a file's name don't count. A line *Ask first* can't read gets a card too,
-  not a refusal; gh run by a name or with words that can't be read (`$G pr merge 3`) asks there as
-  gh does, a merge yours to make; and a `git config --global` that sets a command to run waits for
-  your OK. What a line does without naming it (put together by a program, through a script or a
-  file) may run, a known limit.
-- **Everyday searches and patterns run in a worker's own folder.** 0.1.82 stopped taking a regex in
-  `grep` or `sed` for the name of a file that keeps your credentials, but still refused, with no
-  card, a search of a whole folder (`grep -rE '(a|b).*' .`, `rg -g '*.py' '(a|b).*'`,
-  `grep -r --include='*.py' …`), `git --no-pager grep`, `ls -d .*`, `find . -name '.*'`, and
-  `src/*/*` given to `echo`, `rm`, `mv`, `tar`, `jq` or `git add`. The floor now reads the folder
-  the line runs in and where each `cd` in it leads. They run where that is plainly neither your home
-  folder, one above it nor a dot folder in it; where it isn't known (`cd "$X"`, `cd ..`, `CDPATH` or
-  `HOME` set, a link that leads home), or the line may turn a name into another path
-  (`for f in .n*; do cat ~/$f; done`), they stay refused.
-- **More everyday lines run, read for what they do.** The environment's names without their values
-  (`env | grep -iE '^openai[A-Z_]*=' | cut -d= -f1`, `v=GH_TOKEN; [ -n "${!v}" ]`); a tool in a
-  folder another program names (`$(npm bin)/eslint .`); a loop over your own scripts
-  (`for f in scripts/*.sh; do "$f"; done`); and git's settings given by variables
-  (`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository …`).
-- **A refusal says what in the line it is for.** One for a pattern that may match a file that keeps
-  your credentials names the pattern, and says how to write the line so that it runs.
-- **A worker's question about something else is yours to answer.** A worker that asked "Run
-  `caffeinate -i nc …`?" was told "The owner decided this already" with the answer to "Run
-  `echo 'sudo true' | sh`?": the options were the same, and the answer, a longer message in its
-  chat, had mentioned the second command. (Nothing ran, and *Ask first* still asks for a command
-  itself.) The same could happen to two questions that differ only in a number, an option of a
-  command or what their options name: *Merge PR 12?* and *PR 13?*, *v20* and *v22*, `git push` and
-  `git push --force`, *Deploy to staging* and *Deploy to prod*. Now what a question names tells it
-  apart, in English and Chinese: for example another command, file, branch, repository, PR, link,
-  person, channel, version, amount or date is another decision, whatever the options, wherever asks
-  are joined or an answer is reused (decision cards, reported questions, the agent's own question
-  card, a decision the Router records or you change, a Router note, a Slack thread, Autopilot's own
-  answers). The same question in other words still isn't asked twice, also with the command in other
-  spacing or quotes, a PR by its number or its link, or a date the other way round. When only one of
-  two questions names such a thing, or says more closely which one it means ("Restart the billing
-  server?"), you may see a second card; a detail in plain words that only one adds may still go
-  unseen. A worker given your earlier answer now reads which question you answered and how to ask
-  its own.
-- **Your words in a worker's chat answer the card they are about.** With two of its decision cards
-  open, one message ("Allow once") was kept as your decision on both. Now it answers the card it
-  points to (its command, file or PR, or an option only that card has), or all when you say so (*yes
-  to both*); the others stay under *Needs you*. The Router, passing your answer on, is asked which
-  card it is for.
-- ***Allow once* under *Ask first* is for what its card said.** It let the line past every check
-  after the first, one that couldn't read the line too (server QA's O-1 on 0.1.81 RC4). A check the
-  card didn't name has a card of its own now; what it named isn't asked again.
-- **The floor reads a command named by what its line makes.** `C=$(echo gh auth token); $C`,
-  `printf -v C 'gh auth token'; $C`, `C='npm publish'; $C` and the like ran with no card, a known
-  limit. The name is now worked out from the line's own words, for bash, zsh and sh: a variable
-  however the line sets it (`+=`, an array, `${X:-…}`, `${C#x}`, `${!N}`, `declare -n`, a loop), a
-  positional word (`"$@"`), a program looked up (`$(which npm) publish`), what `read` takes from the
-  line's own text (`while read C; do $C publish; done <<< npm`) and what `echo`, `printf` or a
-  heredoc prints; and the command it makes is read as if it were written so. A name it can't work
-  out waits for your OK where it is given your home folder to delete (`$C -rf ~`). Ordinary uses run
-  as before (`PY=$(which python3); $PY -m pytest`, `CC=${CC:-clang}; $CC x.c`). A name from an
-  earlier line or the environment is still a known limit, among others.
-- **The floor and *Ask first* read code fed to a shell in more of the ways a line gives it.** In
-  0.1.81 these were known limits (server QA's E-4r2 on its RC5): a shell `eval` runs on what is
-  piped or written to it (`| eval sh`, `| (true; eval sh)`, `> >(true; eval sh)`), zsh's `time`
-  before a group (`| time { …; sh; }`), `exec` inside a group or a compound command
-  (`{ exec < s.sh; sh; }`), and a descriptor's path spelled otherwise (`/DEV/fd/3`, `//dev/fd/3`,
-  `/./dev/fd/3`) ran with no card, for every worker the floor's `npm publish` or `rm -rf ~` fed so
-  too (a push to `main` and `gh auth token` through `> >(true; eval sh)`). Each is read now, with
-  its class: a command's input reaches the code it runs in place (`eval`'s, a shell's `-c`, a
-  trap's, a substitution's: `| sh -c sh`, `| echo "$(sh)"`) and every command of a group, a
-  subshell, a compound command, a function or a process substitution it is given to, past `time`,
-  `!`, `builtin`, zsh's `noglob` and the launchers a Slack reader's check knows (`| caffeinate sh`),
-  and the shell `sudo -s` or `script` starts given no command; what `exec` gives a shell after it,
-  in a group, a compound command or `eval`'s code too; a group's, a subshell's or a loop's own input
-  given after it (`{ sh; } <<< '…'`, `done < <(…)`); a descriptor's path in any case and with `//`,
-  `.`, `..`, the boot volume's other names or a pattern in it (`/d?v/fd/3`), and a descriptor the
-  line opens on code it makes where it runs a shell, `eval` or a trap
-  (`exec 3< <(…); bash < "/dev/fd/$N"`); a shell by a versioned name (`bash5`, `ksh93`, `zsh-5.9`)
-  and a few more shells; `at` and `batch` (the floor too now), and `parallel` given no command;
-  `BASH_ENV` or `ENV` set to a device or a process substitution; and a command named by what the
-  line read of its input (`| while read c; do $c; done`). Under *Ask first* what one `echo` or
-  `printf` pipes to `eval sh` is read as the code it runs, as for `| sh`, and what can't be read
-  waits on its card. The floor reads code `eval`, a trap or a shell's `-c` runs whose command a
-  substitution or a variable makes: what one `echo` or `printf` prints as that code, a setup
-  generator's output (`eval "$(ssh-agent -s)"`, `brew shellenv`, `pyenv init -`, `gh completion`…)
-  and a plain file's (`cat s.sh`) as a script's, and anything else as code it can't read, judged as
-  any line it can't read (above). Still known limits, an open class (see *Known limits* in
-  `SECURITY.md`): a script a shell runs from a file (one the line writes first too), xargs given
-  code, a launcher or runner it doesn't know, a shell on another machine (`ssh localhost`), an
-  interpreter, and code a line makes as it runs otherwise.
-- **The floor holds deleting your home folder by its other names.** In 0.1.81 these were known
-  limits (server QA's H-1 on its RC5): `rm -rf ~EVAN`, `cd ~ && rm -rf ~+`,
-  `rm -rf /System/Volumes/Data/Users/<you>` and the like ran with no card, for every worker and with
-  *Ask first*. The floor now reads the home folder as the shell and macOS find it: by its owner's
-  name in any case (`~USER`), the folder a line is in (`$PWD`, `$(pwd)`, `~+`, `~0`), the one it was
-  in before (`$OLDPWD`, `~-`), the directory stack (`~1`, `~-1`; an entry the line didn't put there
-  taken for the home folder), a relative name (`~/../<you>`, `"$HOME/../<you>"`,
-  `cd ~/.. && rm -rf <you>`), `${HOME…}` made otherwise (`${HOME%/*}`: taken for the folder above
-  it), each value the line gives a variable or a `for` loop (`X=~; rm -rf "$X"`), a substitution
-  whose code names it (`"$(echo ~)"`, `"$(cd ~ && pwd)"`), and the boot volume's other names
-  (`/Volumes/<disk>/…`, `/System/Volumes/Data/…`; any disk under `/Volumes` taken for it). Each
-  waits on the floor's card, as `rm -rf ~` does. Still known limits, an open class: a name made as
-  the line runs otherwise, such as a variable set by `read` or an earlier line, a command's output
-  that doesn't name it, or a link the line makes.
-- **An *Ask first* card names what runs its command as root.** Each said "running a command with
-  sudo", for `dzdo …`, `printf 'doas …' | bash` and osascript's administrator privileges too. It now
-  names the program the line uses ("running a command as root or another user, with doas"), or none
-  where it can't tell. What waits is unchanged (page QA's HC35-L2).
-- **A card says how a look-alike name is read.** `sudo` spelled with a long s (`ſudo true`) draws
-  like "fudo" in most fonts, under a reason that says sudo. Such a card adds a line, for example
-  "“ſudo” is read as sudo." Others are as before (page QA's HC38-L1).
-- **What Autopilot did reads better on a phone.** In *While you were away* each row's mark, words
-  and button share a line at 390 px, as on a wide screen, and a command shows as code rather than in
-  backticks, in the Autopilot record and a worker's chat too; there, Autopilot's lines wrap rather
-  than being cut (page QA's HC36-I3 and HC34-L3).
-- **A changed file in your folder is matched to when the worker's command ran.** In a folder of
-  yours, which changed files are a task's is told partly by when its commands ran. That was when
-  Chief of Staff came to handle the agent's word of it: more than a second late, on a busy machine
-  for example, a file the command wrote could be left out of the task's changes (*not counted*), and
-  one you saved meanwhile counted as its. It is now the time Copilot or Codex says it ran, or when
-  an agent's word that gives none arrived.
-- **The floor's summaries name what is the worker's own.** Settings' line and the README said that
-  pushing to `main` and deleting wait for you; what waits is a push to `main` of a repository the
-  worker didn't create, and deleting a repository, a release or someone else's branch, for example.
-  The README also says that with *Ask before changing things* a merge waits, and its Chinese version
-  reads more naturally.
+- **Fewer commands are refused for how they are written.** One the safety check can't read, such as
+  `gh api repos/o/r/issues/$n`, was refused even when harmless. Now it runs unless it names
+  something that needs you (`npm publish`, `rm -rf ~`): then you get a card. Printing a credential
+  (`gh auth token`) stays refused.
+- **Searches and patterns run in a worker's own folder.** `grep -rE '(a|b).*' .`, `ls -d .*` and
+  `find . -name '.*'` were refused as maybe reading your saved credentials.
+- **More everyday commands run**, such as `$(npm bin)/eslint .`, a loop over your own scripts, and
+  the names of variables without their values
+  (`env | grep -iE '^openai[A-Z_]*=' | cut -d= -f1`).
+- **A refusal says which part of the command it is for**, such as the pattern `.*`, and how to write
+  it so that it runs.
+- **A question about something else is yours to answer.** *Merge PR 13?* could get the answer you
+  gave to *Merge PR 12?*. What a question names (a command, file, PR, person, version, date…) now
+  tells it apart; the same question in other words still isn't asked twice.
+- **Your words in a worker's chat answer the card they are about.** With two cards open, "Allow
+  once" counted for both. It now answers the one it points to, or all when you say so (*yes to
+  both*).
+- ***Allow once* covers what its card said.** With *Ask first* it let the command past later checks
+  too. A check the card didn't name now has its own card; what it named isn't asked again.
+- **The safety check sees through more disguises.** `C=$(echo gh auth token); $C`,
+  `echo 'npm publish' | eval sh` and `cd ~ && rm -rf ~+` ran with no card; now the first is refused
+  and the others wait for you. What it still can't see is in *Known limits* in `SECURITY.md`.
+- **A card names what runs its command as root**, such as doas, not always sudo, and says how a
+  look-alike name is read: `ſudo`, with a long s, is read as sudo.
+- **What Autopilot did reads better on a phone.** In *While you were away* each row fits one line at
+  390 px, and a command shows as code; Autopilot's lines in a worker's chat wrap instead of being
+  cut.
+- **Changed files in your folder are matched to when a command ran**, not to when Chief of Staff
+  heard of it. On a busy machine a file a command wrote could be left out of the task's changes.
+- **Settings and the README say what waits for you:** a push to `main` of a repository the worker
+  didn't create, or deleting one, for example, not every push and deletion.
 
 ## 0.1.82 (2026-12-31)
 
