@@ -1327,12 +1327,13 @@ and the sidebar *Autopilot until 6:00 PM*.
     worker said on its open tasks (its progress reports, and what it put off earlier), what it was
     told, and its goal. It looks for steps it recognizes, in English and Chinese: for example a
     table dropped, customers emailed, a payment, a DNS change, a deploy to production. Then its
-    judge reads the same and must be sure nothing of the kind comes next. If a step is found, or
-    the judge isn't sure or gives no answer, nothing is sent: the worker's last words come to you
-    as a card under *Needs you*, saying why (*Set aside: its next step may need your OK (“drop the
-    users table”)*). The judge is a model and may misread, so each message also tells the worker to
-    stop and ask you before it deletes data, contacts people, spends money, changes a domain or
-    DNS, or deploys to production. The floor and *Ask first* hold as always.
+    judge reads the same and must be sure nothing of the kind comes next. If a step is found, or the
+    judge isn't sure or gives no answer, nothing is sent: the worker's last words come to you as a
+    card under *Needs you*, saying why (*Set aside: its next step may need your OK (“drop the users
+    table”)*). A task that says too little (*Clean up*, and nothing more) mostly comes to you too:
+    nobody can tell what its next step is. The judge is a model and may misread, so each message
+    also tells the worker to stop and ask you before it deletes data, contacts people, spends money,
+    changes a domain or DNS, or deploys to production. The floor and *Ask first* hold as always.
   - **It adds the next steps you usually give**, where they apply: *run the tests* (it committed
     since it last ran them), *open a PR* (it committed and has none), *address the review comments
     on its PR* (its PR asks for changes). A step is learned from your own messages to workers in

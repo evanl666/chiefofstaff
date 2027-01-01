@@ -547,11 +547,13 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
 - Workers that don't read Slack can search your past Copilot sessions, as your own sessions can;
   the Router, the Slack session and Slack readers are not recorded there.
 - A process a worker starts that detaches itself can occasionally outlive the worker.
-- What Autopilot's follow-ups read is words. A worker that doesn't say what it does next, or says it
-  in a way neither the code nor the judge (a model) takes for a step of yours, may be told to go
-  on; the message then tells it to stop and ask before such a step, which a worker, a model too,
-  may not heed. What it runs still goes through the floor and, where it's on, *Ask first*, which
-  don't hold everything (a database dropped by its own tool, or mail a script sends, may run).
+- What Autopilot's follow-ups read is words. The code knows common wordings of a step only; for any
+  other, the judge's reading is what keeps Autopilot silent. A worker that doesn't say what it does
+  next, or says it in a way neither the code nor the judge (a model) takes for a step of yours, may
+  be told to go on; the message then tells it to stop and ask before such a step, which a worker, a
+  model too, may not heed. What it runs still goes through the floor and, where it's on, *Ask
+  first*, which don't hold everything (a database dropped by its own tool, or mail a script sends,
+  may run).
 - What Autopilot's Slack replies check is words, and a model's reading of them. A sentence of yours
   repeated alone, or the end of one, may say less than you did or the opposite ("it's a rumor that…"
   left out); dates, promises and decisions are known by English and Chinese words, and past those
