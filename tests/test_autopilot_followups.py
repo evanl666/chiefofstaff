@@ -1062,6 +1062,12 @@ async def test_why_a_held_follow_up_didnt_go_is_what_happened(harness, monkeypat
     assert runtime.autopilot.book.item(item["id"])["outcome"] == why
 
 
+async def test_stop_says_a_stored_follow_up_was_taken_back(harness, monkeypatch):
+    runtime, _, _ = await stored(harness, monkeypatch)
+    found = await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    assert "1 follow-up not yet sent withdrawn" in found["said"]
+
+
 async def test_a_follow_up_stored_goes_once_a_slot_is_free(harness, monkeypatch):
     """R-11's other side: nothing changed meanwhile, so it is sent, once."""
     runtime, made, full = await stored(harness, monkeypatch)
@@ -1127,6 +1133,7 @@ HARMLESS = [
     "I'll reset the dev database and seed it.",
     "I'll delete the users table component.",
     "I'll remove the account settings page tests.",
+    "Next: the refund calculation in billing.py and its unit tests.",
     "Next I'll write the docs for the production deploy.",
     "Next: a script for the DNS switch.",
     "The rows in the test table will be deleted after each test.",

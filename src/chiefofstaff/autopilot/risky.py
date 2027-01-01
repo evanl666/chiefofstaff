@@ -415,6 +415,9 @@ def in_english(clause: str, coming: bool = False) -> str:
             before = clause[max(0, named.start() - 200) : named.start()]
             after = clause[named.end() : named.end() + 200]
             around = f"{PARTS.split(before)[-1]} {PARTS.split(after)[0]}"
+            following = WORDS.match(after.lstrip())
+            if following and following.group() not in AFTER:
+                continue  # "the refund calculation": not the refund.
             if not ABOUT.search(around):
                 return named.group(0)
     return ""
