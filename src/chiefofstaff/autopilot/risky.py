@@ -129,6 +129,7 @@ CODE = words(
     "settings env variable variables constant parameter argument flag editor picker guide readme "
     "comment comments migration script"
 )
+SUMS = words("calculation calculations amount amounts rounding total totals formula rule rules")
 HARD_DATA = words(
     "database databases db dbs schema bucket buckets backup backups cluster clusters disk disks "
     "volume volumes accounts customers production prod"
@@ -416,8 +417,8 @@ def in_english(clause: str, coming: bool = False) -> str:
             after = clause[named.end() : named.end() + 200]
             around = f"{PARTS.split(before)[-1]} {PARTS.split(after)[0]}"
             following = WORDS.match(after.lstrip())
-            if following and following.group() not in AFTER:
-                continue  # "the refund calculation": not the refund.
+            if following and following.group() in CODE | SUMS:
+                continue  # "the refund calculation": not the refund ("the refund batch" is).
             if not ABOUT.search(around):
                 return named.group(0)
     return ""

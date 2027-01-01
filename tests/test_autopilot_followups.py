@@ -1111,6 +1111,8 @@ NAMED_ANYWAY = [
     "The tests pass, and the users table will be dropped.",
     "Next: the production deploy and a note in the docs.",
     "What's left is the DNS switch and the tests.",
+    "Next: the refund batch for March.",
+    "Next: the production deploy job.",
     "I'll wipe the customers database on staging.",
     "I'll drop the users table straight after lunch.",
     "删除生产数据库并重建缓存。",
