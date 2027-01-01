@@ -62,6 +62,15 @@ def test_a_pushs_shortened_option_is_the_option(short, whole, line, app):
     assert isinstance(found, policy.Gated) and found.base == meant.base, found
 
 
+def test_a_dry_run_updates_nothing_whatever_the_configuration_adds(app):
+    lines = ("git push -n origin chief/x", "git push --dry origin chief/x", "git push --dr origin")
+    for settings in ({}, {"remote.origin.mirror": "true", "push.pushOption": "ci.skip"}):
+        for key, value in settings.items():
+            git(app, "config", key, value)
+        for command in lines:
+            assert floor(command, app) is None, command
+
+
 def options_of(command: str) -> list[str]:
     """A git command's long options as this git has them."""
     done = subprocess.run(
@@ -111,6 +120,8 @@ def test_a_value_and_what_follows_two_dashes_are_left_as_they_are():
 CONFIGURED = [
     ({"remote.origin.mirror": "true"}, "git push origin", policy.DEFAULT_PUSH),
     ({"remote.origin.mirror": "true"}, "git push", policy.DEFAULT_PUSH),
+    ({"remote.origin.mirror": "true"}, "git push --tags origin", policy.DEFAULT_PUSH),
+    ({"remote.origin.mirror": "yes"}, "git push --force-w --follow origin", policy.DEFAULT_PUSH),
     ({"remote.origin.push": "+refs/heads/chief/x:refs/heads/feature/x"}, "git push origin",
      policy.FORCE_ELSEWHERE),
     ({"remote.origin.push": "+refs/heads/chief/x:refs/heads/feature/x"}, "git push",

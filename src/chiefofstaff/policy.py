@@ -573,6 +573,10 @@ class Push:
     # configuration says so and the folder shows none; "" for no (None: not said by its words).
     submodules: str | None = None
     tags: bool = False  # It pushes tags too (`--tags`, `--follow-tags`, `refs/tags/…`).
+    # Its words name no refspec (`--tags` too, which is not `configured`): one to a remote set to
+    # mirror mirrors (as_configured).
+    unnamed: bool = False
+    dry: bool = False  # `--dry-run`: it updates nothing, whatever the configuration adds.
 
     def key(self) -> tuple:
         branches = None if self.branches is None else frozenset(self.branches)
@@ -583,7 +587,7 @@ class Push:
                 self.alt_unknown, self.upstreams_set, self.anonymous, self.alias,
                 self.via.key() if self.via else None, self.alias_unknown, self.remote,
                 self.folder, self.redirected, self.plain, self.full, self.named,
-                self.submodules, self.tags)  # fmt: skip
+                self.submodules, self.tags, self.unnamed, self.dry)  # fmt: skip
 
 
 @dataclass
@@ -2381,7 +2385,7 @@ def push_of(git: Git) -> Push | None:
         key.startswith(("url.", "remote.", "branch.")) for key in git.config
     )
     refspecs, every, unknown, push.mode = git_config_pushes(git.config)
-    push.unknown = unknown
+    push.unknown, push.unnamed = unknown, len(positional) <= 1
     if len(positional) <= 1 and any(mirrors(key, value) for key, value in git.config.items()):
         push.forced = push.rewrites = push.prunes = True  # (As `--mirror`.)
     if positional and isinstance(positional[0], Splitting) and UNSETTLED.search(positional[0]):
@@ -2392,7 +2396,7 @@ def push_of(git: Git) -> Push | None:
     # variable that holds it, names no branch of its own).
     heads = read_refspecs(push, [*positional[1:], *refspecs], git)
     if dry:
-        push.rewrites = push.prunes = False
+        push.rewrites, push.prunes, push.dry = False, False, True
         return push  # It updates nothing.
     configured = len(positional) <= 1 and not tags
     if deleting or refspecs:
@@ -2527,6 +2531,7 @@ def send_pack(git: Git) -> Push:
     if len(positional) <= 1:
         push.branches = None
     heads = read_refspecs(push, positional[1:], git)
+    push.dry = dry
     return push if dry else bare(push, git, heads)
 
 
@@ -5417,7 +5422,9 @@ def as_configured(push: Push) -> Push:
     upstream with `push.default=upstream`; and the options each push hands the remote
     (push.pushOption). Of the remotes it may go to (its branches' own, or the default, when it
     names none)."""
-    if push.anonymous or not push.folder or UNSETTLED.search(push.folder) or push.remote is None:
+    if push.anonymous or push.dry or push.remote is None:
+        return push
+    if not push.folder or UNSETTLED.search(push.folder):
         return push
     settings, remote = settings_of(push.folder), push.remote
     if push.submodules is None and settings.recurses:
@@ -5435,7 +5442,7 @@ def as_configured(push: Push) -> Push:
     branches = None if push.branches is None else set(push.branches)
     if settings.options:
         rewrites = prunes = True
-    if push.configured and names & settings.mirrors:
+    if (push.configured or push.unnamed) and names & settings.mirrors:
         forced = rewrites = prunes = True
         branches = None
     for spec in itertools.chain.from_iterable(settings.sends.get(name, ()) for name in names):
