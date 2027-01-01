@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.83 (unreleased)
+## 0.1.83 (2027-01-01)
 
 - **Fewer commands are refused for how they are written.** One the safety check can't read, such as
   `gh api repos/o/r/issues/$n`, was refused even when harmless. Now it runs unless it names
