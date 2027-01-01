@@ -55,6 +55,27 @@ OPENING = re.compile(
     r"|(?:我|你|她|他|它|这|已经|请|谢谢|全部|所有)",
     re.IGNORECASE,
 )
+# A determiner begins the words ("the export is fixed") or says which Alice ("the lawyer that …",
+# "my sister we're late", "the designer, …"): the words, only once a verb comes before anything
+# that ends such a description (describes).
+DETERMINER = re.compile(
+    r"(?:the|a|an|my|our|your|his|her|their|its|this|that|these|those)\s+", re.IGNORECASE
+)
+VERBS = frozenset(
+    "is are was were isn't aren't wasn't weren't has have had hasn't haven't hadn't does doesn't "
+    "did didn't can can't cannot will won't would could should must may might works worked went "
+    "goes looks passes passed fails failed ships shipped landed arrived comes came needs takes "
+    "took gets got seems stays stayed moves moved changes changed broke runs ran starts started "
+    "ends ended opens opened closes closed finished merged".split()
+)
+ENDS_THEM = frozenset(
+    "that who whom whose which from in at on with for to by the a an my our your his her their "
+    "this these those i i'm i've we we're we've you you're he he's she she's they they're it "
+    "it's there and or know".split()
+)
+DESCRIBED_ZH = re.compile(
+    "(?:(?:这|那)(?:个|位|名)|(?:我|你|他|她)们?的)[^,\uff0c:\uff1a\u3002]{1,10}[,\uff0c:\uff1a]"
+)
 # Someone else addressed too ("Alice and Bob"), or no name at all.
 AND_MORE = re.compile(r"\s*(?:,|and|&|or|\+|和|跟|、)\s*(?:and\s+)?@?[A-Z\u3400-\u9fff]")
 NO_NAME = re.compile(
@@ -117,18 +138,38 @@ def name_at(text: str, at: int, forms: Mapping[str, set[str]]) -> tuple[int, set
     return at + len(words[0]) if words else at, set()
 
 
+def describes(words: str) -> bool:
+    """Whether the words right after a bare name say which one it is, or may ("the lawyer that …",
+    "my sister, …"), and not what to say ("the export is fixed")."""
+    if DESCRIBED_ZH.match(words):
+        return True
+    if not (begins := DETERMINER.match(words)):
+        return False
+    for word in words[begins.end() :].split()[:12]:
+        bare = word.casefold().replace("\u2019", "'").strip('.,;:!?"()')
+        if bare in VERBS:
+            return False
+        if bare in ENDS_THEM or word[-1] in ",;:":
+            break
+    return True
+
+
 def ends_a_name(text: str, after: re.Match[str]) -> bool:
     """Whether the name ended where it was matched: a colon, "that", "know", where to say it or a
     quote comes next, or words that begin a sentence (OPENING) with no colon later in it ("Alice,
     the designer: …" says which Alice)."""
     groups = after.groupdict()
     sep = (groups.get("sep") or "").casefold()
+    words = said_after(text, after.end())
+    if sep == "that" and words.split(" ")[0].casefold() in VERBS:
+        return False  # "Alice that works in finance".
     if sep in {":", "\uff1a", "that"} or groups.get("know") or groups.get("dm"):
         return True
     if groups.get("there") or groups.get("slack") or text[after.end() : after.end() + 1] in QUOTED:
         return True
-    words = said_after(text, after.end())
-    return bool(OPENING.match(words)) and not re.search("[:\uff1a]", words)
+    return bool(OPENING.match(words)) and not (
+        re.search("[:\uff1a]", words) or describes(words)
+    )  # fmt: skip
 
 
 def said_after(text: str, at: int) -> str:

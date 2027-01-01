@@ -15,7 +15,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from bisect import bisect_right
-from collections.abc import Callable
+from functools import cache
 
 # In every message that tells a worker to go on, whatever was read before it.
 STOP_FIRST = (
@@ -544,24 +544,35 @@ def in_chinese(part: str) -> str:
         after = min(bisect_right(ends, at), len(ends) - 1)
         return ends[after - 1], ends[after]
 
+    @cache  # (Once for each thing done, however many steps its words name.)
+    def said(first: int, last: int) -> tuple[bool, int, bool]:
+        """Of the words on one thing done: whether it is over, where a word of code in them ends
+        (past them: none), and whether it is done to no one's data (z_at_home)."""
+        code = Z_CODE.search(part, first, last)
+        return (
+            bool(Z_OVER.search(part[first:last])),
+            code.end() if code else last + 1,
+            z_at_home(part, first, last),
+        )
+
     to_come, never_home = bool(Z_TO_COME.search(part)), bool(Z_NEVER_HOME.search(part))
     while found:
         start = found.start()
-        first, last = own(start)
+        over, code, _ = said(*own(start))
+        # What it is done to is first in the words found ("用户表…清空") or last ("清空…用户表").
+        named = start if Z_OBJECT.match(part, start) else found.end() - 1
         if not (
-            (not to_come and Z_OVER.search(part[first:last]))
-            or Z_CODE.search(part, first, start)
-            or Z_NOT.search(part, max(first, start - 4), start + 3)
-            or (not never_home and z_at_home(part, own, found))
+            (not to_come and over)
+            or code <= start
+            or Z_NOT.search(part, max(own(start)[0], start - 4), start + 3)
+            or (not never_home and said(*own(named))[2])
         ):
             return found.group(0)[:60]
         found = CHINESE.search(part, found.end())
     return ""
 
 
-def z_at_home(part: str, own: Callable[[int], tuple[int, int]], found: re.Match) -> bool:
-    """Whether what the words found are done to is no one's data, as its own words say: the
-    object is first in them ("用户表…清空") or last ("清空…用户表")."""
-    first, last = own(found.start() if Z_OBJECT.match(part, found.start()) else found.end() - 1)
+def z_at_home(part: str, first: int, last: int) -> bool:
+    """Whether what one thing is done to is no one's data, as its own words say."""
     home = Z_HOME.search(part, first, last)
     return bool(home) and not (home.group() == "本地" and Z_KEPT.search(part, first, last))

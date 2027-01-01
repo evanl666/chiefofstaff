@@ -81,7 +81,8 @@ from chiefofstaff import (
     tools,
     workers,
 )
-from chiefofstaff.autopilot import followups, grammar, risky, steps
+from chiefofstaff.autopilot import consent, followups, grammar, risky, steps
+from chiefofstaff.autopilot.addressed import addressed
 from chiefofstaff.decisions import Decisions
 from chiefofstaff.limits import MAX_OWNER_TEXT
 from chiefofstaff.runtime import REF_SAID, Runtime
@@ -268,6 +269,16 @@ for word in TRIGGERS:
         word + repeated(" \t", n - len(word) - 1) + "x"
     )
 
+# Steps of the owner's in Chinese with nothing between them, each excused by the words of its own
+# part (over, in code, at home), which were read again for each (0.1.83 N10).
+EXCUSED = ("已经删除数据库", "实现删除数据库", "清空测试库", "用户表清空本地")
+for words in EXCUSED:
+    SHAPES[f"{words}, again and again"] = lambda n, words=words: repeated(words, n)
+# What asks for the owner's word in Slack, each begun and never ended.
+ASKING = ("if i don't ", "take that ", "我就先看看", "要我看看", "tell me if you ")
+for words in ASKING:
+    SHAPES[f"{words}, again and again"] = lambda n, words=words: repeated(words, n)
+
 # The words of random texts (seeded: the same in every run), a group at a time, and a word
 # sometimes in a run of hundreds: what each rule here looks for, what ends one, and what it
 # skips over.
@@ -356,6 +367,7 @@ KNOWN = [
     "a Slack block's line, again and again", "spaces, then a word", "blank lines, then a word",
     "tabs", "a.a.a.", "end marks, then a word", "links without spaces", "PRs after marks",
     "email addresses", *(f"{word}, then spaces" for word in TRIGGERS),
+    *(f"{words}, again and again" for words in (*EXCUSED, *ASKING)),
 ]  # fmt: skip
 QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
 QUICK_LIVES = [
@@ -414,6 +426,10 @@ SCANS = {
     # A worker's words before Autopilot tells it to go on, and what its task was told.
     "a step only the owner says go on to": risky.step,
     "a question to go on": followups.asks_to_go_on,
+    "a Slack message that waits on the owner's word": consent.asks,
+    "whom a message is for": lambda text: addressed(
+        f"Tell Alice the {text}", {"U0ALICE1": "Alice Chen"}
+    ),
     "a step the owner orders": steps.taught,
     "a step its goal rules out": lambda text: [steps.ruled_out(k, [text]) for k in steps.SAY],
     "a step its goal rules out, about it": lambda text: [
