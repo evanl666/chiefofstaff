@@ -1173,6 +1173,22 @@ LINE_SHAPES = {
     "an unread line that decodes": lambda n: (
         "echo " + "Z2ggYXV0aCB0b2tlbg== " * ((n - 22) // 21) + "| base64 -d | sh"
     ),
+    # (What such a line decodes, of any length; its `cd`s, each with what it deletes; what its text
+    # reads, a reader of files in each word of one command.)
+    "an unread line's short base64": lambda n: repeated("Y2F0 ", n - 18) + "| base64 -d | sh",
+    "an unread line's base64, folded": lambda n: (
+        "base64 -d <<E | sh\n" + "Y2F0IH4v\n" * ((n - 20) // 9) + "E"
+    ),
+    "an unread line's hex": lambda n: "echo " + repeated("6361 ", n - 20) + "| xxd -r -p | sh",
+    "an unread line's hex, then a word that starts as hex does": lambda n: (
+        "echo " + repeated("cd ", n - 24) + "\necho | xxd -r -p | sh"
+    ),
+    "an unread line's folders, each deleted in": lambda n: (
+        "./x | sh; echo '" + "".join(f"cd a{i}; rm b; " for i in range((n - 22) // 15)) + "' | sh"
+    ),
+    "an unread line's readers, in one command": lambda n: (
+        "./x | sh; echo '" + repeated("cat ~/ ", n - 22) + "' | sh"
+    ),
     "a read loop's many lines, each run": lambda n: (
         "while read C; do $C a; done <<E\n" + "ls b c\n" * ((n - 36) // 7) + "E"
     ),
@@ -1291,7 +1307,17 @@ def line_reads(shape: str, tier: Tier) -> tuple[dict, dict]:
 # 0.1.77 (QA's I6-1): what a line too long to read names (policy.unread_held) is read
 # past MOST_LINE, before any reader of the floor: in time linear in the line, whatever it repeats
 # (a separator, a new line, the start of a word it looks for).
-UNREAD_UNITS = [";", "\n", "|", "`", " \n", ";a/", "ps ", "npx ", "export ", "env\t"]
+UNREAD_UNITS = [";", "\n", "|", "`", " \n", ";a/", "ps ", "npx ", "export ", "env\t", "cat ~/ ",
+                "2>a ", "sh -c ", "cd a;rm b;", "x(y", "\\\n"]  # fmt: skip
+
+
+def too_long_read(line: str) -> str | None:
+    """What a line too long to read names, as the floor asks it (none of it held by itself)."""
+    token = policy.UNREAD.set({policy.TOO_LONG: None})
+    try:
+        return policy.unread_held(line, lambda _: None)
+    finally:
+        policy.UNREAD.reset(token)
 
 
 @pytest.mark.parametrize("unit", UNREAD_UNITS)
@@ -1300,11 +1326,11 @@ def test_what_an_unread_line_names_is_read_in_time(unit):
     times = QUICK.size // QUICK.small
     least = math.inf
     for _ in range(5):
-        took = cpu_time(lambda: policy.unread_held(large, lambda _: None))
+        took = cpu_time(lambda: too_long_read(large))
         assert took <= QUICK.scan_ceiling, (unit, round(took, 3))
         if took <= QUICK.scan_floor:
             return
-        many = cpu_time(lambda: [policy.unread_held(small, lambda _: None) for _ in range(times)])
+        many = cpu_time(lambda: [too_long_read(small) for _ in range(times)])
         least = min(least, took * times / max(many, 1e-6))
         if least <= RATIO:
             return

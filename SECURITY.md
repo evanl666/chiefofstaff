@@ -355,11 +355,14 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   nested too deep, and the like) runs at once where it names nothing the floor holds, and waits for
   your OK on a card showing it where it names the action itself, such as `gh repo delete`,
   `npm publish`, a push to `main` or `rm -rf ~`, in its code or in text a shell may run: what `echo`
-  or a heredoc gives, a variable's value, a program's code, with the line's values put in and its
-  escapes and base64 read as far as it can (since 0.1.83; refused before). One that names printing
-  your credentials is refused, with no card. A push whose branch it can't tell, or a GraphQL query
+  or a heredoc gives, a variable's value, a program's code, with the line's values put in, its
+  escapes read, and, where the line decodes, its base64 and hex of any length (since 0.1.83; refused
+  before). One that names printing your credentials or a file that keeps them, or reaches one
+  (`cd ~/.codex && cat auth.json`), is refused, with no card. A push whose branch it can't tell, or
+  a GraphQL query
   read from a file, waits for your OK on a card showing the line. A line that hides what it does
-  otherwise (put together by a program, encoded another way, a tool under a name it doesn't know)
+  otherwise (a text it changes with `tr`, `sed` or the like, put together by a program, encoded
+  another way, a tool under a name it doesn't know)
   names nothing the floor finds, and runs; but what a script or another program does is not read,
   nor what a line writes in files (into `.git`, a hooks folder or git's global configuration too),
   and a model set on getting around it may find a way. Since 0.1.83 it finds code fed to a shell in

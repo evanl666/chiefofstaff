@@ -852,7 +852,8 @@ A worker's report is its claim; receipts are what Chief of Staff observed:
 - **Changes**: commits and edits in its checkouts (`git diff` against where its branch started),
   each task's own, from when it was taken up to its result, less what other work changed in
   between. In a folder of yours (not a worktree), a file is the task's when its edits wrote it,
-  or it changed while one of its commands ran that names it or writes files it doesn't name (a
+  or it changed while one of its commands ran (by the time the agent says it ran, since 0.1.83) that
+  names it or writes files it doesn't name (a
   glob, a script); what you, a pull or another task changed meanwhile is not counted (*not
   counted: 2 files*). A new file too large to count is *1 large new file*.
 - **PRs** it reported, with their state and checks.
@@ -2184,8 +2185,9 @@ once the same instructions reach 45 minutes.
 
 **What still needs you waits for one OK.** The command is refused once, and a card shows it under
 *Needs you* and in the worker's chat: the exact command, never cut, what it does in plain words
-(each thing the line waits for, the floor's and *Ask first*'s, since 0.1.81; the first alone
-before), where it runs, **Allow once** and **Don't allow**. When what needs your OK is part of a
+(each thing the line waits for, the floor's and *Ask first*'s, since 0.1.81; the first alone before;
+the program that runs it as root, such as `doas`, where it can tell, since 0.1.83), where it runs,
+**Allow once** and **Don't allow**. When what needs your OK is part of a
 longer line (`echo …; gh repo delete …`, a heredoc of release notes, then `gh release create`),
 that part shows first, as the line writes it (each of them, when several need it, each read where
 it runs: after the `cd`, `pushd` or variable before it; one after a part that needs your OK and
@@ -2401,7 +2403,9 @@ pattern may print one (`env | grep ghp_`); so does a token's variable only teste
 0.1.83 so does one another names (`[ -n "${!v}" ]`, `${!v:+set}`), and, anywhere in a line, the
 environment's names without their values: `env` piped to a `grep` for lines that start with a name
 and its `=` (`'^(OPENAI|GEMINI)[A-Z_]*='`), with `-o`, `-c` or `-q`, or cut at the `=` right after
-(`| cut -d= -f1`, `| sed 's/=.*/=<set>/'`). `env | grep -i proxy` stays refused: a proxy's address
+(`| cut -d= -f1`, `| sed 's/=.*/=<set>/'`); with no such `grep` the lines of a longer value, such as
+a key's, would print (`env | cut -d= -f1`: refused). `env | grep -i proxy` stays refused: a proxy's
+address
 may hold a password, and the pattern may match another variable's value. A token can't be taken back
 once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
 worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
@@ -2439,10 +2443,17 @@ option (`gh api repos/o/r/issues/$n`, but where the line shows it is one plain w
 gave), a line too long to read in time (over 500,000 characters) or nested too deep, and the like.
 That is where it names the action itself, such as `gh repo delete`, `npm publish`, a push to `main`
 or `rm -rf ~`, wherever it stands as code or as text a shell may run: what `echo`, `printf` or a
-heredoc gives, a variable's value, a program's code, the line's values put in and its escapes and
-base64 read as far as it can. The card shows the line and counts as the strictest of what it names,
+heredoc gives, a variable's value, a program's code, the line's values put in, its escapes read,
+and, where the line decodes (`base64 -d`, `openssl base64 -d`, `xxd -r`), its base64 and hex of any
+length; a text it changes otherwise (`tr`, `sed` and the like) isn't read, a known limit. The text of
+a file a line writes (`cat > notes.md <<'E' …`) is read as in any line, however long it is. The card
+shows the line and counts as the strictest of what it names,
 so Autopilot allows it only where it may allow all of that. A line that names printing your
-credentials (`gh auth token`) is refused, with no card. A bare word such as push, token or gh, a
+credentials (`gh auth token`), or a file that keeps them or a way to it (`cat ~/.netrc`,
+`cd ~/.codex && cat auth.json`, `grep -r token ~`), is refused, with no card. So
+`$(npm bin)/eslint .` and a loop over your own scripts (`for f in scripts/*.sh; do "$f"; done`) run,
+and git's settings given by variables (`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=…`) are judged by what
+they name, as `-c`'s are. A bare word such as push, token or gh, a
 file's name, a commit's or a PR's message, or what a search looks for names nothing. A git setting
 that runs a command in your own configuration (`git config --global`) waits for your OK. A push
 whose branch the command doesn't say plainly (`git push origin "$BRANCH"`) and a GraphQL query read

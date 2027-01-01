@@ -9257,8 +9257,8 @@ def asks_unread(command: str, cwd: str) -> list[str]:
         return [TOO_COMPLEX]
     finally:
         UNREAD.reset(token)
-    stretches = held_stretches(texts)
-    if stretches is None or made.over:
+    stretches, more = held_stretches(texts)
+    if more or made.over:
         return [TOO_COMPLEX]
     found: list[str] = []
     for stretch in stretches:
@@ -15903,7 +15903,10 @@ def env_named(command: str) -> bool:
     only reads its words (ENV_READERS), may run it (`trap env EXIT`)."""
     if "env" not in command or "GREP_OPTIONS" in command:
         return False
-    runs = line_runs(command)
+    try:
+        runs = line_runs(command)
+    except TooComplexError:
+        return False
     if runs is None:
         return False
     said = 0
@@ -20774,55 +20777,260 @@ BRACED_NAME = re.compile(r"\$\{([A-Za-z_]\w*)\}")
 MOST_NAMED = 200  # (Places read in one line; past them it is held as one that may be any.)
 MOST_NAMED_WORDS = 40
 PLACE_READ = 1024  # (Characters that hold so many words, but for a long one.)
-ENCODED = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
-DECODERS = re.compile(r"(?<![\w.-])(?:base64|b64decode|atob|openssl|rev|xxd|unhex\w*)(?![\w.-])")
+DELETERS = frozenset({"rm", "find"})
+# What may be the whole of the folder a text is in, or one above it: then where it is matters.
+TOPMOST = re.compile(r"(?:[^/]*+/)*+[.*?\[\]!{},$]*+|.*\.\..*")
+ENTERERS = frozenset({"cd", "pushd", "popd"})
+HELD_FIRST = re.compile(
+    r"(?<![\w.-])(?:" + "|".join(sorted(HELD_STARTS | ENTERERS, key=len, reverse=True))
+    + r")(?![\w-])",
+    re.IGNORECASE,
+)  # fmt: skip
+ENTERS = tuple(name + end for name in sorted(ENTERERS) for end in " ;")
+# Base64 (a line of it, or several of one text) and hex (in groups, or over lines), of any length:
+# read only in a line that decodes (DECODERS), so that no ordinary word is taken for either.
+ENCODED = re.compile(r"[A-Za-z0-9+/_-]{2,}+={1,2}|[A-Za-z0-9+/_-]{4,}+")
+HEX_WORD = r"(?:[0-9A-Fa-f]{2})++(?![0-9A-Za-z])"
+HEXED = re.compile(rf"(?<![0-9A-Za-z]){HEX_WORD}(?:\s{HEX_WORD})*+")
+URL_LETTERS = str.maketrans("-_", "+/", "=")
+DECODERS = re.compile(
+    r"(?<![\w.-])(?:g?base64|b64decode|basenc|atob|openssl|rev|xxd|unhex\w*|fromhex)(?![\w.-])"
+)
+REVERSES = re.compile(r"(?<![\w.-])rev(?![\w.-])")
+MOST_DECODED = 3  # (Times over: `… | base64 -d | base64 -d`.)
 SEARCHERS = TEXT_ONLY - PRINTERS
+# A text's commands, as named_commands reads them: where they part, and its quotes aside. A name in
+# a call's brackets (`dict(env)`) starts none.
+NAMED_PARTS = re.compile(r"[;&|\n\r()`]+")
+LED_REDIRECTION = re.compile(
+    r"(?:^|(?<=[;&|(\n]))[ \t]*+(?:\d*+[<>]++&?[ \t]*+[^\s<>;&|()]++[ \t]*+)++"
+)
+NAMED_QUOTES = str.maketrans("", "", "'\"\\")
+NAMED_MARKS = str.maketrans("<>", "  ")
+ENTERING = re.compile(r"\b(?:cd|pushd)\b", re.IGNORECASE)
+KEY_HINT = re.compile(
+    r"[~$/*?\[{]|\b(?:cd|pushd|popd|env|printenv|export|set|declare|typeset|launchctl|ps|security)\b"
+    r"|credential|git_trace",
+    re.IGNORECASE,
+)
+KEY_WORDS = (*"~$/*?[{", "cd", "push", "pop", "env", "export", "set", "declare", "typeset",
+             "launchctl", "ps", "security", "credential", "git_trace")  # fmt: skip
+# Between texts read as one: no folder one enters is the next one's.
+APART_MARK = "\x1e"
+APART = f"\n{APART_MARK}\n"
+LEFT_FOLDER = (("popd",), ("popd",))
+CALLS = re.compile(r"(?<=\w)\((?=\w)")
+# What prints or copies the files it is given: in a line too long to read, where a pattern of theirs
+# may match the owner's credentials (one anywhere else may be a regex, a list's star).
+FILE_READERS = frozenset(
+    "cat less more head tail bat cp mv scp rsync tar zip base64 xxd od strings open curl tac nl"
+    " ln".split()
+)
+KEY_NAMED = re.compile(r"auth|token|credential|config", re.IGNORECASE)
 
 
 # The owner's other keys and tokens read from their files, which a line it can't read was refused
 # for naming (0.1.77, R6), and is still.
-KEYS_READ = re.compile(
-    r"(?<![\w.-])(?:cat|less|more|head|tail|bat|cp|scp|rsync|tar|zip|base64|xxd|strings|open|curl)"
-    r"\s[^;&|\n]*?(?:~|\$\{?HOME\}?|/(?:Users|home)/[^/\s]+|/root)[\"']?/\.(?:ssh/(?:id_\w+(?![\w.])|\s|$)"
+KEY_READERS = re.compile(
+    r"(?<![\w.-])(?:cat|less|more|head|tail|bat|cp|scp|rsync|tar|zip|base64|xxd|strings|open|curl)\s"
+)
+KEY_PLACES = re.compile(
+    r"(?:~|\$\{?HOME\}?|/(?:Users|home)/[^/\s]+|/root)[\"']?/\.(?:ssh/(?:id_\w+(?![\w.])|\s|$)"
     r"|aws/credentials|docker/config\.json|kube/config|npmrc|pypirc|gnupg(?:/|\s|$))"
 )
 
 
-def decoded(text: str, decodes: bool) -> list[str]:
-    """A text as its escapes make it, and, where the line decodes (`decodes`: DECODERS), what its
-    base64 and its hex hold, and it backwards (as `rev` prints it): each that is text."""
-    found = [unescaped(text)] if ESCAPE_MADE.search(text) else []
-    if not decodes:
-        return found
-    found.append("\n".join(line[::-1] for line in text.split("\n")))
-    for coded in itertools.islice(ENCODED.finditer(text), MOST_NAMED):
-        for read in (base64.b64decode, bytes.fromhex):
-            with contextlib.suppress(ValueError):
-                made = read(coded[0]).decode()
-                if made.isprintable() or "\n" in made:
-                    found.append(made)
+def may_name(text: str, names: Iterable[str]) -> bool:
+    """Whether a text may say one of these names (lower-case ones): asked of a long one before a
+    regex reads it at each letter."""
+    if len(text) <= PLACE_READ or not text.isascii():
+        return True
+    lower = text.lower()
+    return any(name in lower for name in names)
+
+
+def keys_read(text: str) -> bool:
+    """Whether a command of a text reads one of those: its first reader, then any of them."""
+    return "/." in text and any(
+        (reader := KEY_READERS.search(part)) is not None and KEY_PLACES.search(part, reader.end())
+        for part in re.split(r"[;&|\n]", text)
+    )
+
+
+def decoded(text: str, decodes: int, reverses: bool) -> list[str]:
+    """What a line that decodes (`decodes`: how many of DECODERS it names) may make of a text: what
+    its base64 and its hex hold, of any length, each time over, and it backwards (`reverses`: as
+    `rev` prints it)."""
+    found = ["\n".join(line[::-1] for line in text.split("\n"))] if reverses else []
+    texts = [text, *found]
+    for _ in range(min(decodes, MOST_DECODED)):
+        texts = [held for each in texts for held in (from_base64(each), from_hex(each)) if held]
+        found += texts
     return found
 
 
-def held_stretches(texts: Iterable[str]) -> list[str] | None:
-    """Each place these texts name a tool of HELD_TOOLS, to where its command ends, and each
-    command a HELD_STARTS tool starts; None past MOST_NAMED of them."""
+def from_base64(text: str) -> str:
+    """What a text's base64 holds: a line for each word of it that may be some, and for each run of
+    its lines that are all base64 (one text, folded as `base64` prints it); then, as one, all that
+    is plain text (one text, given in pieces)."""
+    words = dict.fromkeys(ENCODED.findall(text))
+    lines: list[str] = []
+    for line in [*text.split("\n"), ""]:
+        if ENCODED.fullmatch(line := line.strip().rstrip("\\")):
+            lines.append(line)
+            continue
+        if len(lines) > 1:  # (Its heredoc's last line may be one too: then its end is another.)
+            run = "".join(lines[:-1])
+            words |= dict.fromkeys(("".join(lines), run[max(0, len(run) // 4 - PLACE_READ) * 4 :]))
+        lines = []
+    made: list[str] = []
+    for word in words:
+        coded = word.translate(URL_LETTERS)
+        coded = coded[: len(coded) - (len(coded) % 4 == 1)]
+        made.append(base64.b64decode(coded + "=" * (-len(coded) % 4)).decode(errors="replace"))
+    made.append("".join(text for text in made if text.isascii() and text.isprintable()))
+    return "\n".join(dict.fromkeys(made)).replace("\0", "")
+
+
+def from_hex(text: str) -> str:
+    """What a text's hex holds: a line for each run of it, then all of them as one (`xxd -r`'s
+    lines of 16 bytes)."""
+    made: list[str] = []
+    for run in dict.fromkeys(HEXED.findall(text)):
+        with contextlib.suppress(ValueError):
+            made.append(bytes.fromhex(run).decode(errors="replace"))
+    return "\n".join([*made, "".join(made)]).replace("\0", "") if made else ""
+
+
+def named_words(words: list[str]) -> list[str]:
+    """A command's words, as a text gives them, from what it runs (past_keywords): past the `!` of
+    an alias of git's too, the variables it sets, the commands that run the next (unwrapped), and a
+    shell given it as code (`sh -c …`, `eval …`, `trap … EXIT`), its quotes aside."""
+    for _ in range(MOST_NESTED):
+        words = past_keywords(words)
+        start = next((at for at, word in enumerate(words) if not ASSIGNMENT.match(word)), None)
+        if start is None:
+            return []
+        words = [words[start].lstrip("!") or "!", *words[start + 1 :]]
+        words = unwrapped(words)[0]
+        name = program_of(words[0]) if words else ""
+        if name in PLAIN_SHELLS:
+            given = (at for at, word in enumerate(words) if SHELL_CODE.fullmatch(word))
+            at = next(given, 0)
+        else:
+            at = 0
+        if not at and name not in {"eval", "trap"}:
+            break
+        words = words[at + 1 :]
+        while name == "trap" and words and re.fullmatch(r"[A-Z]+\d?|\d+", words[-1]):
+            words = words[:-1]  # (Its signals.)
+    return words
+
+
+SHELL_CODE = re.compile(r"-[a-z]*c")
+NAMED_REDIRECTION = re.compile(r"(?:(?<![\w$])\d+)?[<>]++&?\s*+[^\s<>]*+")
+
+
+def named_commands(text: str) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
+    """The commands a text the floor doesn't read as the shell would names, in order, as
+    line_commands gives a line's (each one's words, and those from what it runs): parted at each
+    separator and bracket, whatever quotes they stand in; one with a redirection, or that may end
+    in a comment, without it too. Only those that may reach a credential (KEY_HINT), and, past a
+    `cd`, each."""
+    found: dict[str, list[tuple[tuple[str, ...], tuple[str, ...]]]] = {}
+    commands: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
+    entered = False
+    text = CALLS.sub(" ", text.replace("\\\n", "").translate(NAMED_QUOTES))
+    for part in NAMED_PARTS.split(text):
+        if part == APART_MARK:
+            commands += [LEFT_FOLDER] * entered
+            entered = False
+            continue
+        reaches = not part.isascii() or (may_name(part, KEY_WORDS) and KEY_HINT.search(part))
+        if not entered and not reaches:
+            continue
+        entered = entered or ENTERING.search(part) is not None
+        if (read := found.get(part)) is None:
+            read = []
+            for form in dict.fromkeys((part, NAMED_REDIRECTION.sub(" ", part))):
+                words = form.translate(NAMED_MARKS).split()
+                words[:1] = [words[0].lstrip("!") or "!"] if words else []  # (An alias's.)
+                comment = next((at for at, word in enumerate(words) if word[0] == "#"), 0)
+                read += [(tuple(given), tuple(named_words(given)))
+                         for given in (words[:comment], words) if given]  # fmt: skip
+            found[part] = read
+        commands += read
+    return commands
+
+
+def keys_named(text: str, patterns: bool) -> str | None:
+    """The never tier's word on a text the floor doesn't read as the shell would (a line too long or
+    too complex, code in a string, what a line decodes), its commands as named_commands reads them:
+    what credentials_reason says of one it does, the files it names aside (credential_files).
+    `patterns`: and what its FILE_READERS' patterns may match."""
+    commands = named_commands(text)
+    if reason := credentials_read(commands) or credential_paths(commands, text):
+        return reason
+    for _, rest in dict.fromkeys(commands) if patterns else ():
+        if rest and program_of(rest[0]) in FILE_READERS:
+            given = " ".join(word for word in rest[1:] if "{" in word or GLOB_MARKS.search(word))
+            if given and credential_words(given) != ():
+                return GIT_CREDENTIALS
+    return None
+
+
+def held_stretches(texts: Iterable[str]) -> tuple[list[str], bool]:
+    """Each place these texts name a tool of HELD_TOOLS, to where its command ends (what deletes
+    files, past the folders its text enters before it), and each command a HELD_STARTS tool starts;
+    and whether there are more than MOST_NAMED of them (then, of the rest, only those that may name
+    a token: KEY_NAMED)."""
     found: dict[str, None] = {}
+    more = False
     seen: set[int] = set()  # (The start of each place, by its hash: one given again is read once.)
-    for text in dict.fromkeys(texts):
-        for place in itertools.islice(re.finditer("rmtree", text), MOST_NAMED_WORDS):
-            code = text[place.start() : place.start() + MOST_PATTERN_TEXT]
-            found[shlex.join(["python3", "-c", code])] = None  # (Python's: python_deletes_home.)
-        text = HELD_LISTS.sub(" ", BRACED_NAME.sub(r"$\1", text)).translate(HELD_MARKS)
-        for part in dict.fromkeys(HELD_PARTS.split(text)):
-            words = part.split(maxsplit=MOST_NAMED_WORDS)[:MOST_NAMED_WORDS]
-            if not words:
+
+    def add(line: str) -> None:
+        nonlocal more
+        if len(found) < MOST_NAMED or (len(found) < 2 * MOST_NAMED and KEY_NAMED.search(line)):
+            found[line] = None
+        elif line not in found:
+            more = True
+
+    for text in (APART.join(dict.fromkeys(texts)),):
+        for place in itertools.islice(re.finditer("rmtree", text), MOST_NAMED + 1):
+            code = text[place.start() : place.start() + MOST_PATTERN_TEXT].partition(APART)[0]
+            add(shlex.join(["python3", "-c", code]))  # (Python's: python_deletes_home.)
+        entered = ""  # (Its `cd`s, since one from the home folder or the root.)
+        done: set[tuple[str, str]] = set()
+        text = LED_REDIRECTION.sub(" ", BRACED_NAME.sub(r"$\1", text.replace("\\\n", "")))
+        text = HELD_LISTS.sub(" ", text)
+        text = text.translate(HELD_MARKS)
+        for part in HELD_PARTS.split(text):
+            if part == APART_MARK:
+                entered = ""
                 continue
-            if program_of(words[0]) in HELD_STARTS:
-                found[shlex.join(words)] = None
-            for place in HELD_TOOLS.finditer(part):
+            if (entered, part) in done:
+                continue
+            done.add((entered, part))
+            places = list(HELD_TOOLS.finditer(part)) if may_name(part, HELD_NAMES) else []
+            head = part
+            if len(part) > PLACE_READ:
+                head = " ".join(part.split(maxsplit=MOST_NAMED_WORDS)[:MOST_NAMED_WORDS])
+            if not places and part.isascii() and not HELD_FIRST.search(head):
+                continue
+            words = head.split(maxsplit=MOST_NAMED_WORDS)[:MOST_NAMED_WORDS]
+            if not (words := named_words(words)):
+                continue
+            if (first := program_of(words[0])) in HELD_STARTS:
+                add(shlex.join(words))
+            if first in ENTERERS:
+                whole = first == "cd" and (len(words) == 1 or words[1][:1] in {"/", "~", "$"})
+                entered = ("" if whole else entered) + shlex.join(words) + "; "
+                if entered.count("; ") > MOST_ENTERED:
+                    entered = "cd ~; "  # (Not followed: it may be the home folder.)
+                continue
+            for place in places:
                 start = part[place.start() : place.start() + PLACE_READ]
-                if (key := hash(start)) in seen:
+                if (key := hash((entered, start))) in seen:
                     continue
                 given = start.split(maxsplit=MOST_NAMED_WORDS)[:MOST_NAMED_WORDS]
                 if len(given) < MOST_NAMED_WORDS and len(start) == PLACE_READ:  # (A long word.)
@@ -20838,14 +21046,87 @@ def held_stretches(texts: Iterable[str]) -> list[str] | None:
                     and not HELD_GIT.fullmatch(verb)
                 ):
                     continue  # (A word of a sentence: `gh and git`, `how git stores a commit`.)
-                found[shlex.join(given)] = None
+                there = entered if tool == "find" or any(map(TOPMOST.fullmatch, given[1:])) else ""
+                there = there if tool in DELETERS else ""
+                comment = next((at for at, word in enumerate(given) if word[:1] == "#"), 0)
+                if comment:
+                    add(there + shlex.join(given[:comment]))
+                # (A word longer than any is read by its start: the whole would be too long a line.)
+                given = [word[: MOST_LINE // (2 * MOST_NAMED_WORDS)] for word in given]
+                add(there + shlex.join(given))
                 if tool == "git" and given[1:2] and given[1][:1] == "-":
                     # (An option's value may be of several words: `-c user.name="A B" push`.)
                     own = (at for at, word in enumerate(given) if at and HELD_GIT.fullmatch(word))
-                    found[shlex.join([given[0], *given[next(own, 1) :]])] = None
-                if len(found) > MOST_NAMED:
-                    return None
-    return list(found)
+                    add(shlex.join([given[0], *given[next(own, 1) :]]))
+    return list(found), more
+
+
+# What a line that only writes its heredocs to files is without: a shell, which might run one. Of a
+# body, the lines that say git are kept: a push is read wherever a line says one.
+SHELL_NAMED = re.compile(
+    r"(?<![\w.-])(?:(?:ba|z|da|k|c|tc|fi|s)?sh|eval|source|su)(?![\w.-])|(?:^|[;&|(){}\n])\s*\.\s"
+)
+TO_FILE = re.compile(r"(?<![\d&>])>>?\s*(?!/dev/)[^\s&>(]")
+GIT_SAID = re.compile(r"git|push|alias", re.IGNORECASE)
+MOST_BODIES = 16
+
+
+def saves_heredocs(line: str) -> bool:
+    """Whether each heredoc a line of a command opens is `cat`'s or `tee`'s, its output a file's
+    (TO_FILE), not handed on."""
+    return all(
+        part.split(maxsplit=1)[0] in {"cat", "tee"}
+        and TO_FILE.search(part) is not None
+        and not {*"|&()`"} & {*part}
+        for part in re.split("&&|;", line)
+        if "<<" in part
+    )
+
+
+def without_bodies(command: str) -> str | None:
+    """A line too long to read, without the long heredocs it writes to files (saves_heredocs); None
+    where that leaves it too long, or a shell may read one, or expands something in it."""
+    kept, bodies = heredocs(command)
+    written = [(body, quoted) for body, quoted in bodies if len(body) > PLACE_READ]
+    if not 0 < len(written) <= MOST_BODIES or len(kept) > MOST_LINE:
+        return None
+    opened = kept.replace("\\\n", " ").split("\n")
+    if SHELL_NAMED.search(squashed(kept)) or not all(map(saves_heredocs, opened)):
+        return None
+    left = command
+    for body, quoted in written:
+        if left.count(body) != 1 or not (quoted or ("$" not in body and "`" not in body)):
+            return None
+        said = (line for line in body.splitlines(keepends=True) if GIT_SAID.search(line))
+        left = left.replace(body, "".join(said))
+    return left if len(left) <= MOST_LINE else None
+
+
+def read_but_bodies(command: str, check: Callable[[str], str | None]) -> tuple[bool, str | None]:
+    """Whether a line too long to read is one the floor can but for the files' text it writes
+    (without_bodies); and what it says of it then (`check`), as of a shorter one: of that text, a
+    push and the credentials it names."""
+    if (line := without_bodies(command)) is None:
+        return False, None
+    noted: dict[str, None] = {}
+    token = UNREAD.set(noted)
+    try:
+        reason = check(line)
+        if isinstance(reason, Gated):  # (What else it holds: one that never runs, over a card.)
+            lifted = LIFTED.set(True)
+            try:
+                reason = check(line) or reason
+            finally:
+                LIFTED.reset(lifted)
+    finally:
+        UNREAD.reset(token)
+    if reason in NEVER_REASONS:
+        return True, reason
+    if noted or not (reason is None or isinstance(reason, Gated)):
+        return False, None  # (One refused as it is written waits on a card, as an unread line.)
+    if credential_words(command) is None:
+        return True, GIT_CREDENTIALS
+    return True, credential_paths((), command) or reason
 
 
 def unread_held(command: str, check: Callable[[str], str | None], cwd: str = "") -> str | None:
@@ -20853,10 +21134,16 @@ def unread_held(command: str, check: Callable[[str], str | None], cwd: str = "")
     (`check`: its word on a command alone): a refusal where it names the printing of the owner's
     credentials, else what waits for their OK (gated), of the strictest kind it names
     (UNREAD_KINDS); None where it names none."""
+    command = command.replace(APART_MARK, " ")
     texts, plain, over = [command], list[str](), False
     written: dict[str, str] = {}
     noted = UNREAD.get() or {}
-    stopped = TOO_COMPLEX in noted or any(reason.startswith(NOT_CHECKED) for reason in noted)
+    long = TOO_LONG in noted
+    stopped = long or TOO_COMPLEX in noted or any(r.startswith(NOT_CHECKED) for r in noted)
+    if long:
+        known, reason = read_but_bodies(command, check)
+        if known:
+            return reason
     if len(command) <= MOST_LINE:
         with contextlib.suppress(TooComplexError):
             renamed = bool({GH_COPIED, GH_RENAMED, MAYBE_TOOL} & noted.keys())
@@ -20864,20 +21151,34 @@ def unread_held(command: str, check: Callable[[str], str | None], cwd: str = "")
             plain = making(command).plain_tools() if stopped else []
             over = making(command).over
             written = making(command).written_out
-    decodes = DECODERS.search(command) is not None
-    texts += [made for text in list(texts) for made in decoded(text, decodes)]
-    for text in [command, *texts] if stopped else texts:
-        if KEYS_READ.search(text):
-            return GIT_CREDENTIALS
+    unquoted = squashed(command)
+    decodes = len(DECODERS.findall(command)) or len(DECODERS.findall(unquoted))
+    reverses = REVERSES.search(unquoted) is not None
+    texts += [unescaped(text) for text in list(texts) if ESCAPE_MADE.search(text)]
+    if decodes:
+        texts += decoded("\n".join(dict.fromkeys([*texts, command])), decodes, reverses)
+    theirs, texts = texts, list(dict.fromkeys([command, *texts] if stopped else texts))
+    together = APART.join(texts)
+    if keys_read(together):
+        return GIT_CREDENTIALS
+    if reason := keys_named(together, long):
+        return reason
+    for text in texts:
+        if long and text is command:  # (Too long to tell a regex in it from a file's pattern.)
+            if credential_words(text) is None:
+                return GIT_CREDENTIALS
+            continue
         said = written.get(text, text)
         # (What stands in the line was read with all of it: its regexes, where it runs.)
         if said and credential_files(said, cwd) and (stopped or text not in command):
             return GIT_CREDENTIALS
-    stretches = held_stretches(texts)
-    if stretches is None or over or len(plain) > MOST_NAMED:
-        return gated(worded(UNREAD_HELD.format(what="more than it can check"), FED_UNKNOWN))
+    stretches, more = held_stretches(theirs)
+    if stopped and not long:  # (Its texts are its commands, apart; one's value may be marked.)
+        marked = any("${\x02}" in text for text in texts)
+        whole = held_stretches([command])[0]
+        stretches += [line for line in whole if marked or line.startswith(ENTERS)]
     held: list[str] = []
-    for stretch in dict.fromkeys([*plain, *stretches]):
+    for stretch in dict.fromkeys([*plain[: 2 * MOST_NAMED], *stretches]):
         token = UNREAD.set({})
         try:
             reason = check(stretch)
@@ -20888,6 +21189,8 @@ def unread_held(command: str, check: Callable[[str], str | None], cwd: str = "")
                 return reason
         elif reason:  # (A pattern of the line's, apart from it: read with all of it.)
             held.append(reason)
+    if more or over or len(plain) > MOST_NAMED:
+        return gated(worded(UNREAD_HELD.format(what="more than it can check"), FED_UNKNOWN))
     kinds = [card_kind(getattr(reason, "base", "") or reason) for reason in held]
     for kind in UNREAD_KINDS:
         if kind in kinds:
