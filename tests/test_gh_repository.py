@@ -140,12 +140,15 @@ def test_the_last_choice_counts_and_a_rewritten_url_is_what_git_makes_of_it(tmp_
 
 
 @pytest.mark.parametrize(
-    ("resolved", "covered"),
-    [({}, True), ({"origin": "base"}, True), ({"origin": "acme/web"}, False),
-     ({"fork": "base"}, False), ({"fork": "acme/app"}, True)],
+    ("first", "resolved", "covered"),
+    [("", {}, True), ("", {"origin": "base"}, True), ("", {"origin": "acme/web"}, False),
+     ("", {"fork": "acme/app"}, True), (PARENT, {"fork": "base"}, False),
+     # (Chosen: acme/app, the one allowed; the variable goes to acme/web.)
+     ("https://github.com/acme/web.git", {"origin": "base"}, False),
+     ("https://github.com/acme/web.git", {"fork": "acme/app"}, False)],
 )  # fmt: skip
 async def test_gh_variable_works_on_the_first_remote_whatever_was_chosen(
-    tmp_path, resolved, covered
+    tmp_path, first, resolved, covered
 ):
     """gh 2.89.0, run against a stand-in of GitHub: `gh variable set` takes no notice of `gh repo
     set-default`, which every other command here follows. Where the two differ, neither is told."""
@@ -153,6 +156,8 @@ async def test_gh_variable_works_on_the_first_remote_whatever_was_chosen(
     worker = info["session_id"]
     await allowed(harness, runtime, worker, "gh variable set A --body b -R acme/app")
     git(info["cwd"], "config", "remote.fork.url", FORK)
+    if first:
+        git(info["cwd"], "config", "remote.upstream.url", first)
     for name, value in resolved.items():
         git(info["cwd"], "config", f"remote.{name}.gh-resolved", value)
     assert (await asked(runtime, worker, "gh variable set B --body b") is None) is covered
