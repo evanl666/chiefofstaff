@@ -48,6 +48,9 @@ jobs:
         with:
           name: dist
           path: dist/
+      # Run again (see Releasing in CONTRIBUTING.md), this uploads the same files: PyPI takes one
+      # it has, byte for byte, as done. No skip-existing: it would hide other files under this
+      # version, which PyPI refuses.
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # release/v1
       - uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
         with:

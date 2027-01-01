@@ -157,4 +157,24 @@ in a small script (both take one message dict).
 - Keep pull requests small; open an issue first for anything that changes how sessions behave.
 - By contributing you agree that your contribution is licensed under the MIT license.
 
+## Releasing
+
+For the maintainer. A release commit sets the same version in `pyproject.toml`, `uv.lock` and
+`npm/package.json`, with its entry in `CHANGELOG.md`. Pushing its tag (`v` and that version) starts
+`release.yml`: it checks the tag against both packages, runs the tests and builds the files, then
+publishes them to PyPI and as a GitHub release, then the launcher to npm.
+
+If it stops partway, open the run and choose **Re-run failed jobs** (or
+`gh run rerun <run id> --failed`), within 30 days:
+
+- **The GitHub release failed after the PyPI upload.** `publish` runs again from its start with the
+  files `build` made, then `npm`, which waited for it. PyPI takes a file it already has, byte for
+  byte, as done, so the upload passes, the release is made and npm publishes.
+- **Only npm failed.** Only `npm` runs again. If npm says that version is already published, it is
+  out, and nothing is left to do.
+
+Don't choose *Re-run all jobs* once PyPI has the version: it builds the files again, and PyPI
+refuses one that differs at all. A rerun uses the tag's commit, its workflow too, so a fix to
+either needs a new version once PyPI has this one.
+
 This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
