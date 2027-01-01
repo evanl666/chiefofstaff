@@ -11,7 +11,8 @@
   names of variables without their values, and gh's own lists (`gh pr ls`, `gh alias list`).
 - **A card can allow the same thing for the rest of the task.** *Allow for this task*, beside *Allow
   once*, lets more edits to PRs in acme/app run, for example, until the task ends or you take it
-  back in the chat. Cards for deleting, publishing, secrets or speaking as you don't have it.
+  back in the chat. Cards for deleting, publishing, making something public, secrets or speaking as
+  you don't have it.
 - **Your own PR's title and description need no card** in your own repository, also when another
   task opened the PR. Another person's PR, and its base, reviewers or labels, still ask.
 - **Show report opens the whole card large**, in the middle of the page; Esc, ✕ or a click beside it

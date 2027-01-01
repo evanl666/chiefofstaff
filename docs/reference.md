@@ -2402,7 +2402,8 @@ deletes has it. After it:
   of that name, a release's maybe, never; nor a default branch or `gh-pages`. What protects you
   doesn't have it: deleting anything (a repository, a branch, a file, your home folder, an issue, a
   label, a milestone, a variable), going public or publishing, tokens, secrets and permissions,
-  comments, reviews and approvals as you, or a line the floor can't read.
+  comments, reviews and approvals as you, or a line with a part the floor can't read or a command it
+  makes as it runs (`C='gh pr edit …'; $C`), which no such OK lets through either.
 - A bare yes in chat is *Allow once*, and so is every OK of Autopilot's, which decides as if nothing
   were allowed for the task: a line that also does what only you may allow is left to you.
 
@@ -2467,7 +2468,11 @@ This tier, what waits for your OK, is:
   tasks created, on github.com, by a push or `gh api`, runs at once), another's PR's branch
   (`gh pr close --delete-branch`; a merge's `--delete-branch` runs at once, its commits being
   merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a
-  transfer or an archive;
+  transfer or an archive. A push of `HEAD` goes to the branch the line leaves checked out: after
+  `git checkout`, `git switch`, and, since 0.1.83, a rebase that names one
+  (`git rebase feature/x main && git push --force origin HEAD`), `git stash branch`,
+  `git bisect reset <branch>` and the like. Its address is the remote's as git rewrites it
+  (`pushInsteadOf`, else `insteadOf`);
 - editing a PR its tasks didn't open (since 0.1.77): `gh pr edit` of any other (one its tasks
   opened, or of a repository they created, named by its URL, its number with `--repo`, or alone in
   the line's folder, GH_REPO's when a line gives it, or the PR of its own branch, the one the line

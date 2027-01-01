@@ -242,7 +242,7 @@ TASKED = {
     "gh pr edit 5 -R acme/api --add-label r": ("pr-changes", "acme/api"),
     "gh api -X PATCH repos/acme/api/pulls/5 -f body=x": ("pr-words", "acme/api"),
     "gh variable set S --body b -R acme/api": ("variables", "acme/api"),
-    "gh issue edit 5 -R acme/api --title x": ("issue-changes", "acme/api"),
+    "gh api repos/acme/api/issues -f title=x": ("issue-new", "acme/api"),
     "gh pr close 5 -R acme/api": ("pr-close", "acme/api"),
 }
 OUTSIDE = {"$X foo; {P}", "{P}; $X foo", "f() { $Y; }; f; {P}"}  # (As a script's beside it.)
