@@ -825,6 +825,8 @@ class CopilotBackend:
         self.waiting: list[tuple[str, str, float]] = []
         self.answered = time.monotonic()
         self.last_resumed: tuple[str, float] = ("", 0.0)
+        # The sessions let go of (session.detach) and not opened again since.
+        self.let_go: set[str] = set()
         self.dead = ""
         self.culprit = ""
         self.watcher: asyncio.Task | None = None
@@ -1067,6 +1069,14 @@ class CopilotBackend:
             limit = timeout if timeout is not None else RPC_TIMEOUTS.get(method, RPC_TIMEOUT)
             session = (params or {}).get("sessionId")
             entry = (method, session if isinstance(session, str) else "", time.monotonic())
+            if method == "session.detach":
+                self.let_go.add(entry[1])
+            elif method in ("session.create", "session.resume"):
+                self.let_go.discard(entry[1])
+            elif entry[1] in self.let_go and ".handlePending" in method:
+                # What a tool or a permission ask of it ended with meanwhile (Chief of Staff
+                # stops mid-turn): Copilot holds it no longer, and nobody waits for that.
+                return {"success": False}
             self.waiting.append(entry)
             try:
                 result = await send(method, params, limit, **options)

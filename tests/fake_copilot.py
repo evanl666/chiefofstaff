@@ -8,7 +8,8 @@ each start with --stdio appends a line to), REQUESTS (a file each request is app
 JSON line: method and params), REFUSE (JSON: method -> the error message it answers with), DEAF
 (a method: once asked it, it answers nothing more and runs on, as Copilot 1.0.116 did after a write
 of an answer too large for its pipe failed), STUBBORN (1: it ignores SIGTERM), SIGNED_OUT (1: its
-status says it is not signed in).
+status says it is not signed in), CALLS (a tool of the session's that each session calls as it
+opens; a session let go of then takes a second to say so, and is not found meanwhile).
 
 Its own commands Chief of Staff runs for the owner (agentsetup.py), its state in FAKE_COPILOT_HOME:
 `copilot login --device-code` (its page and one-time code; signed in once the owner approves:
@@ -21,7 +22,9 @@ import os
 import signal
 import subprocess
 import sys
+import threading
 import time
+import uuid
 from pathlib import Path
 
 HOME = Path(os.environ.get("FAKE_COPILOT_HOME") or ".")
@@ -33,6 +36,7 @@ VERSION = (
 PROTOCOL = int(os.environ.get("FAKE_COPILOT_PROTOCOL", "3"))
 REFUSE = json.loads(os.environ.get("FAKE_COPILOT_REFUSE") or "{}")
 DEAF = os.environ.get("FAKE_COPILOT_DEAF", "")
+CALLS = os.environ.get("FAKE_COPILOT_CALLS", "")
 
 
 def read() -> dict | None:
@@ -47,6 +51,15 @@ def send(message: dict):
     body = json.dumps(message).encode()
     sys.stdout.buffer.write(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
     sys.stdout.buffer.flush()
+
+
+def calls(session: str, tool: str):
+    """Its turn calls one of Chief of Staff's tools, whose result it waits for."""
+    asked = {"requestId": "r1", "sessionId": session, "toolCallId": "c1", "toolName": tool}
+    event = {"id": str(uuid.uuid4()), "parentId": None, "timestamp": "2027-01-01T00:00:00.000Z",
+             "type": "external_tool.requested", "data": asked}  # fmt: skip
+    send({"jsonrpc": "2.0", "method": "session.event",
+          "params": {"sessionId": session, "event": event}})  # fmt: skip
 
 
 ANSWERS = {
@@ -147,6 +160,7 @@ def main():
     )
     requests = os.environ.get("FAKE_COPILOT_REQUESTS")
     deaf = False
+    gone: set[str] = set()
     while (message := read()) is not None:
         if "id" not in message:
             continue
@@ -163,6 +177,17 @@ def main():
         elif method in ("session.create", "session.resume"):
             answer = {"sessionId": params.get("sessionId"), "workspacePath": None}
             send({"jsonrpc": "2.0", "id": message["id"], "result": answer})
+            if CALLS:
+                calls(params["sessionId"], CALLS)
+        elif CALLS and method == "session.detach":
+            # Let go of at once, said a moment after: what is asked of it meanwhile finds none.
+            gone.add(params["sessionId"])
+            done = {"jsonrpc": "2.0", "id": message["id"], "result": {"success": True}}
+            threading.Timer(1, send, [done]).start()
+        elif params.get("sessionId") in gone:
+            said = f"Session not found for sessionId: {params['sessionId']}"
+            error = {"code": -32603, "message": f"Request {method} failed with message: {said}"}
+            send({"jsonrpc": "2.0", "id": message["id"], "error": error})
         elif method in ("session.options.update", "session.detach"):
             send({"jsonrpc": "2.0", "id": message["id"], "result": {"success": True}})
         elif (answer := ANSWERS.get(method)) is not None:

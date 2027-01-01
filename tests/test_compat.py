@@ -29,6 +29,7 @@ from copilot.generated.session_events import (
     session_event_from_dict,
 )
 from copilot.session import CopilotSession
+from copilot.tools import Tool, ToolResult
 from test_progress import spawn
 from test_runtime import FALLBACK_PATH, fake_copilot
 
@@ -842,6 +843,67 @@ async def test_a_cli_ended_by_ctrl_c_leaves_no_traceback_and_one_that_crashed_do
         "CLI process exited with code 3",
         "JsonRpcClient.request JSON-RPC request finished",
     ]
+
+
+@needs_sh
+async def test_a_tool_that_ends_as_its_session_is_let_go_leaves_no_traceback(
+    tmp_path, monkeypatch, caplog
+):
+    """Chief of Staff stopped while the Router was in one of its tools: the tool ended as the
+    session was let go of, its result went to a Copilot that held it no longer, and the terminal
+    showed the SDK's traceback (JsonRpcError … "Session not found"). Nobody waits for it: not
+    sent. With the real SDK and a stand-in CLI. A session Copilot lost by itself keeps its
+    traceback, and so does one opened again."""
+    caplog.set_level(logging.WARNING)
+    log = tmp_path / "requests"
+    monkeypatch.setenv("FAKE_COPILOT_REQUESTS", str(log))
+    monkeypatch.setenv("FAKE_COPILOT_CALLS", "look")
+    cli = fake_copilot(tmp_path / "bin" / "copilot", "1.0.112", 3)
+    answering = "session.tools.handlePendingToolCall"
+
+    async def ends(lets_go: bool, again: bool = False) -> list[str]:
+        """The tracebacks a tool's end leaves, its session being let go of then or not."""
+        log.write_text("")
+        caplog.clear()
+        running, end = asyncio.Event(), asyncio.Event()
+
+        async def look(_):
+            running.set()
+            await end.wait()
+            return ToolResult(text_result_for_llm="looked")
+
+        options = {"tools": [Tool("look", "Looks.", look)], "working_directory": str(tmp_path),
+                   "on_permission_request": lambda *_: None}  # fmt: skip
+        backend = backend_module.copilot_backend(cli)
+        await backend.start()
+        try:
+            session = await backend.create_session(session_id="s1", name="x", **options)
+            if again:
+                await session.disconnect()
+                running.clear()
+                session = await backend.resume_session("s1", **options)
+            await asyncio.wait_for(running.wait(), 30)
+            letting = asyncio.ensure_future(session.disconnect()) if lets_go else None
+            for _ in range(500 if letting else 0):
+                if requests_of(log, "session.detach"):
+                    break
+                await asyncio.sleep(0.01)
+            end.set()
+            for _ in range(500):
+                if letting.done() if letting else requests_of(log, answering):
+                    break
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.1)
+            return [str(record.exc_info[1]) for record in caplog.records if record.exc_info]
+        finally:
+            await backend.stop()
+
+    assert await ends(lets_go=True) == []
+    assert not requests_of(log, answering)
+    lost = f"Request {answering} failed with message: Session not found for sessionId: s1"
+    monkeypatch.setenv("FAKE_COPILOT_REFUSE", json.dumps({answering: lost}))
+    assert await ends(lets_go=False) == [f"JSON-RPC Error -32603: {lost}"]
+    assert await ends(lets_go=False, again=True) == [f"JSON-RPC Error -32603: {lost}"]
 
 
 # Copilot's answer when its catalog of models times out on a slow network (live, 0.1.65).
