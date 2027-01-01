@@ -305,6 +305,8 @@ def moving(app):
     for folder in ("tree", "main3"):
         (app / folder).mkdir()
     git(app, "config", "alias.rb", "rebase")
+    git(app, "config", "user.name", "Ada")  # (Real git's `rebase --root` writes commits anew.)
+    git(app, "config", "user.email", "ada@example.test")
     git(app, "update-ref", "refs/remotes/origin/main2", "HEAD")
     git(app, "config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
     (app / "a.txt").write_text("mine")

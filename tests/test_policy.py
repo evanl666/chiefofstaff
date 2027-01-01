@@ -3852,6 +3852,8 @@ def account_home(monkeypatch):
 def test_the_floor_holds_the_home_folder_deleted_by_its_other_names(spelling, feature,
                                                                        account_home):  # fmt: skip
     user, home = account_home.pw_name, account_home.pw_dir
+    if "/users" in spelling.casefold() and home != f"/Users/{user}":
+        pytest.skip("names a Mac's home folder")
     line = spelling.format(user=user, UPPER=user.upper(), TITLE=user.title(), home=home)
     assert isinstance(floor("rm -rf ~", feature), policy.Gated)
     held = floor(line, feature)
