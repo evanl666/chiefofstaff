@@ -917,6 +917,7 @@ async def test_a_shell_pointed_elsewhere_before_is_not_covered(tmp_path, line, e
 LEFT_ALONE = [
     "GIT_DIR=../web/.git git status", "HOME=$PWD/home npm test", "export GIT_EDITOR=true",
     "export GIT_AUTHOR_NAME=Ann GIT_PAGER=cat GIT_SHA=$(git rev-parse HEAD)",
+    "export ENV=production",
     "source .venv/bin/activate && pytest", '. "$HOME/.nvm/nvm.sh"', 'eval "$(ssh-agent -s)"',
     'export PATH="$HOME/bin:$PATH"', "echo 'export GIT_DIR=x' >> notes.md", "command -v git",
     "cat > x.py <<'EOF'\ndef git():\n    pass\nEOF",

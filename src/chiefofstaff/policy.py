@@ -9968,7 +9968,7 @@ SHELL_SETS = re.compile(
     r"|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM))"
 )
 SHELL_MAY_SET = re.compile(
-    r"(?:GH_CONFIG_DIR|CDPATH|BASH_ENV|ENV|ZDOTDIR|GIT_(?:SSH\w*|PROXY_COMMAND))"
+    r"(?:GH_CONFIG_DIR|CDPATH|BASH_ENV|ZDOTDIR|GIT_(?:SSH\w*|PROXY_COMMAND))"
 )
 # What the lines after run as git, gh or cd, when a line makes a function or an alias of it.
 SHELL_NAMES = frozenset({"git", "gh", "cd"})
