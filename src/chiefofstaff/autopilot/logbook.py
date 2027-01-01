@@ -625,8 +625,9 @@ class Logbook:
 
     def ask_again(self, row: dict, why: str):
         """The question a stored answer was for, which left Needs you as it was stored: there
-        again, as it stood (its reason and options; an answer stored before 0.1.83 kept neither),
-        never judged again. Not once its worker is gone, or the task it was on is over."""
+        again, as it stood (its reason and options; an answer stored before 0.1.83 kept neither) and
+        since when (so it isn't judged again). Not once its worker is gone, or the task it was on
+        is over."""
         payload = row.get("payload") or {}
         if not (asked := payload.get("question")) or self.store.get(f"ownerq:{asked['id']}"):
             return
@@ -642,7 +643,6 @@ class Logbook:
             "why": f"Set aside: {why[0].lower()}{why[1:]}.", **was,
         }  # fmt: skip
         self.store.set(f"ownerq:{asked['id']}", json.dumps(question))
-        self.store.set(f"autopilot:judged:{asked['id']}", question["at"])
         reopen(self.store, "question", asked["id"])
 
     def withdraw_claimed(self, row: dict, why: str, returned: str = RETURNED) -> bool:

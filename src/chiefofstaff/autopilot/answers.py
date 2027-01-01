@@ -940,10 +940,6 @@ class Answers:
         others = [o for o in self.store.open_sessions("worker") if o["id"] != row["id"]]
         if any(self.runtime.workers.wants_slot(other) for other in others):
             raise Later("the owner's work waits for a slot")
-        if self.hearing():
-            raise Later("the owner wrote to the Router")
-        if told := self.told_since(item):  # Heard: what decides this is read again below.
-            self.book.put_off(item["id"], heard=told)
 
         def holds():
             """Stop since its claim, its run's end or its time passed withdraws it (Withdrawn), as
@@ -980,6 +976,8 @@ class Answers:
 
         claimed: list[tuple[list[dict], list[dict]]] = []
         holds()
+        if told := self.told_since(item):  # Heard by now, and all that decides this read since.
+            self.book.put_off(item["id"], heard=told)
         with self.origins.carrying(origin):
             message = await self.runtime.delivery.deliver(
                 row["id"], prompt, kind="notice", display=payload["display"], meta=meta,

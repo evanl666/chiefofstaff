@@ -1796,8 +1796,8 @@ NOT_HER = [
     "Tell Alice, the one in Berlin, the salary review is finished",
     "Tell Alice that works in finance that the salary review is finished",
     "Let Alice the lawyer know the salary review is finished",
-    "\u544a\u8bc9Alice\u8fd9\u4e2a\u5f8b\u5e08\uff0cthe salary review is finished",
-    "\u544a\u8bc9Alice\u6211\u7684\u5f8b\u5e08\uff0cthe salary review is finished",
+    "\u544a\u8bc9 Alice \u8fd9\u4e2a\u5f8b\u5e08\uff0cthe salary review is finished",
+    "\u544a\u8bc9 Alice \u6211\u7684\u5f8b\u5e08\uff0cthe salary review is finished",
     "\u79c1\u4fe1 Alice Wong\uff1athe salary review is finished",
     "\u79c1\u4fe1 Alice \u738b\uff1athe salary review is finished",
 ]
@@ -2209,6 +2209,7 @@ ALIKE = [
     "in the DM",
     "before it",
     "in other words",
+    "another of Autopilot's, in other words",
     "the owner's own, later",
     "a reply sent before",
     "itself",
@@ -2250,6 +2251,8 @@ async def test_only_the_message_itself_says_a_reply_went_out(wired, monkeypatch,
             post(ALICE_DM, OWNER, "Thanks! \U0001f916")
         elif there == "in other words":
             post(ALICE_DM, OWNER, "Thanks! Both look right to me", thread_ts=asked["ts"])
+        elif there == "another of Autopilot's, in other words":
+            post(ALICE_DM, OWNER, "Thanks! I'll reply later. \U0001f916", thread_ts=asked["ts"])
         elif there == "the owner's own, later":
             post(ALICE_DM, OWNER, "Thanks!", thread_ts=asked["ts"])
         raise anyio.ClosedResourceError
@@ -2343,4 +2346,44 @@ async def test_a_word_to_a_worker_or_an_autopilot_command_puts_nothing_off(world
     with ingress.through(ingress.PAGE):
         await world.runtime.owner_send(world.router, "autopilot for 3 hours", typed=True)
     await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == [HOLDING + ROBOT]
+
+
+@pytest.mark.parametrize("whose", ["earlier", "in another thread", "ours"])
+async def test_the_owners_same_words_are_theirs(world, whose):
+    """N5's kind, in what reads Slack for the Router: while a reply's send isn't known, the
+    owner's own message of the same words, before it or in another thread, isn't taken for it."""
+    ask = world.workspace.post_old(ALICE_DM, ALICE, "The notes are up.", 0.05)
+    await reply(world, ask, "Thanks!", thread=True)
+    draft = card(world)
+    world.store.update_draft(draft["id"], status="uncertain")
+    root = ask["ts"]
+    if whose == "earlier":
+        entry = world.workspace.post_old(ALICE_DM, OWNER, "Thanks!", 0.02)
+    else:
+        entry = world.workspace.post(ALICE_DM, OWNER, "Thanks!")
+        root = ask["ts"] if whose == "ours" else "1795201000.100100"
+    ours = world.runtime.conversations.ours({**entry, "thread_ts": root}, ALICE_DM)
+    assert ours == (whose == "ours")
+
+
+async def test_where_the_newest_is_in_another_thread_the_reply_waits(world):
+    """N4: she went on in a thread of the DM; a reply in the DM itself answers an older message."""
+    first = world.workspace.post(ALICE_DM, ALICE, "The slides are up.")
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    world.workspace.post(ALICE_DM, ALICE, "page 3 is new", thread_ts=first["ts"])
+    assert QUEUED not in await reply(world, ask, HOLDING)
+    assert "another thread" in set_aside(world, card(world))
+
+
+async def test_what_the_router_hears_from_before_it_was_drafted_holds_it_too(world, monkeypatch):
+    """N3: the owner's message came first, and the Router is on it still when the reply is due."""
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await said_in_page(world.runtime, world.router, "Leave Alice to me, I'll write to her.")
+    await reply(world, ask, HOLDING)
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == []
+    routers_turn_ends(world)
+    await settle(world.runtime)
+    await due(world, monkeypatch, 121 + 125)
     assert posted(world, ALICE_DM) == [HOLDING + ROBOT]

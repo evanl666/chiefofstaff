@@ -1656,9 +1656,12 @@ async def test_a_decision_stored_and_not_sent_is_the_owners_again(harness, monke
     assert ask["status"] == "open"
 
 
-async def test_a_decision_one_worker_was_told_stays_in_force(harness, monkeypatch):
-    """One of two that asked was sent it, the other's is stored: Stop takes the other's back, and
-    the decision stands for the first."""
+@pytest.mark.parametrize("sent_one", [True, False])
+async def test_a_decision_stays_in_force_only_once_a_worker_was_sent_it(
+    harness, monkeypatch, sent_one
+):
+    """Two asked. One was sent it, the other's is stored: Stop takes the other's back, and the
+    decision stands for the first. Both only stored: nobody was told, and it is the owner's."""
     await harness.connect()
     runtime, made, full, _ = await no_slot(harness, monkeypatch, decide=True)
     book, session = runtime.autopilot.book, made["session_id"]
@@ -1669,14 +1672,14 @@ async def test_a_decision_one_worker_was_told_stays_in_force(harness, monkeypatc
                            book.generation())  # fmt: skip
     book.claim(other)
     sent = harness.store.add_message(harness.router_id, "notice", "x", {"outbox": other})
-    harness.store.set(f"sent:{harness.router_id}", str(sent["id"]))
+    harness.store.set(f"sent:{harness.router_id}", str(sent["id"] - (not sent_one)))
     book.stored(other, sent["id"])
     book.finish(other, "done")
     await runtime.autopilot.stop(by="you", why="you pressed Stop")
     await slot_free(runtime, full)
     assert autopilots(harness, session) == []
     [kept] = book.decisions(task_id=made["task_id"])
-    assert kept["status"] == "active"
+    assert kept["status"] == ("active" if sent_one else "withdrawn")
 
 
 @pytest.mark.parametrize("decide", [False, True])
