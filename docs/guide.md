@@ -391,7 +391,8 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   reply your Slack session drafted goes out two minutes later, ending with 🤖, unless you press
   **Cancel** on its card. Only a greeting, thanks, that you'll get back to them, or a fact in your
   own words from that same conversation (or that you told the Router to tell them): it is made
-  never to give a date, promise or decide for you. At most 20 a day. Any other reply waits for you.
+  never to give a date, promise or decide for you, and says nothing to someone who waits for your
+  yes or no, not even thanks. At most 20 a day. Any other reply waits for you.
 - Nothing else goes out in your name. When it ends, *While you were away* lists what it did (with
   *Undo* and *Change*), each command it allowed, and what it left for you.
 

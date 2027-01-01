@@ -228,7 +228,9 @@ reports done.
   message's own "stop and ask first". `steps.py` learns the next steps the owner usually gives.
 - `replies.py`: a drafted Slack reply sent for the owner two minutes later through their own *Send*.
   An allow-list decides what it may say, `addressed.py` reads from the owner's own message whom it is
-  for, and the judge reads a reply that repeats their words; checked again as it is posted.
+  for, `consent.py` holds it where someone waits for the owner's yes or no, and the judge reads every
+  reply; checked again as it is posted. `hearing.py` holds what waits while the Router reads the
+  owner.
 - `verify.py`, `results.py`: before accepting a result, Chief of Staff runs its checks itself, on
   a private copy of the exact commit, offline.
 - `logbook.py`: every action in an append-only, hash-chained record; `origin.py` marks every turn

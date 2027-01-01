@@ -1231,6 +1231,10 @@ how many things need you, counted as *Needs you* counts them.
 Off by default. Tick *Autopilot* in Settings → General, under *On its own*. Its *Options*:
 *Credits a day* (100 by default: a daily limit on what it spends), *Acts in* (*All your
 projects*, or *Only these…*: one `owner/name` per line), and *Autopilot record* once it has run.
+*Only these…* takes a worker when every checkout Chief of Staff made for it is of a GitHub
+repository on the list, by its `origin` as the checkout was made. Another repository the worker
+cloned itself leaves it out, and so does a worker with no project, or one started before Chief of
+Staff kept that `origin`.
 
 **Turning it on.** Home's *Autopilot* menu: *For 2 hours*, *Until 9:00 AM* (your daily summary's
 time) or *Until I turn it off*. Or write one of its commands to the Router, exactly: `autopilot
@@ -1350,7 +1354,8 @@ and the sidebar *Autopilot until 6:00 PM*.
     follows, a command it left running), one open in your terminal, or one you wrote to during the
     run (unless it then shows *No progress*: it is asked once where it stands). **Stop**, today's
     credits used, your own message to the worker, or anything new in its chat takes back one that
-    hasn't gone out.
+    hasn't gone out. While the Router reads a message of yours, none goes out: what you wrote may be
+    about it.
 - **It replies on Slack for you** (since 0.1.82), in the conversation the message came in: a DM to
   you, the thread of a message that mentions you, or a thread you handed over with 🤖. The reply your
   Slack session, or a worker that reads Slack, drafted goes out two minutes later, as your own
@@ -1358,11 +1363,19 @@ and the sidebar *Autopilot until 6:00 PM*.
   ending with 🤖*, with **Cancel**. At most 20 in 24 hours, and 2 in one conversation. *Acts in: Only
   these…* doesn't limit what your Slack session drafted: Chief of Staff doesn't know which project a
   Slack conversation is about.
+  - **Never where it could pass for your yes.** When a message there that you haven't answered asks
+    for your yes, your OK or your objection, or says what its writer does unless you stop them (*I'm
+    wiring the 40k now unless you object*), nothing is sent, not even *Thanks!*: the reply waits for
+    you (*Set aside: they may be waiting for your yes or no*). Code knows common wordings of that in
+    English and Chinese; for any other, and any other language, its judge decides (below). A message
+    with no words, a file alone, waits for you too.
   - **When:** someone else wrote last there, in the last 24 hours; not a bot or an app, nor a
     message that looks automatic (one that ends with a robot, say: another person's own Autopilot).
     Nobody there is from outside your workspace, as Slack says it: no reply goes to someone of
     another workspace or a guest, nor into a channel shared with another (Slack Connect). Where
-    Slack doesn't say, the reply waits for you.
+    Slack doesn't say, the reply waits for you. In a DM, its threads count as the conversation too:
+    those under its latest 20 messages with a reply in the last three days. With more than five of
+    them, the reply waits for you.
   - **What:** one line of plain text whose every sentence is a greeting, thanks or *I'll get back to
     you* in one of the usual forms, or your own words exactly as you wrote them, from that same
     conversation and the last week (at least three words of them; never words of yours that say no,
@@ -1374,14 +1387,18 @@ and the sidebar *Autopilot until 6:00 PM*.
     (*Ask to redo…*), and what you tell the Router for that person: *Tell Alice in her DM: the
     export is fixed*. Chief of Staff reads your own message for whom it is for, whatever the Router
     says of it: one person, by a name only they go by among those it has seen in Slack, and the
-    whole of the name you wrote: *Alice Wong*, *Alice from finance* or *Alice (legal)* is nobody it
-    knows when it knows only Alice Chen, and waits for you. Only the sentence after that address may
+    whole of the name you wrote: *Alice Wong*, *Alice from finance*, *Alice (legal)* or *Alice the
+    lawyer* is nobody it knows when it knows only Alice Chen, and waits for you. Only the sentence after that address may
     be repeated (or all you put in quotes), and only there. Without *in her DM*, it is for the
     conversation the Router names. What you say for one conversation never goes to another, another
     thread of the same channel included.
-  - **Its judge reads every reply that repeats your words** (or uses a name someone gave themself),
-    with what was asked, and must be sure that it commits you to nothing and means there what you
-    meant. It is a model and may misread; without its yes, the reply waits for you.
+  - **Its judge reads every reply**, thanks and greetings too, with every message there you haven't
+    answered. It must be sure that the reply agrees to nothing, accepts nothing and lets nothing go
+    ahead, and that words of yours mean there what you meant. It is a model and may misread; without
+    its yes, the reply waits for you.
+  - **What you write to the Router holds it.** *Leave Alice to me* in Home's chat may be about it, so
+    no reply goes out while the Router reads a message of yours. Then its two minutes start again,
+    once the session that drafted it is at rest: it may be taking it back.
   - Just before it goes, at the moment of its post, all of it is read again; what can't be read then
     isn't sent. It waits for you instead if anyone wrote there since, if any message there since you
     last wrote was edited or deleted, if it is more than three minutes late (this computer slept, or
@@ -1389,7 +1406,8 @@ and the sidebar *Autopilot until 6:00 PM*.
     used, *Pause watching*, your answer on the card, or a message of yours there or to the session
     that drafted it. Any other reply waits on its card, saying why (*Set aside: it says something
     you didn't say for this conversation*). If Slack may have taken one but never answered, it isn't
-    sent again: its card says it isn't known, for you to look.
+    sent again: its card says it isn't known, for you to look in that conversation, until Slack's
+    search shows that very message (the same thread, the same words, since it began to go out).
 - **Nothing else goes out in your name**: no other Slack message, PR, comment or merge of its own (a
   worker whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged).
   GitHub comments and reviews stay yours. What a turn it continued would send (a reply you handed
@@ -1406,12 +1424,13 @@ saved settings only for an earlier version.)
 **Stop** ends it at once: nothing it queued goes out, the turns it continued (and the Router's, when
 one carries its work) stop, their tasks waiting with *Go on*, and what it was deciding or checking
 is yours again (a card it was judging is drawn for you; an answer that hadn't gone out yet comes
-back under *Needs you*, saying so). An *Allow once* it gave that its worker hasn't used yet is
+back under *Needs you* as it was asked, saying so). An *Allow once* it gave that its worker hasn't used yet is
 withdrawn: its card comes back under *Needs you*, saying so, and the worker's run of it is refused
 until you allow it. A command already running on its OK runs on. A run that ends at its time (or
 that Chief of Staff, starting, finds past it) takes back such an *Allow once* the same way. Nothing
-else it had for a worker goes out after its end either, one stored for a worker that waited for a
-slot included. A Slack reply it hadn't sent yet never goes: its card is yours, saying so.
+else it had for a worker goes out after its end either, an answer, a decision or a follow-up stored
+for a worker that waited for a slot included. Nor does a worker get both: what you write to it
+yourself takes back what Autopilot had for it and hadn't sent. A Slack reply it hadn't sent yet never goes: its card is yours, saying so.
 
 **Spend.** *Credits a day* is a daily limit on what Autopilot spends. Its judge and the turns it
 starts count against it, each turn once it ends (Copilot's credits as Copilot counts them; on

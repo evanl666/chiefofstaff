@@ -309,19 +309,23 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   the conversation the message came in, someone else (not a bot, an app or an automatic message)
   having written last, and nobody from outside your workspace there, as far as Slack says (a guest
   who only reads a channel isn't seen); and only a greeting, thanks or *I'll get back to you* in
-  forms it knows, or your own words from that same conversation. A secret, a link, a file of yours,
+  forms it knows, or your own words from that same conversation. Where a message you haven't
+  answered asks for your yes, your OK or your objection, or says what its writer does unless you
+  stop them, nothing is sent, in the wordings code knows. A secret, a link, a file of yours,
   what the share links' privacy check finds, and the words it knows for a date, a promise or a
   decision hold it.
 - **Your words for one person stay theirs.** What you tell the Router for someone is read by code
   from your own message: whom it is for, by a name only they go by in Slack as Chief of Staff has
   seen it, and which of its words. A Slack message that talks the Router into passing your words to
-  someone else gets them nothing. A reply that repeats your words also needs the judge's sure yes
-  that they mean there what you meant and commit you to nothing.
+  someone else gets them nothing. Every reply, thanks included, also needs the judge's sure yes that
+  it agrees to nothing and lets nothing go ahead, and that your words mean there what you meant.
 - **All of it is read again as it is posted**, with Chief of Staff's one connection to Slack held
   for it; what can't be read then isn't sent. Stop, the end of its run, today's credits used, *Pause
   watching*, *Cancel* and your own answer take a reply back, up to the moment it is posted (pressed
   later, Stop says that one may still arrive); so does anything new there, or an edit or deletion of
-  any message since you last wrote. A post Slack may have taken is never repeated, yours included:
+  any message since you last wrote, in the DM's recent threads too. While the Router reads a message
+  of yours, nothing waiting goes, to Slack or to a worker. An answer, a decision or a follow-up for
+  a worker is read again the same way just before it is sent. A post Slack may have taken is never repeated, yours included:
   its card says it isn't known. Every turn Autopilot continued carries its origin, and what that
   turn would send waits for you as a card; so does every other Slack reply, and every comment or
   review on GitHub.
@@ -561,8 +565,9 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   may run).
 - What Autopilot's Slack replies check is words, and a model's reading of them. A sentence of yours
   repeated alone, or the end of one, may say less than you did or the opposite ("it's a rumor that…"
-  left out); dates, promises and decisions are known by English and Chinese words, and past those
-  only by the judge, which may miss one. A name is matched against the people Chief of Staff has
+  left out); dates, promises and decisions, and a message that waits for your yes or no, are known by
+  English and Chinese words, and past those only by the judge, which may miss one. In a DM, a thread
+  under an older message than its latest 20, or quiet for over three days, isn't read. A name is matched against the people Chief of Staff has
   seen in Slack: someone else who took it before the person you meant was ever seen could be taken
   for them. *Cancel* or **Stop** within the two minutes keeps a reply from going.
 - Agents can be persuaded. Approve drafts with care, and turn *Ask first* on for workers that
