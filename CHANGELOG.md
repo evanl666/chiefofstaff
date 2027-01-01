@@ -93,6 +93,15 @@
   points to (its command, file or PR, or an option only that card has), or all when you say so
   (*yes to both*); the others stay under *Needs you*. The Router, passing your answer on, is asked
   which card it is for.
+- **Everyday searches and patterns run in a worker's own folder.** 0.1.82 stopped taking a regex in
+  `grep` or `sed` for the name of a file that keeps your credentials, but still refused, with no
+  card, a search of a whole folder (`grep -rE '(a|b).*' .`, `rg -g '*.py' '(a|b).*'`, `grep -r
+  --include='*.py' …`), `git --no-pager grep`, `ls -d .*`, `find . -name '.*'`, and `src/*/*` given
+  to `echo`, `rm`, `mv`, `tar`, `jq` or `git add`. The floor now reads the folder the line runs in
+  and where each `cd` in it leads. They run where that is plainly neither your home folder, one
+  above it nor a dot folder in it; where it isn't known (`cd "$X"`, `cd ..`, `CDPATH` or `HOME` set,
+  a link that leads home), or the line may turn a name into another path (`for f in .n*; do cat
+  ~/$f; done`), they stay refused.
 
 ## 0.1.82 (2026-12-31)
 

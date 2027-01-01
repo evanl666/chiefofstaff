@@ -435,7 +435,7 @@ SCANS = {
     # (connector), which may be a Slack message.
     "a sed script's writes": policy.SED_WRITES.search,
     "where a command goes": lambda text: provenance.places(text, "/w"),
-    "a file that keeps credentials": policy.credential_files,
+    "a file that keeps credentials": lambda text: policy.credential_files(text, "/w/task"),
     "what inline code imports": lambda text: list(settings_guard.IMPORTED.finditer(text)),
     "an answer to a code": lambda text: connector.answer_part(f"{text} ABCDE", "ABCDE", {"ABCDE"}),
     "the TOML table of a line": lambda text: integrity.section_at(text, [1], integrity.TOML_TABLE),
@@ -1010,6 +1010,11 @@ LINE_SHAPES = {
     "a regex, then words the check looks for": lambda n: (
         "grep '.*' x; echo '" + repeated("cd env~ spawn ", n - 21) + "'"
     ),
+    # (0.1.83: where a line runs, each `cd` of it followed, and a folder's dot names there.)
+    "cds, then a folder's dot names": lambda n: repeated("cd a; ", n - 6) + "ls .*",
+    "a folder's dot names": lambda n: "ls " + repeated(".a*/.b* .* ", n - 3),
+    "finds by a dot name": lambda n: repeated("find . -name '.*'; ", n),
+    "moves of a pattern each": lambda n: repeated("mv src/*/* a; ", n),
     "one long word": lambda n: "echo " + "a" * (n - 5),
     "one quoted word": lambda n: "echo '" + "a" * (n - 7) + "'",
     "a line of finds": lambda n: repeated("find . -name x; ", n),
@@ -1157,7 +1162,7 @@ def anew(read):
 
 
 LINE_SCANS = {
-    "a file that keeps credentials": anew(policy.credential_files),
+    "a file that keeps credentials": anew(lambda line: policy.credential_files(line, "/w/task")),
     "the floor": anew(
         lambda line: policy.floor_denial(
             WORKER_ROW, SimpleNamespace(kind="shell", full_command_text=line)

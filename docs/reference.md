@@ -2371,14 +2371,16 @@ sign-in file). Those files are caught as the line names them: a word that names 
 for gh's, Codex's and Claude Code's, whatever it is given to (`cat`, a redirection such as `cat <
 ~/.codex/auth.json`, an option such as curl's `-F f=@$HOME/…`, a script's text), braces and patterns
 written out (`hosts.{yml,yaml}`, `~/.config/gh/*`; since 0.1.82 not a regex where the check knows it
-for one: `grep`'s or `rg`'s pattern (`grep -E "(a|b).*c" notes.txt`), a `sed` or `awk` script's,
-the first argument of Python's `re` calls (in quotes, a heredoc or a script the line writes),
-JavaScript's between slashes in `node -e` or a `.js` file the line writes; nor, given to `ls`,
-`cat`, `cp`, `wc`, `head`, `tail`, `chmod`, `du`, `grep`, `sed` or `awk`, a word whose `*` would
-have to match a leading dot (`cat src/*/*`); a pattern written from your home folder stays refused
-there too, as does all else, for example `find -name '.*'`, `for f in src/*/*`, a recursive search
-of the folder it is in (`grep -rE "(a|b).*" .`), an option it doesn't know, or a script it can't
-read, such as one given to `node` in a heredoc); a path from your home folder (`~`, `$HOME`,
+for one: `grep`'s or `rg`'s pattern (`grep -E "(a|b).*c"`), a `sed` or `awk` script's, the first
+argument of Python's `re` calls, JavaScript's between slashes, in quotes, a heredoc or a script the
+line writes, or a variable only so used; nor a word whose `*` would have to match a leading dot,
+given to a program it knows: `cat src/*/*`, `for f in src/*/*`. Since 0.1.83, where the folder the
+line runs in is known, and plainly neither your home folder, one above it nor a dot folder in it, a
+regex looked for in all of it runs too (`grep -rE '(a|b).*' .`, `rg`), as do git's own patterns
+(`git add src/*/*`) and the folder's dot names (`ls -d .*`, `find . -name '.*'`), those last only in
+a line of plain commands that only list, read, copy, move or delete, with no variable, substitution,
+`xargs` or `-exec`, and no link there that leads home. All else stays refused, for example after a
+`cd` it can't follow, with an option it doesn't know or for a script it can't read); a path from your home folder (`~`, `$HOME`,
 `${HOME}`), or a `cd` (`pushd`, `builtin cd`) there and a relative name; a folder that holds one, up
 to your home folder, read whole (`grep -r`, `rg`, `git grep --no-index`, `find … -exec` or `find`
 piped to `xargs`, `cpio` or `pax`, an archive such as `tar`, `zip` or `pax -w`, a recursive copy).

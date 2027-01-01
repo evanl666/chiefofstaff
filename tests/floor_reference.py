@@ -531,7 +531,7 @@ def spoken(command: str) -> str:
     return " ".join([*kept, *inside, *(body for body, _ in bodies)])
 
 
-def credential_files(command: str) -> bool:
+def credential_files(command: str, cwd: str = "") -> bool:
     """Whether a line names a file that keeps the owner's credentials as text (CREDENTIAL_FILES,
     gh's hosts.yml, gh's folder), whatever runs with it (`cat`, `< ~/.netrc`, `tar`, an option's
     value), its quotes aside, each way its braces write it out (brace_forms: `~/.net{rc,}`), its

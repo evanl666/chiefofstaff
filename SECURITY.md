@@ -365,7 +365,10 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   runs (`xargs sh -c`, `python3 -c`, `tmux`), or a shell on another machine (`ssh localhost`). A
   regex the floor knows for one (since 0.1.82: `grep`'s, `rg`'s, `sed`'s, `awk`'s, Python's or
   JavaScript's) isn't taken for a file's name; such a program may still make the name of a file that
-  keeps a credential itself, as any may. The
+  keeps a credential itself, as any may. Since 0.1.83 a pattern isn't either where the folder its
+  line runs in, as the worker's agent says or its session's, can't lead to one (`ls -d .*` in a
+  repository); a link an earlier line made there isn't read, but in the very folder a dot pattern
+  names. The
   OS sandbox is the boundary for files and the network; protect your default branch on GitHub too.
   Your *Allow once* lets that exact command run once: approve the command the card shows, not what
   the worker says it does.

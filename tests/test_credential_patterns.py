@@ -5,6 +5,7 @@ line was refused with no card. A pattern counts now only where a shell may expan
 where it reaches one of those files from there. Nothing here is run: the floor is asked."""
 
 import os
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -561,3 +562,267 @@ def test_a_regex_runs_and_a_pattern_is_held_whatever_folder_the_line_runs_in(fol
     assert held("cat .n*", folder)
     assert held("cat */*", folder)
     assert not held("grep -E '(a|b).*c' notes.txt", folder)
+
+
+# 0.1.83: everyday lines 0.1.82 still held. The worker's folder (the line's: policy.run_folder) is
+# known, and plainly neither the home folder nor above it.
+IN_A_KNOWN_FOLDER = [
+    # A regex looked for in a whole folder, with the options a search takes.
+    "grep -rE '(a|b).*' .",
+    "grep -rnE '(a|b).*'",
+    "grep -rn '(a|b).*' ./",
+    "rg '(a|b).*' .",
+    "rg '(a|b).*'",
+    "rg -n --hidden '(a|b).*' .",
+    "grep -r --include='*.py' '(a|b).*' src",
+    "grep -rn --include '*.py' '(a|b).*' .",
+    "grep -rn --include=*.py '(a|b).*' .",
+    "grep -r --exclude='*.min.js' '(a|b).*' src",
+    "grep -rn --exclude-dir=node_modules --exclude-dir=.git '(a|b).*' .",
+    "grep -rE -A 3 -m 5 '(a|b).*' .",
+    "rg -g '*.py' '(a|b).*' src",
+    "rg -g '!*.min.js' -g '*.js' '(a|b).*'",
+    "rg -t py '(a|b).*' src",
+    "rg -tpy -l '(a|b).*'",
+    "rg --type py --max-count 3 '(a|b).*' .",
+    "git --no-pager grep -E '(a|b).*'",
+    "git --no-pager grep -nE '(a|b).*' -- src",
+    "git -P grep '(a|b).*'",
+    "find . -name '*.py' | xargs grep '.*'",
+    "find . -name '*.py' -print0 | xargs -0 grep -nE '(a|b).*'",
+    "find src -name '*.ts' | xargs grep -lE '(a|b).*' | head",
+    "RE='(a|b).*'; grep -rE \"$RE\" .",
+    "RE='(a|b).*' && rg \"${RE}\" src",
+    "cd src && grep -rE '(a|b).*' .",
+    "cd src && cd app && rg '(a|b).*'",
+    f"cd {HOME}/ws/other && grep -rE '(a|b).*' .",
+    "cd ~/ws/other && grep -rE '(a|b).*' .",
+    "export MODE=x; grep -rE '(a|b).*' .",
+    "echo $HOME; grep -rE '(a|b).*' .",
+    # A folder's dot names, in a line that only reads, lists, copies or deletes.
+    "ls -d .*",
+    "ls -la .*",
+    "ls -d .[a-z]*",
+    "ls .git*",
+    "ls -la .* | head -20",
+    "ls -d .* 2>/dev/null | wc -l",
+    "git status --short; ls -d .*",
+    "cd src && ls -d .*",
+    "ls -d ~/ws/other/.*",
+    "rm -rf build/.*",
+    "cp -R assets/.* out/",
+    "mkdir -p out && cp -R assets/.* out/ && ls out",
+    "find . -name '.*'",
+    "find . -maxdepth 1 -name '.*' | sort",
+    "find . -type f -not -path '*/.*'",
+    "find . -maxdepth 2 ! -path '*/.git*' -print | head -40",
+    "find src -name '.*' -type f -size +10k",
+    # A pattern whose `*` no shell takes for a leading dot.
+    'for f in src/*/*; do wc -l "$f"; done',
+    "for f in src/*/*; do echo $f; done",
+    "echo src/*/*",
+    "echo src/*/* | wc -w",
+    "printf '%s\\n' src/*/*",
+    "rm src/*/*",
+    "rm -rf build/*/*",
+    "mv src/*/* out/",
+    "mv -f src/*/* out/ && ls out",
+    "tar czf x.tgz src/*/*",
+    "tar -czf x.tgz src/*/*",
+    "jq . src/*/*",
+    "jq -r '.name' src/*/*.json",
+    "git add src/*/*",
+    "git add -- src/*/*",
+    "git add seeds/**/*.json && git commit -m seeds",
+    "git --no-pager diff -- src/*/*",
+]
+# The folders where the same words may reach a credential: the home folder, those above it, its dot
+# folders, a name a link or macOS finds them by; and a folder that isn't known.
+ASTRAY = [HOME, f"{HOME}/", str(Path(HOME).parent), "/", f"{HOME}/.codex", f"{HOME}/ws/..",
+          f"{HOME}/ws/task/../..", f"{WORK}/lib/home", HOME.upper(), f"/System/Volumes/Data{HOME}",
+          "", "ws/task"]  # fmt: skip
+NEEDS_ITS_FOLDER = [
+    "grep -rE '(a|b).*' .",
+    "grep -rnE '(a|b).*'",
+    "rg --hidden '(a|b).*' .",
+    "rg -g '*.py' '(a|b).*'",
+    "RE='(a|b).*'; grep -rE \"$RE\" .",
+    "ls -d .*",
+    "ls -la .* | head",
+    "find . -name '.*'",
+    "git add src/*/*",
+    "mv src/*/* out/",
+    "cp -R .[a-z]* out/",
+]
+# What makes the folder unknown, or the home folder, before any of those.
+ENTERS = [
+    "cd ..;",
+    "cd ~;",
+    "cd;",
+    "cd -;",
+    "cd $X;",
+    'cd "$(git rev-parse --show-toplevel)";',
+    "cd src/..;",
+    "cd s*;",
+    "cd lib/home;",
+    "cd ~tess;",
+    "cd -P /;",
+    "pushd ~;",
+    "(cd ~ && true);",
+    "builtin cd ~;",
+    "command cd ~;",
+    "chdir ~;",
+    "CDPATH=/Users; cd tess;",
+    "export CDPATH=~/.. && cd tess &&",
+    "export CD'PATH'=/Users; cd tess;",
+    "cdpath=(/Users); cd tess;",
+    "read CDPATH < x; cd tess;",
+    "typeset CDPATH=/Users; cd tess;",
+    'export "$N=/Users"; cd tess;',
+    'read "$N" < x; cd tess;',
+    'printf -v "$N" %s /Users; cd tess;',
+    "HOME=/Users; cd ~/tess;",
+    "export HOME=/Users && cd ~/tess &&",
+    ": ${CDPATH:=/Users}; cd tess;",
+    ": ${!N:=/Users}; cd tess;",
+    ": ${(P)N::=/Users}; cd tess;",
+    "ln -s ~ h; cd h;",
+    "mv ~/.config h; cd h;",
+    "for HOME in /Users; do cd ~/tess;",
+    "export HO''ME=/Users; cd ~/tess;",
+    "export $'\\x48OME=/Users'; cd ~/tess;",
+    "env -C ~",
+    "sudo -D ~",
+    "source x.sh;",
+    ". ./x.sh;",
+    "eval 'cd ~';",
+    "f() { cd ~; }; f;",
+    "alias ls='cat';",
+    "shopt -s dotglob;",
+]
+# Lines that may turn a name or a pattern they print into a path of the home folder's (bash gives
+# a command a pattern that matches nothing as it is written), or run it there.
+MADE_INTO_A_PATH = [
+    "for f in .n*; do cat ~/$f; done",
+    'for f in .n*; do cat "$HOME/$f"; done',
+    "for f in .*; do cat $f; done",
+    "x=$(echo .n*); cat ~/$x",
+    "x=$(ls -d .n* 2>&1); cat ~/$x",
+    "x=`echo .n*`; cat ~/$x",
+    "ls .n* | xargs -I{} cat ~/{}",
+    'ls .n* | sed "s|^|$HOME/|" | xargs cat',
+    "ls -d .n* | while read f; do cat ~/$f; done",
+    "ls .n* 2>&1 | sh",
+    "echo .n* > x.sh",
+    "echo cat .n* | sh",
+    "echo 'cd;cat' .n* | sh",
+    "printf 'cd\\ncat %s' .n* | zsh",
+    'echo "print(*map(open, Path.home().glob(\'" */auth.json "\')))" | python3',
+    "ls -d .n* | wc --files0-from=-",
+    "ls -d .n* | wc --f=-",
+    "ls .n* | tar cf - -T -",
+    "ls .n* | git add --pathspec-from-file=-",
+    "python3 x.py .n*",
+    "ssh box cat .n*",
+    "docker run -v ~:/h x sh -c 'cat /h/.n*'",
+    "sh -c 'cat .n*'",
+    "xargs cat .n*",
+    "time cat .n*",
+    "find . -name '.n*' -exec cat ~/{} \\;",
+    "find . -name '.n*' | xargs -I{} cat ~/{}",
+    "find -L . -name '.n*'",
+    "find . -follow -name '.n*'",
+    "find -f ~ . -name '.n*'",
+    "find . -files0-from x -name '.n*'",
+    "find . ~ -name '.n*'",
+    "find .. -name '.n*'",
+    "find $X -name '.n*'",
+    "find s* -name '.n*'",
+    "git -C ~ add .n*",
+    "git -C ~ add src/*/*",
+    "git --work-tree=$HOME add .n*",
+    "git --git-dir x --work-tree ~ add src/*/*",
+    "GIT_WORK_TREE=~ git add .n*",
+    "export GIT_WORK_TREE=~; git add src/*/*",
+    "git config core.worktree ~; git add src/*/*",
+    "git -C ~ grep '(a|b).*'",
+    "git grep --no-index '(a|b).*' ~",
+    "tar czf x.tgz -C ~ .n*",
+    "tar -C ~ -czf x.tgz */auth.json",
+    "tar cCf ~ x.tgz */auth.json",
+    "tar czf x.tgz --directory=$HOME */auth.json",
+    "tar czf x.tgz --include */auth.json ~/ws/..",
+    "rsync -a --include .n* ~/ out/",
+    "grep -r --include='.n*' token ~",
+    "grep -r --include='.n*' token ..",
+    "grep -rE '(a|b).*' . ~",
+    "grep -rE '(a|b).*' -- ~",
+    "grep -rE '(a|b).*' $X",
+    "grep -rE '(a|b).*' src/..",
+    "rg --pre cat '(a|b).*' .",
+    "rg --follow '(a|b).*' .",
+    "rg --hidden '(a|b).*' ~",
+    "ls .n* 2>&1 | git -c alias.x='!sh' x",
+    "ls .n* 2>&1 | git x",
+    "ls -d .n* | git update-index --add --stdin",
+    "cp -R ~/.config x && cat x/.n*",
+    "cp -R lib/home x; cat .n*",
+    "cp -R src new && cat new/.n*",
+    "printf '[core]\\nworktree = %s' ~ > .git/config; git add .n*",
+    "ls .*/.n*",
+    "ls .*/../.n*",
+    "cat h*/.n*",
+    "cat */.n*",
+    "ls ~/.*",
+    "ls $HOME/.*",
+    "ls ../../.*",
+    "ls ~/ws/../.*",
+    "mv ~/.n* x",
+    "mv x ~ && cat .n*",
+    "mv */auth.json $X",
+]
+
+
+@pytest.fixture
+def work() -> str:
+    """The worker's folder, there, with a link to the home folder in one of its own."""
+    for folder in ("src/app", "build", "assets", "../other"):
+        Path(WORK, folder).mkdir(parents=True, exist_ok=True)
+    home = Path(WORK, "lib", "home")
+    home.parent.mkdir(exist_ok=True)
+    if not home.is_symlink():
+        home.symlink_to(HOME)
+    return WORK
+
+
+@pytest.mark.parametrize("command", IN_A_KNOWN_FOLDER)
+def test_an_everyday_line_runs_in_a_folder_that_is_known(command, work):
+    assert said(command) is None
+
+
+@pytest.mark.parametrize("folder", ASTRAY)
+def test_it_is_held_where_the_folder_may_be_the_home_folder_or_isn_t_known(folder, work):
+    assert [line for line in NEEDS_ITS_FOLDER if not held(line, folder)] == []
+
+
+@pytest.mark.parametrize("enters", ENTERS)
+def test_it_is_held_past_what_may_enter_the_home_folder(enters, work):
+    lines = [f"{enters} {line}" for line in ("ls -d .n*", "cat .*", "grep -rE '(a|.n).*' .")]
+    assert [line for line in lines if said(line) is None] == []
+
+
+@pytest.mark.parametrize("command", MADE_INTO_A_PATH)
+def test_a_pattern_a_line_may_make_a_path_of_is_held(command, work):
+    assert said(command) is not None
+
+
+def test_a_pattern_is_held_where_a_link_in_the_folder_leads_home(work, tmp_path):
+    lines = ["ls -d .*", "cat .n*", "cp -R .* out/"]
+    assert let_run(lines) == lines
+    link = Path(WORK, ".home")
+    link.symlink_to(HOME)
+    try:
+        assert let_run([*lines, "find .home -name '.n*'", "grep -rE '(a|b).*' .home"]) == []
+        assert let_run(["find . -name '.*'"]) == ["find . -name '.*'"]  # (It follows none.)
+    finally:
+        link.unlink()

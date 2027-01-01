@@ -13139,15 +13139,31 @@ CREDENTIAL_HINTS = ("{", "*", "?", "[", "netrc", "git-credentials", ".config", "
 # (426 of 64,601 commands replayed). A line whose patterns alone may match is read again without
 # what the floor knows for a regex where it stands (text_aside). All else counts, as before: a
 # program, an option or a script's shape it doesn't know is held, whatever folder the line is in.
-PATTERN_MARKS = re.compile(r"[*?\[]")
 MOST_ASIDE = 512
 MOST_SCRIPT = 20_000
 GREPS = re.compile(r"[efz]?grep|rg")
-# grep's and rg's options that take no pattern of files and run nothing (but rg's `-r`: a text).
+# grep's, rg's and `git grep`'s options that run nothing and name no file of theirs to read: alone,
+# or with a value after them (which files of a folder to read, how many lines; a pattern: `-e`).
+# Any other, or one of another's (rg's `-r` takes a text), and nothing of the command is known.
 GREP_OPTION = re.compile(
-    r"-[nEilohHwcPFIqvsxarRABCm]+\d*|-\d+|-[nEilohHwcPFIqvsxarR]*e|--colou?r(?:=\w+)?|--(?:count|"
-    r"line-number|only-matching|ignore-case|no-filename|extended-regexp|perl-regexp|no-heading|)"
+    r"-[nEilohHwcPFIqvsxaLz]+|-[ABCm]?\d+|--(?:count|line-number|only-matching|ignore-case|quiet|"
+    r"no-filename|with-filename|extended-regexp|perl-regexp|fixed-strings|word-regexp|invert-match|"
+    r"files-with-matches|files-without-match|no-heading|heading|hidden|no-ignore|smart-case|"
+    r"multiline|colou?r(?:=\w+)?|(?:include|exclude|exclude-dir|i?glob|type|type-not|max-count|"
+    r"context|(?:after|before)-context|max-depth)=.+)"
 )
+GREP_VALUED = re.compile(
+    r"-[nEilohHwcPFIqvsxaLz]*[ABCm]|--(?:include|exclude|exclude-dir|i?glob|type|type-not|"
+    r"max-count|context|(?:after|before)-context|max-depth)"
+)
+GREP_OWN = {  # (A letter of one's own: as the options above, as those with a value.)
+    "rg": (re.compile(r"-[nilohwcPFIqvsxSUNu]+|-[gtT].+"), re.compile(r"-[gtTj]")),
+    "git": (re.compile(r"-[nEilohHwcPFIqvaWp]+"), re.compile(r"(?!)")),
+    "grep": (
+        re.compile(r"-[nEilohHwcPFIqvsxaLzrR]+"),
+        re.compile(r"-[nEilohHwcPFIqvsxarR]*[ABCm]"),
+    ),
+}
 # One command of a sed script that only edits or picks lines; what it puts in (`put`) is kept.
 SED_LINES = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*+/)"
 SED_COMMAND = re.compile(
@@ -13174,124 +13190,380 @@ LINE_CHANGED = re.compile(
     r"\balias\b|(?:functions|aliases)\[|dotglob|globdots|globignore|shopt|setopt|emulate|bashopts"
 )
 LINE_CHANGES = frozenset({"eval", "source", ".", "hash", "enable", "autoload", "function"})
-FILE_TAKERS = frozenset("ls cat wc head tail cp chmod du grep sed awk".split())
+FILE_TAKERS = frozenset(
+    "ls cat wc head tail cp chmod du grep sed awk rm stat file diff sort touch tar jq echo printf"
+    " for".split()
+)
+# The commands of a line whose folder's dot names a shell may expand (quiet): they make no path, no
+# link and no command of a text they print or are given.
+QUIET_RUNS = frozenset(
+    "cat cd cp cut diff du false file find git grep head ls mkdir mv pwd rm rmdir sort stat tail"
+    " test touch tr true uniq wc [".split()
+)
+QUIET_GIT = frozenset("add branch commit diff grep log ls-files rev-parse rm show status".split())
+QUIET_OPTION = re.compile(
+    r"-[A-Za-z0-9]*|--(?:no-pager|name-only|name-status|stat|short|porcelain|oneline|colou?r(?:=\w+)?"
+    r"|cached|staged|all|force|recursive|human-readable)?"
+)
+FIND_NAMES = re.compile(r"-(?:i?(?:name|path|wholename|regex)|i?lname)")
+FIND_OPTION = re.compile(
+    r"-(?:[HPEsx]|i?(?:name|path|wholename|regex)|type|(?:min|max)depth|not|and|or|[ao]|print0?|prune"
+    r"|empty|size|[acm](?:min|time)|newer|ls|depth|xdev|mount|delete|\d+[a-zA-Z]?)"
+)
+# What changes where a later `cd x`, `~` or git's own patterns lead, by what it sets.
+FOLDER_CHANGED = re.compile(
+    r"(?<![\w$])(?<!\$\{)HOME(?!\w)|\$\{HOME[^}]|(?i:cdpath|worktree\s*=|core\.worktree)|GIT_(?:WORK_TREE|DIR)"
+    r"|\$\{(?:!|\([^)]*P)"
+)
+NAMERS = frozenset(
+    "export declare typeset local readonly integer float read vared mapfile readarray getopts"
+    " printf".split()
+)
+FOLDER_ENTERERS = frozenset({"cd", "pushd", "popd", "chdir", "builtin"})
+MOST_ENTERED = 16
 NOTE_ENTERS = re.compile(
     r"\b(?:cd|pushd|popd|chdir|eval|ln|mv|ssh|sudo|su|login)\b|[~$]|\s-\w*C|--(?:chdir|directory)"
 )
+PLAIN_SHELLS = frozenset({"sh", "bash", "zsh", "dash", "ksh"})
 DOUBLE_QUOTED = re.compile(r"\\(?s:.)|\"(?:[^\"\\]|\\(?s:.))*+\"")
 
 
-@functools.lru_cache(maxsize=16)
-def credential_files(command: str) -> bool:
-    """Whether a line names a file that keeps the owner's credentials as text, by its name or by a
-    pattern that may match it (credential_words), but one that is only a regex (text_aside) of no
-    path from the home folder."""
+def credential_files(command: str, cwd: str = "") -> bool:
+    """Whether a line, run in `cwd` ("": not known), names a file that keeps the owner's
+    credentials as text, by its name or by a pattern that may match it (credential_words), but one
+    that is only a regex, or that leads elsewhere (text_aside: links are as they are now)."""
     patterns = credential_words(command)
     if not patterns:
         return patterns is None
-    home = "/".join(["", *home_parts(), ""]).lower()
-    if any("~" in word or "$home" in word or home in word for word in map(str.lower, patterns)):
-        return True
     try:
-        return credential_words(text_aside(command)) != ()
+        return credential_words(text_aside(command, cwd)) != ()
     except TooComplexError:
         return True
 
 
-def text_aside(command: str) -> str:
-    """A line without the regexes it gives grep, rg, sed, awk, Python or JavaScript, in quotes or a
-    heredoc (regexes_given, script_left), and the unquoted words whose `*` would have to match a
-    leading dot. Each is taken out once, as the line writes it: one it says elsewhere too, or
-    writes in another way, still counts."""
-    said, bodies = squashed(command), heredocs(command)[1]
-    if len(bodies) > MOST_ASIDE or LINE_CHANGED.search(said.replace("_", "")):
+@dataclass(frozen=True)
+class Run:
+    """A command of a line, as text_aside reads it: its words, what it runs past its wrappers (by
+    what name), whether xargs gives it more words, and whether it stands in a script the line
+    gives a shell (`script`), or a shell it starts elsewhere (`far`: `docker run … sh -c`, whose
+    paths are not this disk's)."""
+
+    words: list[str]
+    rest: list[str]
+    name: str
+    piped: bool
+    script: bool
+    far: bool
+
+
+class Folders:
+    """The folders a line may be in (folders_known; false: not known), and what leads elsewhere from
+    each of them: each word asked of the disk once, and no more than MOST_ASKED of them (past it,
+    none is known to)."""
+
+    def __init__(self, folders: list[str]):
+        self.folders = folders
+        self.asked: dict[tuple[type, str, bool], bool] = {}
+
+    def __bool__(self) -> bool:
+        return bool(self.folders)
+
+    def away(self, word: str, by_names: bool = False) -> bool:
+        """Whether a word leads elsewhere from each (elsewhere); `by_names`: with every name its
+        patterns may give there (names_here)."""
+        word = word[: word.rfind("/") + 1] + "*" if by_names else word  # (Its folder's names.)
+        key = (type(word), word, by_names)
+        if key not in self.asked:
+            room = len(self.asked) * max(1, len(self.folders)) < MOST_ASKED
+            self.asked[key] = room and (
+                names_here(word, self.folders) if by_names else elsewhere(word, self.folders)
+            )
+        return self.asked[key]
+
+
+MOST_ASKED = 1_024
+
+
+def text_aside(command: str, cwd: str) -> str:
+    """A line without what the floor knows reaches no credential: the regexes it gives grep, rg,
+    sed, awk, Python or JavaScript, in quotes, a heredoc or a variable only so used (regexes_given,
+    script_left, regex_variables), and the patterns that lead elsewhere (paths_known)."""
+    runs = line_runs(command)
+    if runs is None:
         return command
-    runs: list[tuple[list[str], list[str], str, bool, bool]] = []
-    levels = [(command, False)]  # (Its substitutions too, and the scripts it gives a shell.)
-    for level, script in levels:
+    said, bodies = squashed(command), heredocs(command)[1]
+    folders = Folders(folders_known(command, runs, cwd))
+    # (A link, or a folder of the owner's under another name: no name here is what it was.)
+    moves = sum(run.name == "mv" and moves_here(run, folders) for run in runs)
+    linked = re.search(r"\bln\b", said) is not None or len(re.findall(r"\bmv\b", said)) != moves
+    nowhere = Folders([])
+    folders = nowhere if linked else folders
+    quiet = "<<" not in said and all(
+        is_quiet(run) and (run.name != "cp" or moves_here(run, folders)) for run in runs
+    )
+    regexes = [
+        found for run in runs for found in regexes_given(run, nowhere if run.far else folders)
+    ]
+    takers = [
+        run
+        for run in runs
+        if not run.script
+        and any(isinstance(w, Redirecting) and "<<" in w[w.at :] for w in run.words)
+    ]
+    if len(bodies) == len(takers):
+        apart = bool(folders) and not fed_named(said)
+        regexes += [(body, script_left(run, body, apart))
+                    for run, (body, quoted) in zip(takers, bodies, strict=True)
+                    if quoted or not ("$(" in body or "`" in body)]  # fmt: skip
+    regexes += regex_variables(command, runs, [word for word, left in regexes if not left])
+    regexes = [(word, left) for word, left in regexes if not from_home(word)]
+    paths = [
+        word
+        for run in runs
+        if not (run.script or linked)
+        for word in paths_known(run, folders, quiet)
+    ]
+    return taken_out(command, [*regexes, *((word, "") for word in paths)], [b for b, _ in bodies])
+
+
+def line_runs(command: str) -> list[Run] | None:
+    """A line's commands, those of its substitutions and of the scripts it gives a shell too; None
+    past MOST_ASIDE of them, where one doesn't parse, and where what a name or a `*` means may be
+    changed in it (LINE_CHANGED, LINE_CHANGES, a function defined, a PATH set)."""
+    if len(heredocs(command)[1]) > MOST_ASIDE or LINE_CHANGED.search(
+        squashed(command).replace("_", "")
+    ):
+        return None
+    runs: list[Run] = []
+    levels = [(command, False, False)]
+    for level, script, far in levels:
         parsed = shell_commands(level, whole=True)
         if parsed is None or len(levels) + len(runs) + len(parsed[0]) > MOST_ASIDE:
-            return command
-        levels += [(body, script) for body in parsed[1]]
+            return None
+        levels += [(body, script, far) for body in parsed[1]]
         before = ""  # (`f() {`, a function; not `a=()`, an array.)
         for joiner, words in parsed[0]:
-            levels += [(code, True) for code in inner_scripts(words)]
             rest, piped = unwrapped(redirection_free(words))
             name = program_of(rest[0]) if rest else ""
             defined, before = "()" in joiner and before[-1:] != "=", words[-1] if words else ""
             if defined or name in LINE_CHANGES or {"PATH", "path", "BASH_ENV"} & {*assigned(words)}:
-                return command
-            runs.append((words, rest, name, piped, script))
-    links = re.search(r"\b(?:ln|mv)\b", said) is not None
-    away = not links and not any(enters_home(words, rest, name) for words, rest, name, _, _ in runs)
-    left: list[tuple[str, str]] = []
-    takers: list[list[str]] = []
-    for words, rest, name, piped, script in runs:
-        left += regexes_given(name, rest, away and not piped)
-        if name in FILE_TAKERS and not script and not links:
-            left += [(word, "") for word in rest[1:] if type(word) is Expanding and needs_dot(word)]
-        if not script and any(isinstance(w, Redirecting) and "<<" in w[w.at :] for w in words):
-            takers.append(words)
-    if len(bodies) == len(takers):
-        apart = away and not fed_named(said)
-        left += [(body, script_left(words, body, apart))
-                 for words, (body, quoted) in zip(takers, bodies, strict=True)
-                 if quoted or not ("$(" in body or "`" in body)]  # fmt: skip
+                return None
+            runs.append(Run(words, rest, name, piped, script, far))
+            afar = far or name not in PLAIN_SHELLS
+            levels += [(code, True, afar) for code in inner_scripts(words)]
+    return runs
+
+
+def taken_out(command: str, known: list[tuple[str, str]], bodies: list[str]) -> str:
+    """A line without the words and heredocs' bodies (`bodies`) given, but for what is to be left of
+    each. Each that may match is taken out once, as the line writes it: one it says elsewhere too,
+    or writes in another way, still counts; and one that couldn't match alone is left, as its own
+    would not be there to tell (`cat .n''*''; grep '*' x`)."""
     quotes = [raw for raw in DOUBLE_QUOTED.findall(command) if raw[0] == '"' and "\\" in raw]
     escaped = {re.sub(r"\\([\\\"])", r"\1", raw[1:-1]): raw for raw in quotes}
     text = command
-    for given, kept in left[:MOST_ASIDE]:
-        if given == kept or not credential_words(given):
-            continue  # (`cat .n''*''; grep '*' x`: its own text wouldn't be left.)
-        bare = isinstance(given, Expanding) or any(given is body for body, _ in bodies)
-        ways = [given] if bare else [f"'{given}'", f'"{given}"', escaped.get(given, given)]
+    for word, left in known[:MOST_ASIDE]:
+        if word == left or not credential_words(word):
+            continue
+        ways = [f"'{word}'", f'"{word}"', escaped.get(word, word)]
+        if isinstance(word, Expanding) or any(word is body for body in bodies):
+            ways = [word]
+        elif isinstance(word, Assignment):
+            variable, _, value = word.partition("=")
+            ways = [f"{variable}='{value}'", f'{variable}="{value}"']
         written = next((way for way in ways if way in text and way + "(" not in text), "")
-        text = text.replace(written, f" {kept} ", 1) if written else text
+        text = text.replace(written, f" {left} ", 1) if written else text
     return text
 
 
-def regexes_given(name: str, rest: list[str], away: bool) -> list[tuple[str, str]]:
+def from_home(word: str) -> bool:
+    """Whether a pattern or a regex of a word that may match a credential is a path from the home
+    folder (`~`, `$HOME`, its own)."""
+    home = "/".join(["", *home_parts(), ""]).lower()
+    patterns = map(str.lower, credential_words(word) or ())
+    return any("~" in each or "$home" in each or home in each for each in patterns)
+
+
+def moves_here(run: Run, folders: Folders) -> bool:
+    """Whether an `mv` or a `cp` is of what is elsewhere, from each of `folders`, to elsewhere."""
+    words = [word for word in run.rest[1:] if not re.fullmatch(r"-[acfinpRrv]+|--", word)]
+    return bool(folders) and not (run.piped or run.script) and all(map(folders.away, words))
+
+
+def is_quiet(run: Run) -> bool:
+    """Whether a command is one of QUIET_RUNS as it stands (git's, one of QUIET_GIT: an alias may
+    run any), in plain words and options the floor knows: with no variable or substitution, nothing
+    around it (`time`, `xargs`, `if`), no script's."""
+    plain = redirection_free(run.words)
+    options = FIND_OPTION if run.name == "find" else QUIET_OPTION
+    return not run.words or (
+        run.name in QUIET_RUNS
+        and (run.name != "git" or not QUIET_GIT.isdisjoint(git_words(run.rest[1:])[:1]))
+        and not (run.piped or run.script)
+        and len(run.rest) == len(plain)
+        and not any(UNSETTLED.search(word) for word in run.words)
+        and all(word[:1] != "-" or options.fullmatch(word) for word in plain)
+    )
+
+
+def git_words(given: list[str]) -> list[str]:
+    """What a git command does and its words, past the options of git's own that change nothing of
+    where it looks (`--no-pager`); none past any other."""
+    here = {"--no-pager", "-P", "--no-optional-locks"}
+    words = list(itertools.dropwhile(lambda word: word in here, given))
+    return words if words and words[0][:1] != "-" else []
+
+
+def paths_known(run: Run, folders: Folders, quiet: bool) -> list[str]:
+    """The patterns of a command that reach no credential: unquoted, given as its files to a program
+    the floor knows (FILE_TAKERS) or a `for`, those that would need a `*` to match a leading dot
+    (needs_dot; from the home folder, or git's, whose own `*` does, only elsewhere); and in a
+    `quiet` line, those, and `find`'s by name, elsewhere from each of `folders`."""
+    name, words = run.name, run.rest[1:]
+    if run.words[:1] == ["for"] and run.words[2:3] == ["in"]:
+        name, words = "for", run.words[3:]
+    if name == "find":
+        known = quiet and folders and all(map(folders.away, find_roots(run.rest)))
+        tests = itertools.pairwise(words)
+        return [word for option, word in tests if known and FIND_NAMES.fullmatch(option)]
+    if name == "git" and not git_words(words):
+        return []
+    if name == "tar" and ("C" in "".join(words[:1]) or any(TAR_MORE.match(w) for w in words)):
+        return []
+    if name in {"echo", "printf"} and any(SAYS_MORE.search(word) for word in words):
+        return []
+    found: list[str] = []
+    valued = re.compile(rf"(?!(?:{QUIET_OPTION.pattern})$)--")
+    for before, word in itertools.pairwise(["", *words[: 4 * MOST_ASIDE]]):
+        if type(word) is not Expanding or word[:1] == "-" or valued.match(before):
+            continue  # (An option's value: a pattern of its program's own.)
+        away = bool(folders) and folders.away(word)
+        taken = name in FILE_TAKERS or (away and name in {"git", "mv"})
+        if (taken and needs_dot(word) and (away or not from_home(word))) or (
+            away and quiet and folders.away(word, by_names=True)
+        ):
+            found.append(word)
+    return found
+
+
+def names_here(path: str, folders: list[str]) -> bool:
+    """Whether a path's patterns are all in its last part, and no name they may give, from any of
+    `folders`, is a link to the home folder, one above it or a dot name in it (any link there
+    counts; so does a folder of more than MOST_NAMES names, or MOST_LINKS links)."""
+    parent, slash, _ = path.rpartition("/")
+    if GLOB_MARKS.search(parent):
+        return False
+    rooted = path[:1] in {"/", "~"}
+    for folder in folders[:1] if rooted else folders:
+        at = os.path.expanduser(parent + slash) if rooted else f"{folder}/{parent}"  # noqa: PTH111
+        try:
+            with os.scandir(at) as names:
+                some = list(itertools.islice(names, MOST_NAMES))
+        except OSError:
+            if parent:
+                return False  # (The line may make it, of a link.)
+            continue  # (The folder itself isn't there: it has no name to give.)
+        links = [name.path for name in some if name.is_symlink()]
+        if len(some) == MOST_NAMES or len(links) > MOST_LINKS:
+            return False
+        if not all(elsewhere(os.path.realpath(link), []) for link in links):
+            return False
+    return True
+
+
+MOST_NAMES, MOST_LINKS = 2_000, 200
+# What may have tar look in another folder, or read a pattern itself.
+TAR_MORE = re.compile(r"-\w*C|--.")
+# What a text printed holds past plain words and patterns: what may be code.
+SAYS_MORE = re.compile(r"[^\w\s.,:%/\\=+@*?-]")
+
+
+def regex_variables(command: str, runs: Iterable[Run], regexes: list[str]) -> list[tuple[str, str]]:
+    """The assignments of a line that set a variable to a plain text it only uses, in double
+    quotes, in what a search reads as its regex (`RE='(a|b).*'; grep -E "$RE" x`): every time the
+    line says the variable's name is its setting or one of those."""
+    found: list[tuple[str, str]] = []
+    for word in [word for run in runs if not run.rest for word in run.words]:
+        name, _, value = word.partition("=")
+        if not isinstance(word, Assignment) or not name.isidentifier() or UNSETTLED.search(value):
+            continue
+        used = re.compile(rf"\$(?:{name}(?!\w)|\{{{name}\}})")
+        uses = sum(len(used.findall(regex)) for regex in regexes)
+        if uses and len(re.findall(rf"(?<!\w){name}(?!\w)", command)) == uses + 1:
+            found.append((word, ""))
+    return found
+
+
+def find_roots(rest: list[str]) -> list[str]:
+    """The folders a `find` looks in: its words up to its first test (none: where it runs);
+    "$", not known, for a pattern, which may give a link."""
+    words = itertools.dropwhile(lambda word: re.fullmatch(r"-[HPEsx]", word), rest[1:])
+    roots = list(itertools.takewhile(lambda word: word[:1] not in {"-", "(", "!"}, words)) or ["."]
+    return ["$" if GLOB_MARKS.search(root) else root for root in roots]
+
+
+def searched(name: str, given: list[str]) -> tuple[list[str], list[str]] | None:
+    """What a grep, rg or `git grep` looks for, and where (its words): None with an option the
+    floor doesn't know (GREP_OPTION, GREP_VALUED, GREP_OWN)."""
+    alone, valued = GREP_OWN.get(name, GREP_OWN["grep"])
+    regexes: list[str] = []
+    words: list[str] = []
+    at = 0
+    while at < len(given):
+        word, at = given[at], at + 1
+        if word == "--":
+            words += given[at:]
+            break
+        if word[:1] != "-" or word == "-":
+            words.append(word)
+        elif re.fullmatch(r"-[nEilohHwcPFIqvsxarR]*e", word) and (name != "rg" or "r" not in word):
+            regexes += given[at : at + 1]
+            at += 1
+        elif alone.fullmatch(word) or GREP_OPTION.fullmatch(word):
+            continue
+        elif valued.fullmatch(word) or GREP_VALUED.fullmatch(word):
+            at += 1
+        else:
+            return None
+    return (regexes, words) if regexes else (words[:1], words[1:])
+
+
+def regexes_given(run: Run, folders: Folders) -> list[tuple[str, str]]:
     """The words in quotes that a command gives a program as its regex or script, each with what of
-    it is no regex: grep's and rg's pattern, with options it knows (not `grep -r` over a folder
-    that may be the home folder's: `away`, and named), a sed or awk script, `python3 -c`, `node
-    -e`."""
-    given = rest[1:]
-    words = [word for word in given if word[:1] != "-" and not word.isdigit()]
-    options = [word for word in given if word[:1] == "-"]
+    it is no regex: a search's (searched; of whole folders, only where each is elsewhere), a sed or
+    awk script, `python3 -c`, `node -e`."""
+    name, given = run.name, run.rest[1:]
+    given = git_words(given) if name == "git" else given
     if GREPS.fullmatch(name) or (name == "git" and given[:1] == ["grep"]):
-        words = words[name == "git" :]
-        wide = reads_whole(name, given, False) and not (
-            (len(words) > 1 or (name == "rg" and away))
-            and all(
-                elsewhere(form) for word in words[1:] for form in brace_forms(word, [LINE_FORMS])
-            )
-        )
-        if wide or not all(map(GREP_OPTION.fullmatch, options)):
+        found = searched(name, given[name == "git" :])
+        if found is None:
             return []
-        regexes = [(word, "") for word in words[:1] if name != "rg" or "r" not in "".join(options)]
+        regexes, places = found
+        places = places or (["."] if folders and not run.piped else ["$"])
+        if reads_whole(name, given, False) and not all(map(folders.away, places)):
+            return []
+        left = [(word, "") for word in regexes]
     elif name == "sed":
-        regexes = [(word, sed_left(word)) for word in words]
+        left = [(word, sed_left(word)) for word in given]
     elif name == "awk":
-        regexes = [(word, slashed_left(name, word)) for word in words]
+        left = [(word, slashed_left(name, word)) for word in given]
     else:
         code = "-e" if name == "node" else "-c"
         known = name == "node" or PYTHONS.fullmatch(name)
-        codes = [word for option, word in itertools.pairwise(rest) if known and option == code]
-        regexes = [(word, slashed_left(name, word) if name == "node" else python_left(word))
-                   for word in codes]  # fmt: skip
-    return [(word, kept) for word, kept in regexes if type(word) is str]
+        codes = [word for option, word in itertools.pairwise(given) if known and option == code]
+        left = [(word, slashed_left(name, word) if name == "node" else python_left(word))
+                for word in codes]  # fmt: skip
+    return [(word, kept) for word, kept in left if type(word) is str]
 
 
-def script_left(words: list[str], body: str, apart: bool) -> str:
+def script_left(run: Run, body: str, apart: bool) -> str:
     """What of a heredoc's body is no regex: of Python's script, or of a file's `cat` writes, a
     Python or shell script by its name, and, where the line is `apart` from the home folder and
     names no shell, a JavaScript one, or a note (`x.md`) that names no folder; all of any other."""
-    rest, _ = unwrapped(redirection_free(words))
-    name = program_of(rest[0]) if rest else ""
-    if PYTHONS.fullmatch(name) and rest[1:2] in ([], ["-"]):
+    if PYTHONS.fullmatch(run.name) and run.rest[1:2] in ([], ["-"]):
         return python_left(body)
-    kinds = [found[1] for word in words if (found := re.search(r"\.(\w+)$", word))]
-    if name != "cat" or len(kinds) != 1 or not writes_file(words):
+    kinds = [found[1] for word in run.words if (found := re.search(r"\.(\w+)$", word))]
+    if run.name != "cat" or len(kinds) != 1 or not writes_file(run.words):
         return body
     if kinds[0] in {"md", "txt"} and apart and not NOTE_ENTERS.search(squashed(body)):
         return body if any("/" in word for word in credential_words(body) or "/") else ""
@@ -13353,33 +13625,86 @@ def python_left(script: str) -> str:
     return left
 
 
-def enters_home(words: Sequence[str], rest: Sequence[str], name: str) -> bool:
-    """Whether a command may take a line to the home folder, one above it or a dot folder in it:
-    any `cd` (pushd, popd, chdir), or option of what runs another command (`env -C`), but one
-    given a single folder in plain words that is elsewhere, as macOS finds names (path_reached)."""
-    if name not in {"cd", "pushd", "popd", "chdir", "builtin"}:
-        return any(word[:1] == "-" and not word[1:].isdigit() for word in words[: -len(rest)])
-    return len(rest) != 2 or name == "builtin" or not elsewhere(rest[1])
+def folders_known(command: str, runs: list[Run], cwd: str) -> list[str]:
+    """Each folder a line may be in, whatever the order its commands run in:
+    `cwd`, and where each `cd` leads from each of them. None where one isn't known or may be the
+    home folder, one above it or a dot folder in it (elsewhere): a `cd` (FOLDER_ENTERERS) but to
+    one folder in plain words, what changes where one leads (FOLDER_CHANGED, a name the line makes
+    given NAMERS), or an option of what runs another command (`env -C`)."""
+    folders = [cwd]
+    words = (word for run in runs for word in run.words)
+    texts = [re.sub(r"\\\n|['\"\\]", "", command), *words]  # (`HO''ME=`; `$'\x48OME='`.)
+    if cwd[:1] != "/" or any(map(FOLDER_CHANGED.search, texts)):
+        return []
+    for run in runs:
+        if run.name in FOLDER_ENTERERS:
+            target = run.rest[1] if len(run.rest) == 2 and run.name != "builtin" else "$"
+            unplain = UNPLAIN_FOLDER.search(target) or GLOB_MARKS.search(target)
+            if unplain or len(folders) > MOST_ENTERED:
+                return []
+            rooted = target[:1] in {"/", "~"}
+            folders += [target] if rooted else [f"{folder}/{target}" for folder in folders]
+            folders = list(dict.fromkeys(folders))
+            continue
+        wrappers = run.words[: -len(run.rest)] if run.rest else []
+        if any(word[:1] == "-" and not word[1:].isdigit() for word in wrappers):
+            return []
+        names = run.rest[1:] if run.name in NAMERS else []
+        if run.name == "printf" and "-v" not in names:
+            continue
+        if any(UNSETTLED.search(word.partition("=")[0]) for word in names):
+            return []
+    return folders if all(elsewhere(folder, []) for folder in folders) else []
 
 
-def elsewhere(folder: str) -> bool:
-    """Whether a path in plain words (no variable, brace, `..`, nor a pattern as its first name)
-    is, from whatever folder, neither the home folder, one above it, nor in a dot folder of it: as
-    path_reached reads it, its names folded as macOS finds them, no volume's (`/Volumes/…`)."""
-    if type(folder) is Splitting or re.search(r"^[-+]|^~[^/]|[{$`\x00]|(?:^|/)\.\.(?:/|$)", folder):
+# What a path in plain words holds none of: an option or the folder stack's entry, another's home
+# folder, a variable, a substitution, a brace, `..`.
+UNPLAIN_FOLDER = re.compile(r"^[-+]|^~[^/]|[{$`\x00]|(?:^|/)\.\.(?:/|$)")
+
+
+def elsewhere(path: str, folders: Sequence[str]) -> bool:
+    """Whether a path in plain words, its patterns as the shell's, leads from each of `folders`
+    (none known: from any) to neither the home folder, one above it, nor a dot name in it: as
+    path_reached reads it, the links before its first pattern followed; `.*` may be `..`."""
+    if type(path) is Splitting or UNPLAIN_FOLDER.search(path):
         return False
-    path = path_reached(folder, None)
-    parts = folded_parts(tuple(path_parts(folder)) if path is None else path[1:])
-    first = parts[0] if parts else "."
-    if first[0] == "." or PATTERN_MARKS.search(first) or first in {"system", "volumes"}:
+    parts = path_parts(path)
+    climbs = [part[0] == "." and GLOB_MARKS.search(part) is not None and matches_one(("..",), part)
+              for part in parts]  # fmt: skip
+    if any(climbs[:-1]):
         return False
-    return (path is not None and path[0] == "~") or first not in folded_parts(home_parts())
+    if path[:1] not in {"/", "~"}:
+        if folders:
+            return all(elsewhere(f"{folder}/{path}", ()) for folder in folders)
+        first = folded(parts[0]) if parts else "."  # (From any folder: by its first name.)
+        named = first[0] == "." or GLOB_MARKS.search(first) or True in climbs
+        return not named and first not in {*folded_parts(home_parts()), "system", "volumes"}
+    spelled = os.path.expanduser(path).split("/")  # noqa: PTH111 (`~` alone: UNPLAIN_FOLDER)
+    plain = list(itertools.takewhile(lambda part: not GLOB_MARKS.search(part), spelled))
+    real = "/".join([os.path.realpath("/".join(plain) or "/"), *spelled[len(plain) :]])
+    ways = [found for found in (path_reached(path, None), path_reached(real, None)) if found]
+    ways += [way[:-2] for way in ways if True in climbs]
+    return all(apart_from_home(way) for way in ways)
 
 
+def apart_from_home(path: tuple[str, ...]) -> bool:
+    """Whether a path (path_reached), patterns in it, can be neither the home folder (by its name,
+    or where it really is), one above it, nor a dot name in it."""
+    if path[:1] == ("~",):
+        return len(path) > 1 and path[1][0] != "." and not GLOB_MARKS.search(path[1])
+    homes = [home_parts(), home_parts_of(os.path.realpath("/".join(["", *home_parts()])))]
+    return all(
+        any(not GLOB_MARKS.search(part) and folded(part) != name
+            for part, name in zip(path[1:], folded_parts(home), strict=False))
+        for home in homes
+    )  # fmt: skip
+
+
+@functools.lru_cache(maxsize=256)
 def needs_dot(word: str) -> bool:
     """Whether none of a word's forms, as the shell's pattern, may match a credential's file but by
     a `*` that matches a leading dot (`src/*/*`, `seeds/**/*.json`)."""
-    forms = [path_parts(form) for form in brace_forms(word, [LINE_FORMS])]
+    forms = [path_parts(form) for form in brace_forms(folded(word), [LINE_FORMS])]
     forms += [[part for part in parts if part != "**"] for parts in forms]
     return not any(parts and matches_credential(parts, False) for parts in forms)
 
@@ -13417,7 +13742,7 @@ def credential_words(command: str) -> tuple[str, ...] | None:
                     if parts[-2:] == [".config", "gh"]:
                         return None  # (gh's folder itself: `tar … ~/.config/gh`.)
                     if matches_credential(parts, True):
-                        if not PATTERN_MARKS.search("/".join(parts[-2:])):
+                        if not GLOB_MARKS.search("/".join(parts[-2:])):
                             return None
                         patterns[word] = None
             read[key] = room[0]
@@ -13437,7 +13762,7 @@ def matches_credential(parts: Sequence[str], dots: bool) -> bool:
     *above, folder, last = ["", "", *parts]
     if matches_one(("hosts.yml", "hosts.yaml"), last) and folder and matched("gh", folder):
         # (`gh/*`, `*/*` and `$D/*/*` may be in .config; `src/*/*` isn't.)
-        over = above[-1] if PATTERN_MARKS.search(folder) else ""
+        over = above[-1] if GLOB_MARKS.search(folder) else ""
         if dots or not over or set("${%~") & set(over) or matched(".config", over):
             return True
     return bool(folder) and any(
@@ -14055,15 +14380,15 @@ def home_read(
 
 
 def credentials_reason(
-    command: str, commands: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...]
+    command: str, commands: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...], cwd: str = ""
 ) -> str | None:
-    """The never tier's word on a line, its commands read (line_commands): what prints or hands
-    on the owner's credentials (credentials_read, credential_files, credential_paths), else
-    None."""
+    """The never tier's word on a line run in `cwd` ("": not known), its commands read
+    (line_commands): what prints or hands on the owner's credentials (credentials_read,
+    credential_files, credential_paths), else None."""
     if reason := credentials_read(commands):
         return reason
-    if credential_files(command):
-        naming = [rest for _, rest in commands if rest and credential_files(" ".join(rest))]
+    if credential_files(command, cwd):
+        naming = [rest for _, rest in commands if rest and credential_words(" ".join(rest)) != ()]
         deleting = bool(naming) and all(
             deletes_files(program_of(rest[0]), list(rest[1:])) for rest in naming
         )
@@ -14851,7 +15176,7 @@ def floor_unread(
         return TOO_COMPLEX
     check = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
     # (The owner's credentials first: never, whatever else the line can't be read for.)
-    if reason := credentials_reason(command, commands):
+    if reason := credentials_reason(command, commands, cwd):
         return reason
     if definitions_unread(commands):
         return DEFINED_UNREAD
