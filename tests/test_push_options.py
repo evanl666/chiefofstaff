@@ -210,3 +210,54 @@ def test_the_token_goes_to_no_program_named_by_a_shortened_option():
     for words in (["fetch", "--upl=./x", "origin"], ["push", "--rece=./x", "origin", "x"],
                   ["push", "--exe=./x", "origin", "x"], ["clone", "--te=./x", "u"]):  # fmt: skip
         assert not policy.git_keeps_token(words, True, clones), words
+
+
+# Where a push goes by the rewrites of its remote's address: each set of them, and the repository
+# real git pushes to (git 2.50.1, `git remote get-url --push --all`: asked below too).
+APP, WEB = "https://github.com/acme/app", "https://github.com/acme/web"
+LAB = ("url.git@gitlab.com:.pushInsteadOf", "https://gitlab.com/")
+REWRITES = [
+    ([], "acme/app"),
+    ([(f"url.{WEB}.insteadOf", APP)], "acme/web"),
+    ([(f"url.{WEB}.pushInsteadOf", APP)], "acme/web"),
+    ([LAB], "acme/app"),
+    ([LAB, (f"url.{WEB}.insteadOf", APP)], "acme/web"),
+    ([(f"url.{WEB}.insteadOf", APP), LAB], "acme/web"),
+    # (One for it goes before the other, and its own address is no rewrite but keeps it.)
+    ([(f"url.{WEB}.insteadOf", APP), (f"url.{APP}.pushInsteadOf", APP)], "acme/app"),
+    ([(f"url.{WEB}.pushInsteadOf", APP), ("url.git@github.com:.insteadOf", "https://github.com/")],
+     "acme/web"),
+    # (The longest prefix; of two bases for one, the first named.)
+    ([("url.https://github.com/me/.insteadOf", "https://github.com/acme/"),
+      (f"url.{WEB}.insteadOf", APP)], "acme/web"),
+    ([(f"url.{WEB}.insteadOf", "nowhere:"), ("url.https://github.com/me/app.insteadOf", APP),
+      (f"url.{WEB}.insteadOf", APP)], "acme/web"),
+    ([LAB, ("remote.origin.pushurl", f"{APP}.git"), (f"url.{WEB}.insteadOf", APP)], "acme/web"),
+    ([LAB, ("remote.origin.url", f"{WEB}.git"), (f"url.{WEB}.pushInsteadOf", APP)], "acme/web"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("settings", "repo"), REWRITES)
+def test_a_pushs_address_is_rewritten_as_git_rewrites_it(settings, repo, app):
+    """One `pushInsteadOf` rule, for another host, hid every `insteadOf`."""
+    for key, value in settings:
+        git(app, "config", "--add", key, value)
+    done = subprocess.run(["git", "-C", str(app), "remote", "get-url", "--push", "--all", "origin"],
+                          capture_output=True, text=True, check=True)  # fmt: skip
+    assert {policy.remote_repo(url) for url in done.stdout.split()} == {repo}, "real git"
+    own, other = repo, "acme/web" if repo == "acme/app" else "acme/app"
+    line = "git push origin HEAD:main"
+    assert floor(line, app, repos=(own,)) is None, "a repository of its task's"
+    found = floor(line, app, repos=(other,))
+    assert isinstance(found, policy.Gated)
+    assert found.scopes == {("default-push", repo)}
+
+
+def test_an_address_the_line_gives_is_rewritten_too(app):
+    git(app, "config", *LAB)
+    git(app, "config", f"url.{WEB}.insteadOf", APP)
+    for line in (f"git push {APP}.git HEAD:main",
+                 f"git remote set-url origin {APP} && git push origin HEAD:main",
+                 f"git remote add up {APP} && git push up HEAD:main"):  # fmt: skip
+        assert floor(line, app, repos=("acme/app",)), line
+        assert floor(line, app, repos=("acme/web",)) is None, line

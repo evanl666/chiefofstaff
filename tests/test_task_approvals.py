@@ -950,6 +950,20 @@ def test_an_earlier_line_hides_whose_repository_it_is(earlier, waits, beside):
         assert (found is not None) is waits, line
 
 
+async def test_an_address_rewritten_since_is_not_the_repository_allowed(tmp_path):
+    """git's configuration sends acme/app's pushes to acme/web, beside a rule for another host."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await allowed(harness, runtime, worker, PUSH)
+    git(info, "config", "url.git@gitlab.com:.pushInsteadOf", "https://gitlab.com/")
+    assert await asked(runtime, worker, PUSH) is None
+    git(info, "config", "url.https://github.com/acme/web.insteadOf", "https://github.com/acme/app")
+    refused = await asked(runtime, worker, PUSH)
+    assert refused and WAITING in refused
+    [card] = cards(harness, worker)
+    assert card["target"]["for_task_said"].endswith("of acme/web")
+
+
 SUBMODULES = [
     ("push.recurseSubmodules", "on-demand", True), ("push.recurseSubmodules", "only", True),
     ("submodule.recurse", "true", True), ("push.recurseSubmodules", "check", False),

@@ -19880,7 +19880,16 @@ class Remotes:
         if name in self.pushurls:
             return [rewritten(url, self.insteadof) for url in self.pushurls[name]]
         urls = self.urls.get(name) or ([name] if "/" in name or ":" in name else [])
-        return [rewritten(url, self.pushinsteadof or self.insteadof) for url in urls]
+        return self.pushed(urls)
+
+    def pushed(self, urls: list[str]) -> list[str]:
+        """Where pushes to these URLs of a remote with no push URL go: those a `pushInsteadOf`
+        rule is for, as it makes them, which git then takes for the remote's push URLs, its only
+        ones; where none is, as `insteadOf` makes each (0.1.83: read as no rewrite wherever any
+        `pushInsteadOf` was set, one for another host say)."""
+        own = [rewritten(url, self.pushinsteadof) for url in urls
+               if any(url.startswith(prefix) for prefix, _ in self.pushinsteadof)]  # fmt: skip
+        return own or [rewritten(url, self.insteadof) for url in urls]
 
     def bare(self) -> set[str]:
         """The remotes a push that names none may go to: the branches' own, remote.pushDefault,
@@ -19914,9 +19923,11 @@ GH_REMOTES = {"upstream": 0, "github": 1, "origin": 2}
 
 
 def rewritten(url: str, rules: list[tuple[str, str]]) -> str:
-    """A URL as git rewrites it: the longest prefix a rule names, put in its base's place."""
-    best = max((rule for rule in rules if url.startswith(rule[0])), key=lambda r: len(r[0]),
-               default=None)  # fmt: skip
+    """A URL as git rewrites it: the longest prefix a rule names, put in its base's place; of two
+    bases for one prefix, the one git's configuration names first."""
+    bases = [base for _, base in rules]
+    best = max((rule for rule in rules if url.startswith(rule[0])),
+               key=lambda rule: (len(rule[0]), -bases.index(rule[1])), default=None)  # fmt: skip
     return best[1] + url[len(best[0]) :] if best else url
 
 
@@ -20882,7 +20893,7 @@ def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
         elif (how == "url" and name not in seen.pushurls) or (
             how == "add" and name not in seen.urls
         ):
-            urls = [rewritten(url, seen.pushinsteadof or seen.insteadof)] if url else []
+            urls = seen.pushed([url]) if url else []
         else:  # (A push URL goes before a URL; an add where one is already: git refuses it.)
             urls = seen.push_urls(name)
         repos |= {remote_repo(url) for url in urls} or {""}
