@@ -506,6 +506,14 @@ def take_back(store: Any, session_id: str, draft_id: str, why: str) -> dict | No
     return store.update_draft(draft_id, status="pending", outcome=why, resolved_at=None)
 
 
+def covers(given: dict) -> frozenset[tuple[str, str]]:
+    """What the owner allowed for a task on one card covers (its scopes), for what another may too:
+    changes to a repository's PRs, for their titles and descriptions as well."""
+    return frozenset(
+        ("pr-changes" if kind == "pr-words" else kind, where) for kind, where in given["scopes"]
+    )
+
+
 class Reasons(list):
     """The reasons a card's line holds (Approvals.held), and whether they are all of them."""
 
@@ -823,14 +831,21 @@ class Approvals:
     def take_back_task(self, card_id: str) -> dict:
         """The owner takes back what they allowed for a task on this card: it covers nothing from
         now on, nor does an Allow once given with it that wasn't used yet; a card still waiting
-        that left it out names it. The worker is told with its next message."""
+        that left it out names it. With it goes what another card allowed that covers any of it
+        (two open at once, say), whole, and the worker and the chat are told of all that ended.
+        The worker is told with its next message."""
         draft = self.store.draft(card_id)
         task_id = draft["target"].get("task_id") or ""
-        one = next((each for each in self.given(task_id) if each["card"] == card_id), None)
-        if one is None:
+        given = self.given(task_id)
+        over = [each for each in given if each["card"] == card_id]
+        if not over:
             raise ValueError("That already ended: nothing is allowed by it any more.")
-        self.end([one], task_id, "taken back")
-        said = task_words((kind, repo) for kind, repo in one["scopes"])
+        for _ in given:  # (What one of those covers, another may too.)
+            gone = frozenset().union(*map(covers, over))
+            over = [each for each in given if covers(each) & gone]
+        self.end(over, task_id, "taken back")
+        one = over[0]
+        said = task_words({(kind, where) for each in over for kind, where in each["scopes"]})
         prompt = wrap(
             "system", "draft-outcome", TAKEN_BACK.format(scopes=said), task=task_id or None
         )

@@ -7809,6 +7809,8 @@ class OwnWork:
         """What "Allow for this task" covers of what Ask first holds a line for (`reason`)."""
         if self.astray or other_host(command) or "GH_REPO" in command:
             return frozenset()
+        if gh_config_given(command):
+            return frozenset()
         found: frozenset[tuple[str, str]] = frozenset()
         if reason in ASK_CLOSES:
             found = closing_scopes(command, cwd, *ASK_CLOSES[reason])
@@ -7883,9 +7885,11 @@ TASK_CLOSES: dict[str, tuple[str, dict[str, dict[str, tuple[str, bool]]]]] = {}
 def closing_scopes(
     command: str, cwd: str, group: str, held: frozenset[str]
 ) -> frozenset[tuple[str, str]]:
-    """What "Allow for this task" covers of a line Ask first holds for closing PRs, or closing or
-    editing issues (ASK_CLOSES): each `gh <group> <command>` it says run plainly (OwnWork.
+    """What "Allow for this task" covers of a line Ask first holds for closing PRs (ASK_CLOSES;
+    nothing of issues): each `gh <group> <command>` it says run plainly (OwnWork.
     closes_own), one of TASK_CLOSES, its repository told; else none."""
+    if group not in TASK_CLOSES:
+        return frozenset()  # (Issues: by a number GitHub takes a PR's for too.)
     kind, tables = TASK_CLOSES[group]
     found = plain_gh(command, group, held)
     said = spoken(command)
@@ -7905,8 +7909,7 @@ def closing_scopes(
         valued |= {f"-{letter}" for letter, takes in tables[verb].values() if letter and takes}
         given = next(iter(flags.values.get("--repo", [])[-1:]), "")
         for named in option_free(words, valued) or [""]:
-            url = (PR_URL_NAMED if group == "pr" else ISSUE_URL_NAMED).fullmatch(named)
-            if url:
+            if url := PR_URL_NAMED.fullmatch(named):
                 repos.append(f"{url[1]}/{url[2]}")
             elif not PR_NUMBERED.fullmatch(named):
                 return frozenset()
@@ -7948,7 +7951,9 @@ def api_task_kind(method: str, path: str, fields: dict[str, str | None]) -> str:
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
             return api_task_said(method, said)
-    return "issue-changes" if API_ISSUES.fullmatch(f"{method} {path}") else ""
+    # (An issue opened. One changed by its number isn't told: GitHub takes a PR's there too, and
+    # `state=closed` closes it.)
+    return "issue-new" if method == "POST" and re.fullmatch(rf"{APIREPO}/issues", path) else ""
 
 
 def api_task_scopes(command: str, cwd: str) -> frozenset[tuple[str, str]]:
@@ -7983,10 +7988,8 @@ def mcp_task_scopes(tool: str, args: dict) -> frozenset[tuple[str, str]]:
     method, kind = str(args.get("method") or "").lower(), ""
     if tool == "update_pull_request":
         kind = "pr-words" if mcp_reworded(args) else "pr-changes"
-    elif tool in {"create_issue", "update_issue"} or (
-        tool == "issue_write" and method in {"create", "update"}
-    ):
-        kind = "issue-changes"
+    elif tool == "create_issue" or (tool == "issue_write" and method == "create"):
+        kind = "issue-new"
     elif tool in {"push_files", "create_or_update_file"}:
         kind = "default-push" if (args.get("branch") or "main") in DEFAULT_BRANCHES else ""
     return task_scopes(kind, [repo])
@@ -7998,6 +8001,8 @@ def api_reworded(command: str, cwd: str) -> list[str] | None:
     program, another host's, words it makes up)."""
     calls = plain_gh(command, "api", frozenset())
     if not calls or other_host(command) or len(GH_API.findall(command)) > len(calls):
+        return None
+    if gh_config_given(command):
         return None
     found: list[str] = []
     for _, words in calls:
@@ -10232,7 +10237,7 @@ TASK_KINDS = {
     "pr-words": "edits to PR titles and descriptions in {repo}",
     "pr-changes": "changes to PRs in {repo}",
     "pr-close": "closing PRs in {repo}",
-    "issue-changes": "changes to issues in {repo}",
+    "issue-new": "opening issues in {repo}",
     "variables": "setting Actions variables in {repo}",
     "default-push": "pushes to the default branch of {repo}",
     "force-push": "force pushes to {branch} in {repo}",
@@ -11441,20 +11446,7 @@ GH_POST_FLAGS: dict[tuple[str, str], dict[str, tuple[str, bool]]] = {
     ("issue", "reopen"): {"--comment": ("c", True), "--repo": ("R", True),
                           "--help": ("h", False)},
 }  # fmt: skip
-ISSUE_EDIT_FLAGS = {
-    "--title": ("t", True), "--body": ("b", True), "--body-file": ("F", True),
-    "--milestone": ("m", True), "--remove-milestone": ("", False), "--add-label": ("", True),
-    "--remove-label": ("", True), "--add-assignee": ("", True), "--remove-assignee": ("", True),
-    "--add-project": ("", True), "--remove-project": ("", True), "--repo": ("R", True),
-    "--help": ("h", False),
-}  # fmt: skip
-TASK_CLOSES |= {
-    "pr": ("pr-close", {"close": GH_POST_FLAGS[("pr", "close")]}),
-    "issue": (
-        "issue-changes",
-        {"close": GH_POST_FLAGS[("issue", "close")], "edit": ISSUE_EDIT_FLAGS},
-    ),
-}
+TASK_CLOSES |= {"pr": ("pr-close", {"close": GH_POST_FLAGS[("pr", "close")]})}
 REVIEW_FLAGS = {
     "--approve": ("a", False), "--comment": ("c", False), "--request-changes": ("r", False),
     "--body": ("b", True), "--body-file": ("F", True), "--repo": ("R", True),
@@ -12412,14 +12404,6 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
 )
 PLAIN_FIELD = re.compile(r"[a-z_]+")  # (A field's name, not one a variable makes.)
 API_PULL = re.compile(r"repos/([^/]+/[^/]+)/pulls/(\d+)", re.ASCII)
-# An issue opened or changed, labels or people added to it, its lock (as "Allow for this task"
-# counts them where Ask first holds them: api_task_kind), by method and path.
-API_ISSUES = re.compile(
-    rf"POST {APIREPO}/issues|PATCH {APIREPO}/issues/\d+"
-    rf"|(?:POST|PUT) {APIREPO}/issues/\d+/labels|POST {APIREPO}/issues/\d+/assignees"
-    rf"|PUT {APIREPO}/issues/\d+/lock",
-    re.ASCII,
-)
 # The rest waits for the owner's OK: what it does, in plain words ("*": any method).
 API_SAYS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
     (frozenset(methods.split("|")), re.compile(path), said)
@@ -13366,7 +13350,10 @@ def gh_refusal(
                 )
                 put = settled(rest[1:], known)
                 plain = GH_PLAIN.set(
-                    not xargs and not gh_redefined(command) and said_plainly(rest[1:], put)
+                    not xargs
+                    and not gh_redefined(command)
+                    and not gh_config_given(command)
+                    and said_plainly(rest[1:], put)
                 )
                 try:
                     reason = gh_command(put, own)
@@ -21281,10 +21268,13 @@ def gh_reads_only(program: str, rest: Sequence[str]) -> bool:
     return False
 
 
-def gh_env_repointed(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> bool:
+def gh_env_repointed(
+    commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]],
+    names: re.Pattern[str] = GH_ELSEWHERE_NAMES,
+) -> bool:
     """Whether what a line runs (`commands`: line_commands, its scripts' too, `eval`'s) may point
     gh's git at another repository or its configuration, as a push's do (repoints_before_push)
-    but by GH_ELSEWHERE_NAMES alone: set for gh (`HOME=… gh`, `env GIT_DIR=… gh`, `nice env …`;
+    but by `names` alone: set for gh (`HOME=… gh`, `env GIT_DIR=… gh`, `nice env …`;
     for a command that runs gh, `sh -c 'gh …'`), set alone, for what runs after, or by a
     command that sets or reads variables (`export`, `eval 'export …'`, `read`: repoints). Set
     for another command (`HOME=… npm test`, `GIT_DIR=… git status`), they are its alone; git's
@@ -21292,17 +21282,34 @@ def gh_env_repointed(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
     for words, rest in commands:
         if rest and APPENDS.match(rest[0]):  # (`HOME+=/x`, alone or before a command.)
             set_first = itertools.takewhile(lambda w: APPENDS.match(w) or ASSIGNMENT.match(w), rest)
-            if any(GH_ELSEWHERE_NAMES.match(word) for word in set_first):
+            if any(names.match(word) for word in set_first):
                 return True
         program = program_of(rest[0]) if rest else ""
         runs_gh = program in {"", "gh"} or (program != "git" and GH_WORD.search(" ".join(rest)))
-        if runs_gh and any(GH_ELSEWHERE_NAMES.match(w) for w in words[: len(words) - len(rest)]):
+        if runs_gh and any(names.match(w) for w in words[: len(words) - len(rest)]):
             return True
         if program not in {"", "git", "gh"} and repoints(
-            rest, GH_ELSEWHERE_NAMES, GH_ELSEWHERE_NAME
+            rest, names, re.compile(names.pattern.removesuffix("="))
         ):
             return True
     return False
+
+
+# What says where gh's own configuration is, with the host it works on where it is told none.
+GH_CONFIG_NAMES = re.compile(r"(?:GH_CONFIG_DIR|XDG_CONFIG_HOME|HOME)\+?=")
+
+
+@functools.lru_cache(maxsize=16)
+def gh_config_given(command: str) -> bool:
+    """Whether a line gives its gh a configuration of its own (`GH_CONFIG_DIR=./x gh …`), which may
+    send it to another host than github.com: nothing is read as covered for the task then, nor as
+    the owner's own PR reworded."""
+    if not GH_CONFIG_NAMES.search(command):
+        return False
+    try:
+        return gh_env_repointed(line_commands(command), GH_CONFIG_NAMES)
+    except TooComplexError:
+        return True
 
 
 def gh_line_repointed() -> bool:

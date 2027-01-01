@@ -2380,20 +2380,24 @@ deletes has it. After it:
   options or goes into submodules), another branch after a force push, one whose kind or repository
   can't be told from the line as it is written (a variable, words `xargs` adds, a folder the line
   may not reach, a path only part of which gh fills in as the folder's), or the rest of a line that
-  holds more, whose card names that rest alone. Nor does it cover a line of a shell where an earlier
-  one may have pointed git or gh elsewhere for those after it (`export GIT_DIR=…`, `HOME`,
-  `GH_REPO` or `GH_HOST`, a function or an alias named `git`, a file it sourced that isn't the
-  shell's own set-up).
+  holds more, whose card names that rest alone. Nor does it cover a gh given a configuration of its
+  own (`GH_CONFIG_DIR=… gh …`, whose host may be another), or, on Copilot, a line of a shell where
+  an earlier one may have pointed git or gh elsewhere for those after it (`export GIT_DIR=…`,
+  `HOME`, `GH_REPO` or `GH_HOST`, a function or an alias named `git`, a file it sourced that isn't
+  the shell's own set-up), until that is unset or set back. What needed no card before such a line
+  needs none after it.
 - It is for that task in that worker. It survives a restart, and ends when the task is reported
   done, fails, is cancelled or stopped, or goes to another worker. A follow-up, a retry and a
   reopened task start without it.
 - The worker's chat says *You allowed for this task: …* with **Take back**, and a line for each
-  command it let run. Taken back, the next one waits on a card; a card already waiting that left out
+  command it let run. Where two cards allowed the same, taking one back ends both, and says all that
+  ended. Taken back, the next one waits on a card; a card already waiting that left out
   what it covered names that too.
 - A card has it only when all it holds is of a kind that does: for example edits to PRs (their titles
   and descriptions, or any change of them), setting a repository's own Actions variables, pushes to
   a default branch, a force push to the one other branch it names, or, in a worker that asks first,
-  closing PRs and changing issues. A force push has it only where the name it goes to is surely a
+  closing PRs and opening issues (not changing one by its number, which GitHub takes for a PR's
+  too). A force push has it only where the name it goes to is surely a
   branch (written `refs/heads/…`, the worker's branch by its own name, or one GitHub lists): a tag
   of that name, a release's maybe, never; nor a default branch or `gh-pages`. What protects you
   doesn't have it: deleting anything (a repository, a branch, a file, your home folder, an issue, a

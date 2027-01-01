@@ -625,6 +625,70 @@ async def test_the_owner_takes_it_back(tmp_path):
         runtime.approvals.take_back_task(card["id"])
 
 
+NUMBERED = [
+    "gh issue close 6 -R acme/app", "gh issue edit 6 -R acme/app --add-label x",
+    "gh api -X PATCH repos/acme/app/issues/6 -f state=closed",
+    "gh api repos/acme/app/issues/6/labels -f 'labels[]=x'",
+    "gh api -X PUT repos/acme/app/issues/6/lock",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("command", NUMBERED)
+async def test_an_issues_number_may_be_a_prs_so_its_changes_are_for_once(tmp_path, command):
+    """To GitHub a PR is an issue: `PATCH …/issues/6` with `state=closed` closes PR 6."""
+    harness, runtime, [info] = await working(tmp_path, yolo=False)
+    worker = info["session_id"]
+    await asked(runtime, worker, command)
+    [card] = cards(harness, worker)
+    assert "for_task" not in card["target"]
+    for tool, args in (("update_issue", {"issue_number": 6}),
+                       ("issue_write", {"method": "update", "issue_number": 6})):  # fmt: skip
+        assert not policy.mcp_task_scopes(tool, {"owner": "acme", "repo": "app", **args})
+
+
+CONFIGURED = ["GH_CONFIG_DIR=./x {}", "env GH_CONFIG_DIR=./x {}", "export GH_CONFIG_DIR=./x; {}",
+              "GH_CONFIG_DIR=./x; {}", "XDG_CONFIG_HOME=./x {}", "HOME=./x {}"]  # fmt: skip
+
+
+@pytest.mark.parametrize("yolo", [True, False], ids=["acts on its own", "asks first"])
+@pytest.mark.parametrize("line", CONFIGURED)
+async def test_a_gh_given_its_own_configuration_is_not_covered(tmp_path, line, yolo):
+    """gh works on the host its configuration says, `-R acme/app` there too."""
+    harness, runtime, [info] = await working(tmp_path, yolo=yolo)
+    worker = info["session_id"]
+    await allowed(harness, runtime, worker, LABEL)
+    for command in (LABEL, "gh api -X PATCH repos/acme/app/pulls/6 -f title=x"):
+        refused = await asked(runtime, worker, line.format(command))
+        assert refused and WAITING in refused, command
+    assert await asked(runtime, worker, LABEL) is None
+    said = "gh pr edit 6 -R acme/app --add-label x && echo HOME=/x GH_CONFIG_DIR=y"
+    assert await asked(runtime, worker, said) is None, "only said"
+
+
+@pytest.mark.parametrize("which", [0, 1])
+async def test_two_cards_that_allowed_the_same_are_taken_back_together(tmp_path, which):
+    """Both open at once, the second with more in it: taking either back said that it waits
+    again, while the other still let it run."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    both = f"{TITLE} && {VARIABLE}"
+    for command in (TITLE, both, FORCE):
+        await asked(runtime, worker, command)
+    waiting = {card["target"]["command"]: card for card in cards(harness, worker)}
+    for command in (TITLE, both, FORCE):
+        await decide(runtime, waiting[command], "allow_task")
+        assert await asked(runtime, worker, command) is None
+    runtime.approvals.take_back_task(waiting[(TITLE, both)[which]]["id"])
+    await settle(runtime)
+    for command in (TITLE, LABEL, VARIABLE, both):
+        assert await asked(runtime, worker, command), command
+    assert await asked(runtime, worker, FORCE) is None, "another kind holds"
+    lines = [m["meta"]["task_ok"] for m in harness.store.messages(worker) if "task_ok" in m["meta"]]
+    assert [line.get("over") for line in lines] == ["taken back", "taken back", None]
+    assert said(harness, worker, "You took back, for this task: edits to PR titles and "
+                "descriptions in acme/app; setting Actions variables in acme/app") == 1  # fmt: skip
+
+
 async def test_taken_back_before_its_command_ran_nothing_of_it_runs(tmp_path):
     harness, runtime, [info] = await working(tmp_path)
     worker = info["session_id"]
@@ -833,13 +897,16 @@ async def test_a_pr_edit_allowed_for_the_task_holds_by_every_route(tmp_path, yol
     assert await mcp(runtime, worker, "update_pull_request", **{**app, "repo": "web"}, title="x")
 
 
+ISSUE = "gh api repos/acme/app/issues -f title=x"
 ASKS_FIRST = [
-    ("gh issue close 3 -R acme/app", "gh issue edit 4 -R acme/app --add-label bug", True),
-    ("gh issue close 3 -R acme/app", "gh api repos/acme/app/issues/4/labels -f 'labels[]=x'", True),
-    ("gh issue close 3 -R acme/app", "gh issue close 3 -R acme/web", False),
-    ("gh issue close 3 -R acme/app", "gh issue close 3 -R acme/app --comment Done", False),
-    ("gh issue close 3 -R acme/app", "gh issue delete 3 -R acme/app --yes", False),
-    ("gh issue close 3 -R acme/app", "gh pr close 3 -R acme/app", False),
+    (ISSUE, "gh api 'repos/{owner}/{repo}/issues' -f title=y -f body=z", True),
+    (ISSUE, "gh api repos/acme/web/issues -f title=y", False),
+    (ISSUE, "gh api -X PATCH repos/acme/app/issues/6 -f state=closed", False),
+    (ISSUE, "gh api repos/acme/app/issues/4/labels -f 'labels[]=x'", False),
+    (ISSUE, "gh issue close 3 -R acme/app", False),
+    (ISSUE, "gh issue edit 4 -R acme/app --add-label bug", False),
+    (ISSUE, "gh pr close 3 -R acme/app", False),
+    ("gh pr close 3 -R acme/app", "gh api -X PATCH repos/acme/app/issues/6 -f state=closed", False),
     ("gh pr close 3 -R acme/app", "gh pr close 4 -R acme/app", True),
     ("gh pr close 3 -R acme/app", "gh pr merge 4 -R acme/app --squash", False),
     ("gh pr close 3 -R acme/app", "gh pr close 4 -R acme/app && gh pr merge 5 -R acme/app", False),
@@ -848,7 +915,7 @@ ASKS_FIRST = [
     (PUSH, "git push origin main", True),
     (VARIABLE, "gh api -X PATCH repos/acme/app/actions/variables/A -f value=b", True),
     (VARIABLE, UNLABEL, False),
-    ("gh issue close 3 -R acme/app", "gh api -X DELETE repos/acme/app/issues/4/labels/x", False),
+    (ISSUE, "gh api -X DELETE repos/acme/app/issues/4/labels/x", False),
     ("gh pr close 3 -R acme/app", "gh pr close 4 -R acme/app --delete-branch", False),
 ]
 

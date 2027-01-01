@@ -92,6 +92,10 @@ EDITED_ON_A_CARD = [
     'gh pr edit "$N" -R me/app --title x',
     "GH_HOST=ghe.acme.com gh pr edit 5 -R me/app --title x",
     "GH_REPO=ghe.acme.com/me/app gh pr edit 5 --title x",
+    # (gh's own configuration says which host, `-R me/app` there too.)
+    "GH_CONFIG_DIR=./x gh pr edit 5 -R me/app --title x",
+    "export GH_CONFIG_DIR=./x && gh pr edit 5 -R me/app --title x",
+    "HOME=./x gh api -X PATCH repos/me/app/pulls/5 -f title=x",
     "gh pr edit 5 -R ghe.acme.com/me/app --title x",
     "gh api -X PATCH repos/me/app/pulls/5 -f base=main",
     "gh api -X PATCH repos/me/app/pulls/5 -f title=x -F maintainer_can_modify=true",

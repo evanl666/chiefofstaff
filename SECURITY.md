@@ -442,7 +442,9 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   the floor can't read. Autopilot never gives it, nor allows more because of it. Like the floor it
   reads the line's text, with the folder's git settings as they are when the line is checked and
   what earlier lines of the shell exported by name: what a script or another program does isn't
-  read, nor a `git` or `gh` of the worker's own that an earlier line put first on its `PATH`.
+  read, nor a `git` or `gh` of the worker's own that an earlier line put first on its `PATH`. A
+  command that started before you took it back goes on, as one you allowed once does: `sleep 3600;
+  git push …` still pushes.
 - Deleting your home folder waits on the floor's card by the names the shell and macOS find it by
   (since 0.1.83): `~USER` in any case, a relative name (`~/../<you>`, `"$HOME/../<you>"`, a `cd`
   then a relative name), `$PWD`, `$(pwd)` or `$OLDPWD`, the directory stack (`~+`, `~-`, `~1`; an
