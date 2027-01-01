@@ -6,13 +6,28 @@
   `gh api repos/o/r/issues/$n`, was refused even when harmless. Now it runs unless it names
   something that needs you (`npm publish`, `rm -rf ~`): then you get a card. Printing a credential
   (`gh auth token`) stays refused.
-- **Searches and patterns run in a worker's own folder.** `grep -rE '(a|b).*' .`, `ls -d .*` and
-  `find . -name '.*'` were refused as maybe reading your saved credentials.
-- **More everyday commands run**, such as `$(npm bin)/eslint .`, a loop over your own scripts, and
-  the names of variables without their values
-  (`env | grep -iE '^openai[A-Z_]*=' | cut -d= -f1`).
-- **A refusal says which part of the command it is for**, such as the pattern `.*`, and how to write
-  it so that it runs.
+- **More everyday commands run with no card:** searches and patterns in a worker's own folder
+  (`grep -rE '(a|b).*' .`, `ls -d .*`), `$(npm bin)/eslint .`, a loop over your own scripts, the
+  names of variables without their values, and gh's own lists (`gh pr ls`, `gh alias list`).
+- **A card can allow the same thing for the rest of the task.** *Allow for this task*, beside *Allow
+  once*, lets more edits to PRs in acme/app run, for example, until the task ends or you take it
+  back in the chat. Cards for deleting, publishing, secrets or speaking as you don't have it.
+- **Your own PR's title and description need no card** in your own repository, also when another
+  task opened the PR. Another person's PR, and its base, reviewers or labels, still ask.
+- **Show report opens the whole card large**, in the middle of the page; Esc, ✕ or a click beside it
+  closes it. An opened line in the Router's chat no longer says its report twice.
+- **While Autopilot is on, it tells a worker that stopped early to go on**, as you would, and may
+  add steps you usually give (run the tests, open a PR). Where the next step may delete, spend,
+  contact people or reach production, it says nothing and the worker waits for you; it may miss one.
+- **While Autopilot is on, it replies on Slack for you** to a DM, a mention or a thread you gave it:
+  only a greeting, thanks, that you'll get back to them, or your own words from that conversation.
+  It goes out after two minutes, ends with 🤖, and its card has *Cancel*.
+- **What Autopilot had ready never goes out after *Stop*.** An answer that waited for a worker to be
+  free could. Its record now says what it took back and why.
+- **Autopilot's *Only these…* works.** With a list of repositories it acted for no worker at all;
+  now it does for workers Chief of Staff gave checkouts of only those.
+- **A Slack message isn't sent twice when its connection closes.** Its card says it isn't known
+  whether it went out, until Slack shows that very message.
 - **A question about something else is yours to answer.** *Merge PR 13?* could get the answer you
   gave to *Merge PR 12?*. What a question names (a command, file, PR, person, version, date…) now
   tells it apart; the same question in other words still isn't asked twice.
@@ -21,18 +36,20 @@
   both*).
 - ***Allow once* covers what its card said.** With *Ask first* it let the command past later checks
   too. A check the card didn't name now has its own card; what it named isn't asked again.
-- **The safety check sees through more disguises.** `C=$(echo gh auth token); $C`,
-  `echo 'npm publish' | eval sh` and `cd ~ && rm -rf ~+` ran with no card; now the first is refused
-  and the others wait for you. What it still can't see is in *Known limits* in `SECURITY.md`.
-- **A card names what runs its command as root**, such as doas, not always sudo, and says how a
-  look-alike name is read: `ſudo`, with a long s, is read as sudo.
+- **The safety check sees through more disguises.** `C=$(echo gh auth token); $C` and
+  `git push --mir origin` (git takes it for `--mirror`) ran with no card; now the first is refused
+  and the second waits for you. What it still can't see is in *Known limits* in `SECURITY.md`.
+- **Cards and refusals say more.** A refusal names the part it is for, such as the pattern `.*`, and
+  how to write it. A card names what runs its command as root, such as doas, and says that `ſudo`,
+  with a long s, is read as sudo.
 - **What Autopilot did reads better on a phone.** In *While you were away* each row fits one line at
   390 px, and a command shows as code; Autopilot's lines in a worker's chat wrap instead of being
   cut.
 - **Changed files in your folder are matched to when a command ran**, not to when Chief of Staff
   heard of it. On a busy machine a file a command wrote could be left out of the task's changes.
-- **Settings and the README say what waits for you:** a push to `main` of a repository the worker
-  didn't create, or deleting one, for example, not every push and deletion.
+- **Smaller fixes.** *Share…* gives a report the same time in a worker's chat and on Home. Asking
+  for Copilot's models before its sign-in is known gets a plain answer, and stopping while the
+  Router is in a tool no longer shows an error.
 
 ## 0.1.82 (2026-12-31)
 
