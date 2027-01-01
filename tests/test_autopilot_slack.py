@@ -13,6 +13,7 @@ import json
 import re
 import time
 from contextlib import asynccontextmanager, suppress
+from dataclasses import replace
 from pathlib import Path
 
 import anyio
@@ -2386,4 +2387,25 @@ async def test_what_the_router_hears_from_before_it_was_drafted_holds_it_too(wor
     routers_turn_ends(world)
     await settle(world.runtime)
     await due(world, monkeypatch, 121 + 125)
+    assert posted(world, ALICE_DM) == [HOLDING + ROBOT]
+
+
+async def test_a_turn_of_the_routers_that_ends_in_an_error_ends_the_wait(world, monkeypatch):
+    """The Router's turn on the owner's message fails, and no "idle" comes after it: what waited
+    for it waited until its next turn, so Autopilot went quiet."""
+    world.harness.client.capabilities = replace(world.harness.client.capabilities, echoes=True)
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    router = world.harness.session(world.router)
+    await said_in_page(world.runtime, world.router, "How is the release coming along?")
+    router.emit("user.message", content=router.raw_sent[-1])
+    router.emit("assistant.turn_start")
+    await settle(world.runtime)
+    assert world.runtime.autopilot.hearing()
+    router.emit("session.error", message="The model refused this request.")
+    await settle(world.runtime)
+    assert not world.runtime.autopilot.hearing()
+    await due(world, monkeypatch, 60)
+    assert posted(world, ALICE_DM) == []
+    await due(world, monkeypatch, 125)
     assert posted(world, ALICE_DM) == [HOLDING + ROBOT]

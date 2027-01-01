@@ -44,6 +44,8 @@ class Hearing:
                 return False  # (As those before it.)
             if stands == "" and not (at_work and message["id"] > rested):
                 continue  # (An agent that shows nothing it receives: by its last turn's end.)
+            if stands == "received" and not at_work:
+                continue  # Its turn on it ended in an error, and said no end.
             if stands != "undelivered":
                 return True
         return False

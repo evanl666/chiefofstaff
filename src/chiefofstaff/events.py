@@ -1778,6 +1778,8 @@ class Events:
             self.runtime.worker_failed(row, message)
         else:
             self.runtime.update_session(session_id, status="idle", activity="")
+            if row["role"] == ROUTER:
+                self.runtime.autopilot.router_rests()  # (As at a turn's end.)
             if row["role"] in {ROUTER, SLACK} and self.delivery.has_unsent(session_id):
                 self.delivery.schedule_flush(session_id)
 
