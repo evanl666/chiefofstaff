@@ -1472,6 +1472,9 @@ function renderOne(original) {
       if (meta.autopilot) return el("div", { class: "line notice autopilot-notice", title }, ...autopilotNotice(meta, message.text));
       // Handled for the owner (E123, a folder picked): Change, while it can still be.
       const handled = meta.handled && (state.snapshot?.handled || []).some((entry) => entry.id === meta.handled.id && entry.status === "done") ? handledButton(meta.handled) : null;
+      // Allowed for the rest of its task (approvals.py): Take back, while it holds.
+      const allowed = meta.task_ok && !meta.task_ok.over ? takeBackButton(meta.task_ok.card) : null;
+      if (meta.task_ok) return el("div", { class: "line notice wide", title }, el("span", { text: message.text }), allowed);
       const retry = offlineRetry(message, meta);
       const again = retry ? el("button", { type: "button", class: "link", text: "Retry", onclick: (event) => { event.stopPropagation(); retry(); } }) : null;
       return el("div", { class: `line notice${open ? " link" : ""}${settings || handled || again ? " wide" : ""}`, title, onclick: open }, el("span", { text: message.text }), settings, handled, again);
@@ -1747,6 +1750,23 @@ function handledButton({ id, undo }) {
     button.disabled = true;
     try {
       const { said } = await api(`/api/handled/${id}/undo`, { method: "POST" });
+      toast(said);
+      button.remove();
+    } catch (error) {
+      toast(error.message, "error");
+      button.disabled = false;
+    }
+  } });
+  return button;
+}
+// What the owner allowed for the rest of a task on a card, taken back: its line stays, said so by
+// one of its own (the server's), with no button.
+function takeBackButton(draftId) {
+  const button = el("button", { type: "button", class: "link", text: "Take back", onclick: async (event) => {
+    event.stopPropagation();
+    button.disabled = true;
+    try {
+      const { said } = await api(`/api/drafts/${draftId}/take-back`, { method: "POST" });
       toast(said);
       button.remove();
     } catch (error) {

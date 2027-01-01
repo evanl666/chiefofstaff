@@ -1181,7 +1181,8 @@ MAX_DRAFT = 39000
 class DraftDecision(StrictModel):
     # mark_sent: a draft whose sending was interrupted turned out to be delivered.
     # revise: the drafting session drafts it again, as `reason` asks.
-    action: Literal["send", "reject", "choose", "answer", "mark_sent", "revise"]
+    # allow_task: a worker's command card, allowed for the rest of its task (approvals.py).
+    action: Literal["send", "reject", "choose", "answer", "mark_sent", "revise", "allow_task"]
     # For a form a session showed the owner: field name -> value.
     content: dict[str, str | int | float | bool | list[str]] = Field(default_factory=dict)
     # Markdown in a PR plan is literal; unlike form answers, its indentation and endings count.

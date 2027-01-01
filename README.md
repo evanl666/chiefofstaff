@@ -81,7 +81,7 @@ too. The browser opens by itself.
    `main` of a repository they didn't create, force-pushing or deleting someone else's branch,
    deleting a repository or release, going public, publishing a package, deleting your home folder
    and security settings wait on a card for your *Allow once* (or a bare yes in that worker's
-   chat), as the floor reads a line: code fed to a shell in a way it doesn't see, or your home
+   chat; some cards also have *Allow for this task*), as the floor reads a line: code fed to a shell in a way it doesn't see, or your home
    folder by some other names, may run (see [Known limits](SECURITY.md#known-limits)). Slack
    replies and PR reviews it drafts go out when you say so. The floor is enforced, not requested,
    on every agent, and refuses the known ways of printing your credentials, as it reads a line.

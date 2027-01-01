@@ -559,7 +559,7 @@ summary { min-height: 28px; }
 .line.notice span { max-width: 80%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .line.notice.link { cursor: pointer; }
 .line.notice.link:hover { color: var(--text); }
-.line.notice.wide span { white-space: normal; text-align: center; }
+.line.notice.wide span { white-space: normal; overflow-wrap: anywhere; text-align: center; }
 .line.notice button.link { flex: none; padding: 0; font-size: var(--small); color: var(--accent); }
 .line.notice button.link:hover { text-decoration: underline; }
 .line.error { color: var(--red); }
@@ -2256,6 +2256,9 @@ select.verdict { min-height: 28px; border: 1px solid var(--line); border-radius:
 .card.task .task-body .body { color: var(--soft); }
 .card .actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; align-items: center; margin-top: 12px; }
 .card .actions .error { flex: 1 1 100%; order: -1; }
+/* Allow for this task, beside Don't allow and Allow once; where the three don't fit, a row of its
+   own above them (the basis is the whole row's then, none else). */
+.card .actions > button.for-task { flex: 0 1 calc((338px - 100%) * 999); max-width: 100%; text-align: right; white-space: nowrap; }
 /* An action under way on a card: the button it came from says so at once with a small spinner
    before its words, in its own width (in "⋯", in its place); one that takes a moment says what
    it does beside it, in the room its line has (nothing moves). */

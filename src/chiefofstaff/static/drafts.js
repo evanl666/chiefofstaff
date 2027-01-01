@@ -116,7 +116,7 @@ function decider(draft, node, error, failed = null) {
 // answer; else what its toast said.
 function decidedWords(draft, result, said) {
   const status = result?.status || "answered";
-  if (draft.kind === "command") return status === "rejected" ? "Not allowed" : "Allowed once ✓";
+  if (draft.kind === "command") return status === "rejected" ? "Not allowed" : result?.outcome === "Allowed for this task." ? "Allowed for this task ✓" : "Allowed once ✓";
   if (["question", "decision"].includes(draft.kind) && status === "answered" && result?.outcome) return `Answered: ${clipWords(result.outcome, 60)} ✓`;
   return settledWords(said, status === "rejected" ? "Not sent" : "Done ✓");
 }
@@ -895,13 +895,17 @@ const visibleCommand = (text) =>
   });
 // A worker's command that waits for the owner's OK (approvals.py, 0.1.73): the very command, what
 // it does in plain words, where it runs. Allow once lets it run once, within half an hour (the
-// worker is told to run it now); Don't allow tells it not to. Never with Approve all safe.
+// worker is told to run it now); Don't allow tells it not to. Never with Approve all safe. Allow
+// for this task (0.1.83), quieter, lets what it names run with no more cards until the task ends:
+// only on a card the server offers it on (for_task_said), while its task is at work.
+const atWork = (taskId) => (state.snapshot?.tasks || []).some((task) => task.id === taskId && ["running", "waiting"].includes(task.status) && !task.stopped);
 function commandCard(draft) {
   const target = draft.target || {};
   const error = el("span", { class: "error" });
   // First the parts of the line that need the OK when it is longer (the floor's, HC7-1), each
   // whole; then the whole command, never cut, folded when long.
   const parts = (target.parts || []).filter(Boolean);
+  const forTask = target.for_task_said && atWork(target.task_id) ? target.for_task_said : "";
   const node = card(
     draft,
     "command",
@@ -917,6 +921,7 @@ function commandCard(draft) {
     // Where it runs; a write, the folder it goes to (not its worker's: P77-2).
     target.where || target.cwd ? el("div", { class: "note", text: `In ${target.where || target.cwd}`, title: target.where || target.cwd }) : null,
     el("div", { class: "note", text: `Allowed once, ${target.kind === "write" ? "its worker makes this write" : "it runs this command"} once, within half an hour. A bare yes in its chat (yes, ok, 可以…) counts too while this is the only one waiting, unless a question card of that worker's waits too: then your yes answers that question first.` }),
+    forTask ? el("div", { class: "note for-task", id: `for-task-${draft.id}`, text: `For this task: ${forTask}, with no more cards until it ends.` }) : null,
     draft.outcome ? el("div", { class: "note", text: draft.outcome }) : null,
   );
   const decide = decider(draft, node, error);
@@ -925,6 +930,8 @@ function commandCard(draft) {
       error,
       el("button", { type: "button", text: "Allow once", onclick: () => decide({ action: "send" }, "Allowed once: its worker runs it now.") }),
       [],
+      // (First, under what it covers: where the row wraps, the other two stay side by side.)
+      forTask ? el("button", { type: "button", class: "text for-task", text: "Allow for this task", "aria-describedby": `for-task-${draft.id}`, onclick: () => decide({ action: "allow_task" }, "Allowed for this task: its worker runs it now.") }) : null,
       el("button", { type: "button", class: "secondary", text: "Don't allow", onclick: () => decide({ action: "reject" }, "Not allowed: its worker is told.") }),
     ),
   );

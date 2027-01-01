@@ -1174,6 +1174,7 @@ class Runtime:
         self.pr_edits = PREdits(self)
         # A worker's command waiting for the owner's OK, and their OK (approvals.py).
         self.approvals = Approvals(self)
+        self.approvals.start()
         # What it settled for the owner instead of asking (E123).
         self.handled = Handled(self)
         self.asks = Asks(self)
@@ -12627,6 +12628,7 @@ class Runtime:
         accepting it, and stays the owner's to answer or dismiss (owner data, 0.1.73: the card
         closed unanswered, nothing said). `was`: its status before, when this change set it."""
         self.teams_lite.task_changed(task, was)
+        self.approvals.task_changed(task)
         self.task_actions.publish(task)
         if (
             task["status"] in ENDED

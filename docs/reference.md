@@ -81,8 +81,9 @@ OK (*Allow once?*), sends a restart interrupted, and failed or blocked tasks.
   button shows a spinner at once, and what it does beside it when that takes a moment.
 - **Allow once?** shows a worker's command that needs you (see [What runs without
   asking](#what-runs-without-asking)): the exact command, what it does, where it runs. *Allow once*
-  lets that command run once, within half an hour, and tells the worker to run it now; *Don't
-  allow* tells it not to. Its line in the worker's chat leads here.
+  lets that command run once, within half an hour, and tells the worker to run it now; *Allow for
+  this task*, where the card has it, lets what the card says it covers run with no more cards until
+  the task ends; *Don't allow* tells it not to. Its line in the worker's chat leads here.
 - **Merge** merges the PR as shown; anything pushed since stops it (the card says so and goes;
   the PR comes back once its new commits are ready). A PR in a stack on GitHub merges through
   GitHub's merge for stacks, in the background (*Merging…*); one above open PRs of its stack says
@@ -1359,7 +1360,8 @@ night?": it answers from the record only, each entry linked.
 Before installing an earlier version, `chiefofstaff --prepare-downgrade` ends a run and stops the
 turns it continued (their tasks stopped by you, check-backs removed), so the earlier version
 resumes none of them, and withdraws an *Allow once* it gave that wasn't used yet (an earlier
-version would take it for yours); the record stays.
+version would take it for yours); the record stays. It also ends what you allowed for the rest of a
+task, which an earlier version doesn't know.
 
 ## Slack
 
@@ -2259,7 +2261,34 @@ that reaches a card withdrawn meanwhile says the same command already ran, and o
 *Don't allow*
 tells it so (a closed worker hears
 it with its next message, and isn't reopened for it), and the same command doesn't ask again for
-half an hour. This tier is:
+half an hour.
+
+**Allow for this task** (since 0.1.83) is a second, quieter choice on some of these cards. The card
+says what it covers: a kind of action and the repository it is on, such as *deleting labels in
+acme/app*. After it:
+
+- The same kind of action on the same repository runs at once, by `gh`, `gh api` or GitHub's MCP
+  server alike, in a worker that acts on its own or asks first. Another of that worker's cards
+  waiting that it covers whole is allowed with it. Anything else asks as before: another
+  repository, a bigger kind (a PR's base after its title; a force push after a push), one whose
+  kind or repository can't be told from the line as it is written (a variable, words `xargs` adds,
+  a folder the line may not reach), or the rest of a line that holds more, whose card names that
+  rest alone.
+- It is for that task in that worker. It survives a restart, and ends when the task is reported
+  done, fails, is cancelled or stopped, or goes to another worker. A follow-up, a retry and a
+  reopened task start without it.
+- The worker's chat says *You allowed for this task: …* with **Take back**, and a line for each
+  command it let run. Taken back, the next one waits on a card; a card already waiting that left out
+  what it covered names that too.
+- A card has it only when all it holds is of a kind that does: for example edits to PRs (their titles
+  and descriptions, or any change of them), deleting labels or issues, a repository's own Actions
+  variables, pushes to a default branch, force pushes to other branches, or, in a worker that asks
+  first, closing PRs and changing issues. What protects you doesn't have it: going public or
+  publishing, deleting a repository, a branch, a file or your home folder, tokens, secrets and
+  permissions, comments, reviews and approvals as you, or a line the floor can't read.
+- A bare yes in chat is *Allow once*, and so is every OK of Autopilot's.
+
+This tier, what waits for your OK, is:
 
 - approving a PR (`gh pr review --approve`, or GitHub's API, GraphQL or MCP server for one);
 - a comment, reply or review posted as you, by any route: `gh pr comment` and `gh issue comment`
@@ -3208,6 +3237,11 @@ the model.
   also reads a credential is refused).
   A yes is read from your own words only, the whole message one bare yes: never from
   Autopilot's answers, Slack, a team message, or your answer to a worker's question.
+- **Allow for this task, a kind and a repository.** Kept with the task and the run it was given in
+  (`taskoks:<task>` in the data), and read by the floor's check and *Ask first*'s where each reason
+  is decided: a reason whose kind and repositories are all allowed lets that part through, and every
+  other check still reads the line. Checked again once GitHub has answered what the line was read
+  by, in case you took it back meanwhile.
 - **A PR or repository is the worker's own** by Chief of Staff's record of what its tasks opened
   or created: a real `gh pr create` or `gh repo create` run last on its line (the floor's shell
   reader, of the whole line as it starts), and the one URL of its kind the line printed; closing a

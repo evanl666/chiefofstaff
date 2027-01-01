@@ -1267,6 +1267,11 @@ def create_app(
     async def resolve(draft_id: str, decision: DraftDecision):
         return await runtime.drafts.resolve(draft_id, decision)
 
+    @app.post("/api/drafts/{draft_id}/take-back")
+    async def take_back_task(draft_id: str):
+        """What the owner allowed for the rest of a task on this card, taken back (approvals.py)."""
+        return {"ok": True, **runtime.approvals.take_back_task(draft_id)}
+
     @app.post("/api/your-ok/approve-safe")
     async def approve_safe(payload: ApproveSafe):
         """Your OK's Approve all safe (E123): only rows marked safe, each checked again now."""

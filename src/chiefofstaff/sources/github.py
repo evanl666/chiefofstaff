@@ -635,7 +635,7 @@ SUBMITTED_REVIEW = {"APPROVED", "COMMENTED", "CHANGES_REQUESTED", "DISMISSED"}
 REPO_FACTS_BRANCHES = 20
 REPO_FACTS = (
     "query RepoFacts($owner: String!, $name: String!) { repository(owner: $owner, name: $name) "
-    "{ isPrivate createdAt owner { login } "
+    "{ isPrivate createdAt owner { login } defaultBranchRef { name } "
     f'refs(refPrefix: "refs/heads/", first: {REPO_FACTS_BRANCHES}) {{ totalCount '
     "nodes { name } } } }"
 )
@@ -1579,7 +1579,9 @@ class GitHubSource:
         """What the floor reads a worker's write by (0.1.73, policy.repo_is_own, repo_private):
         whether a repository is private, and its branches (REPO_FACTS_BRANCHES of them, and how
         many there are); when it was created and whose it is ("created", "owner": "" when GitHub
-        doesn't say), for a record that says a worker's task created it (Events.confirm_claims)."""
+        doesn't say), for a record that says a worker's task created it (Events.confirm_claims);
+        its default branch ("default": "" for none), which no "Allow for this task" of force
+        pushes covers (policy.force_scopes)."""
         owner, _, name = repo.partition("/")
         data = await self.graphql(repo, REPO_FACTS, owner=owner, name=name)
         found = (data.get("data") or {}).get("repository")
@@ -1594,6 +1596,7 @@ class GitHubSource:
             "count": int(refs.get("totalCount") or 0),
             "created": str(found.get("createdAt") or ""),
             "owner": str(whose.get("login") or ""),
+            "default": str((found.get("defaultBranchRef") or {}).get("name") or ""),
         }
 
     async def merge_method(self, repo: str) -> str:

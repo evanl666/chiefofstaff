@@ -1943,19 +1943,27 @@ class Events:
         )
 
     async def denial(
-        self, row: dict, request: Any, lifted: bool | str = False, *, owners: bool = False
+        self,
+        row: dict,
+        request: Any,
+        lifted: bool | str = False,
+        *,
+        owners: bool = False,
+        used: set[tuple[str, str]] | None = None,
+        oks: frozenset[tuple[str, str]] | None = None,
     ) -> str | None:
         """Why a session may not do this (policy.permission_denial; `lifted`: the owner allowed
         this very request, as its card said what it does: allowed_as; `owners`: Autopilot did,
         which lets through only what it may allow, policy.OWNERS_ONLY). A worker's own work runs
         as the floor, which read the request first, lets it (OwnWork: the PRs its tasks opened,
-        the repositories they created). A shell command's check reads the whole line and may ask
-        git: it runs aside, never holding up the rest (every session's events, the page,
-        Slack)."""
+        the repositories they created), as does what the owner allowed for its task (`used`: where
+        what it used of that is put; `oks`: read as if they had allowed this). A shell command's
+        check reads the whole line and may ask git: it runs aside, never holding up the rest
+        (every session's events, the page, Slack)."""
         if owners and not OWNERS_ONLY.get():
             token = OWNERS_ONLY.set(True)
             try:
-                return await self.denial(row, request, lifted)
+                return await self.denial(row, request, lifted, used=used, oks=oks)
             finally:
                 OWNERS_ONLY.reset(token)
         writable = self.workspaces.writes(row)
@@ -1966,7 +1974,14 @@ class Events:
             # (The owner's own PRs reworded through GitHub's API or its MCP server, as the floor
             # lets them be: 0.1.83.)
             edits = await self.owners_prs(await asyncio.to_thread(reworded, row, request))
-            own = OwnWork(prs=frozenset(prs), repos=frozenset(repos), edits=frozenset(edits))
+            own = OwnWork(
+                prs=frozenset(prs),
+                repos=frozenset(repos),
+                edits=frozenset(edits),
+                oks=self.runtime.approvals.task_oks(row) if oks is None else oks,
+                used=set() if used is None else used,
+                astray=self.host_elsewhere(row["id"]) or self.repo_elsewhere(row["id"]),
+            )
         if getattr(request, "kind", "") == "shell":
             return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
         return permission_denial(row, request, writable, lifted, own)
@@ -1996,11 +2011,15 @@ class Events:
         *,
         owners: bool = False,
         record: bool = True,
+        used: set[tuple[str, str]] | None = None,
+        oks: frozenset[tuple[str, str]] | None = None,
     ) -> str | None:
         """What no worker does as the owner as it is, yolo or not (policy.floor_denial; a Gated
         refusal waits for their OK; `lifted`: they gave it for this very request; `owners`:
         Autopilot did, which lets through only what it may allow, policy.OWNERS_ONLY; `record`:
-        False for a reading only, which keeps no repository as new, new_repos): its own
+        False for a reading only, which keeps no repository as new, new_repos; `used`: where what
+        it lets through by what the owner allowed for the task is put, policy.TASK_OKS; `oks`:
+        read as if they had allowed this for it): its own
         branches are its checkouts', and those it made itself in its own folders (its workspace,
         its checkouts but shared ones), read when a check needs them; its own repositories,
         those its tasks created that GitHub confirmed (asked as the floor wants to know:
@@ -2012,7 +2031,7 @@ class Events:
             # holds it: 0.1.80 RC2, QA's B-1.)
             merges = MERGES_HELD.set(not self.runtime.yolo(row))
             try:
-                return await self.floor(row, request, lifted, record=record)
+                return await self.floor(row, request, lifted, record=record, used=used, oks=oks)
             finally:
                 MERGES_HELD.reset(merges)
                 OWNERS_ONLY.reset(token)
@@ -2026,6 +2045,7 @@ class Events:
         }
         mcp = getattr(request, "kind", "") == "mcp"
         owners_prs: set[str] = set()  # (Of those its words alone are edited: asked below.)
+        oks = self.runtime.approvals.task_oks(row) if oks is None else oks
         if mcp:
             servers = self.store.settings().mcp_servers
             # (GitHub's MCP server's edit of a PR: the PRs its tasks opened run at once.)
@@ -2035,7 +2055,7 @@ class Events:
             async def check(known: dict, repos: dict) -> str | None:
                 return floor_denial(
                     row, request, own, servers, repos=repos, lifted=lifted, facts=known,
-                    prs=opened, owners_prs=owners_prs,
+                    prs=opened, owners_prs=owners_prs, oks=oks, used=used,
                 )  # fmt: skip
 
         else:
@@ -2075,7 +2095,7 @@ class Events:
                 given = (row, request, own, None, folders, prs, repos, lifted, known)
                 more = {"unverified": unverified, "elsewhere": elsewhere,
                         "repo_elsewhere": repo_elsewhere, "comments": comments,
-                        "owners_prs": owners_prs}  # fmt: skip
+                        "owners_prs": owners_prs, "oks": oks, "used": used}  # fmt: skip
                 if floor_needs_git(request):
                     return await asyncio.to_thread(floor_denial, *given, **more)
                 return floor_denial(*given, **more)
@@ -2439,6 +2459,8 @@ class Events:
         if call and getattr(request, "kind", "") == "shell":
             self.states[row["id"]].asked.add(call)  # (Asked: not checked again, unasked.)
         stepping = row["role"] == WORKER and self.runtime.shepherd.marked(row["id"])
+        # What it may do as the owner allowed it for its task ("Allow for this task", 0.1.83).
+        used: set[tuple[str, str]] = set()
         # The owner allowed this very request once (approvals.py): what waits for their OK lets
         # it through; every other check holds.
         grant = None if stepping else self.runtime.approvals.granted(row, request)
@@ -2457,10 +2479,10 @@ class Events:
             or (reason := self.runtime.forks.refused_write(row, request))
             or (reason := settings_write(row, request, self.runtime.held_run_files(row)))
             or (stepping and (reason := self.runtime.shepherd.denial(row, request)))
-            or (reason := await self.floor(row, request, lifted, owners=owners))
+            or (reason := await self.floor(row, request, lifted, owners=owners, used=used))
             or (
                 not self.runtime.yolo(row)
-                and (reason := await self.denial(row, request, allowed, owners=owners))
+                and (reason := await self.denial(row, request, allowed, owners=owners, used=used))
             )
         ):
             if stepping and (reason in OWNERS_CHECKOUTS or reason.startswith(OWNERS_TREE)):
@@ -2472,7 +2494,7 @@ class Events:
                 reason = await self.runtime.own_copy(row, request) or reason
             elif isinstance(reason, Gated) and row["role"] == WORKER and not stepping:
                 # What waits for the owner's OK: on its card for them, made now (0.1.73).
-                reason = await self.runtime.approvals.ask(row, request, reason, owners)
+                reason = await self.runtime.approvals.ask(row, request, reason, owners, used)
             elif row["role"] == WORKER and not stepping and getattr(request, "kind", "") == "shell":
                 # A merge it asks first: on its Ready to merge card for the owner.
                 reason = await self.merge_card(row, request, reason)
@@ -2483,6 +2505,10 @@ class Events:
             refused = {"refused": True} if self.runtime.autopilot.origins.of(row["id"]) else None
             self.runtime.add_message(row["id"], "notice", reason, refused)
             return PermissionDecisionReject(feedback=reason)
+        if used and not self.runtime.approvals.holds(row, used):
+            # Taken back, or the task over, while GitHub was asked: read again without it.
+            return await self.on_permission(request, invocation)
+        self.runtime.approvals.ran_for_task(row, request, used, grant, call)
         if grant:
             self.runtime.approvals.use(row["id"], grant, call)  # (Its call's other asks: F-5.)
             if changed := self.runtime.approvals.made_public(grant, request):

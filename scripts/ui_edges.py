@@ -6991,7 +6991,8 @@ async def main():
                           round_needs_hold_off_busy_page,
                           round_needs_hold_off_what_moved, round_panel_new_item_under_pointer,
                           round_long_command_card, round_p77_notes_and_write_card,
-                          round_p1_withdrawn_card, round_home_draft_outcome_line,
+                          round_p1_withdrawn_card, round_allow_for_task,
+                          round_home_draft_outcome_line,
                           round_storage_full, round_blocked_replies,
                           *BOX_ROUNDS, *FOLD_ROUNDS, *READING_ROUNDS,
                           round_report_open_waits,
@@ -24111,6 +24112,77 @@ def held_until(gate: asyncio.Event):
         await route.continue_()
 
     return held
+
+
+async def round_allow_for_task(runtime, browser, failures: list[str]):
+    """0.1.83: a command card's second choice, Allow for this task. It says what it covers, sits
+    first and quiet beside Don't allow and Allow once (on a row of its own where the three don't
+    fit), is reached by keyboard with what it covers read out, and leaves a line in the worker's
+    chat with Take back; a card of a kind it isn't for shows the two choices alone. A long
+    repository's name widens neither the card nor the page, at 390 and at 1280 px."""
+    store = runtime.store
+    router = store.get("router_id")
+    long = "an-organization-with-quite-a-long-name/" + "a-repository-named-at-length-" * 3 + "x"
+    for width, height in ((390, 844), (1280, 900)):
+        small = width < 600
+        made = await call_tool(runtime, "spawn_worker", router, title=f"Tidy labels at {width}",
+                               instructions="Tidy labels", why_new="test")  # fmt: skip
+        worker = json.loads(made.text_result_for_llm)["session_id"]
+        await settle(runtime)
+
+        async def asks(command: str, worker=worker) -> dict | None:
+            request = SimpleNamespace(kind="shell", full_command_text=command, possible_urls=[])
+            decision = await runtime.events.on_permission(request, {"session_id": worker})
+            found = [d for d in store.drafts("pending") if d["session_id"] == worker
+                     and d["target"].get("command") == command]  # fmt: skip
+            return found[0] if decision.kind == "reject" else None
+
+        offered = await asks(f"gh label delete stale -R {long} --yes")
+        once = await asks("gh repo delete acme/old --yes")
+        assert offered and once
+        context = await browser.new_context(
+            viewport={"width": width, "height": height}, has_touch=small, is_mobile=small
+        )
+        page = await context.new_page()
+        page.on("pageerror", lambda error: failures.append(str(error)))
+        await page.goto(f"{BASE}/#token={TOKEN}")
+        if small:
+            await page.locator("#home-tabs [data-tab=needs]").click()
+        alone = page.locator(f'#needs .card.draft.command[data-id="{once["id"]}"]')
+        await expect(alone.get_by_role("button", name="Allow once")).to_be_visible(timeout=15000)
+        await expect(alone.get_by_role("button", name="Allow for this task")).to_have_count(0)
+        card = page.locator(f'#needs .card.draft.command[data-id="{offered["id"]}"]')
+        choice = card.get_by_role("button", name="Allow for this task")
+        await expect(choice).to_have_accessible_description(
+            f"For this task: deleting labels in {long}, with no more cards until it ends."
+        )
+        wide = await card.evaluate(
+            "(node) => [node.scrollWidth - node.clientWidth,"
+            " document.documentElement.scrollWidth - window.innerWidth]"
+        )
+        assert wide == [0, 0], wide
+        tops = [
+            (await card.get_by_role("button", name=name, exact=True).bounding_box())["y"]
+            for name in ("Don't allow", "Allow once")
+        ]
+        assert abs(tops[0] - tops[1]) < 2, "the two others side by side"
+        await choice.focus()
+        await page.keyboard.press("Tab")
+        await expect(card.get_by_role("button", name="Don't allow")).to_be_focused()
+        await page.keyboard.press("Shift+Tab")
+        await page.keyboard.press("Enter")
+        await expect(card).to_have_count(0, timeout=10000)
+        assert store.draft(offered["id"])["outcome"] == "Allowed for this task."
+        assert await asks(f"gh label delete older -R {long} --yes") is None, "no other card"
+        await page.goto(f"{BASE}/?chat={width}#token={TOKEN}")
+        await page.evaluate("async (id) => (await import('/static/session.js')).select(id)", worker)
+        line = page.locator(".line.notice", has_text="You allowed for this task: deleting labels")
+        await line.get_by_role("button", name="Take back").click(timeout=15000)
+        await expect(line.get_by_role("button", name="Take back")).to_have_count(0)
+        await expect(page.locator(".line.notice", has_text="You took back")).to_be_visible()
+        assert await asks(f"gh label delete older -R {long} --yes"), "asks again"
+        await context.close()
+    log("Allow for this task: what it covers, by keyboard, at 390 and 1280 px, and Take back")
 
 
 async def round_p1_withdrawn_card(runtime, browser, failures: list[str]):

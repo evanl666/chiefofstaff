@@ -18,6 +18,11 @@ allowed. Don't allow tells it so (a closed worker, with its next message: not re
 no), and the same command asks no more for half an hour. Never a dead end for the owner: nothing
 they say yes to is left that only something else could unlock.
 
+A card whose reasons are all of a kind that has it (policy.TASK_KINDS), on repositories the line
+names, has a second choice (0.1.83): Allow for this task. What it covers then runs with no card for
+that task's run in that worker (task_oks), until it ends (task_changed) or the owner takes it back
+(take_back_task); each command it lets run is a line in the worker's chat (ran_for_task).
+
 While Autopilot is on (0.1.80), it gives that OK for the owner as the card is made, the same way
 (autopilot/permissions.py), but for what only they allow (policy.CARD_KINDS, read of the card's
 whole command: owners_part): such a card waits for them. Its OK is marked Autopilot's and lets
@@ -32,7 +37,7 @@ import logging
 import re
 import time
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from typing import TYPE_CHECKING, Any
 
 from .envelope import wrap
@@ -45,6 +50,7 @@ from .policy import (
     REMOTE_REPOINTED,
     SAYS_FILLED,
     SPOKEN_FOR,
+    TASK_KINDS,
     Gated,
     TooComplexError,
     card_kind,
@@ -59,6 +65,7 @@ from .policy import (
     posted_words,
     run_folder,
     shell_commands,
+    task_words,
     visibility_card,
     visibility_read,
     write_key,
@@ -70,6 +77,8 @@ from .roles import WORKER
 from .store import now
 
 if TYPE_CHECKING:
+    from collections.abc import Set as AbstractSet
+
     from .models import DraftDecision
     from .runtime import Runtime
 
@@ -117,6 +126,34 @@ PLAIN_JOINERS = FOLLOWS | {"", "|", "|&"}
 # What the owner's chat says of their answer (on its card, or their yes in chat).
 YOU_ALLOWED = "You allowed once: `{command}`"
 YOU_DID_NOT = "You didn't allow: `{command}`"
+# "Allow for this task" (0.1.83, the owner's call: a third of their cards repeated one they had
+# allowed in the same task). Offered on a card all of whose reasons are kinds of policy.TASK_KINDS
+# on repositories it can name; what it covers (scopes: each a kind and a repository) then runs with
+# no card, for that task, in that worker, while its run goes on: kept under TASK_OKS_KEY and the
+# task's id, with the run it was given in. It ends as the task is reported done, fails, or is
+# cancelled or stopped, or goes to another worker (task_changed), or as the owner takes it back:
+# a follow-up, a retry and a reopened task start with none. Theirs alone to give, on the card:
+# Autopilot's OK and a bare yes in chat are for once.
+TASK_OKS_KEY = "taskoks:"
+ALLOWED_FOR_TASK = (
+    "The owner allowed: `{command}`. Run it now. They allowed the same for the rest of this task: "
+    "{scopes}. That runs without asking again until this task ends or they take it back; anything "
+    "else still waits on a card."
+)
+ALSO_ALLOWED = " It covers this one of yours that was waiting too: `{command}`. Run it now."
+YOU_ALLOWED_TASK = "You allowed for this task: {scopes}"
+ALLOWED_TASK_OUTCOME = "Allowed for this task."
+RAN_FOR_TASK = "Allowed for this task: `{command}`"
+TAKEN_BACK = (
+    "The owner took back what they allowed for the rest of this task: {scopes}. It waits for their "
+    "OK on a card again, each time."
+)
+YOU_TOOK_BACK = "You took back, for this task: {scopes}"
+ONCE_ONLY = "This card can be allowed once, not for the whole task."
+TASK_OVER = (
+    "Its task isn't at work any more, so there is no rest of it to allow this for: allow it once, "
+    "or don't."
+)
 # Autopilot's Allow once for the owner (0.1.80): who gave an OK (a grant's `by`, none for the
 # owner's own), what the worker is told, the line in its chat, its card's outcome, and what an
 # answer of the owner's that reaches the card after says.
@@ -469,6 +506,57 @@ def take_back(store: Any, session_id: str, draft_id: str, why: str) -> dict | No
     return store.update_draft(draft_id, status="pending", outcome=why, resolved_at=None)
 
 
+class Reasons(list):
+    """The reasons a card's line holds (Approvals.held), and whether they are all of them."""
+
+    whole: bool = True
+
+
+def drop_task_oks(store: Any, task_id: str, over: list[dict]) -> list[dict]:
+    """What the owner allowed for a task (TASK_OKS_KEY: `over`, of it) gone from the store, with
+    the Allow once each gave its cards that wasn't used yet. A card still waiting that left out
+    what a line does under it names that now, its whole line shown, and is for once (an older
+    version, or an OK of it later, lets the whole line run). The cards so changed."""
+    gone = {(kind, repo) for one in over for kind, repo in one["scopes"]}
+    cards = {card for one in over for card in one.get("cards", [])}
+    given = json.loads(store.get(f"{TASK_OKS_KEY}{task_id}") or "[]")
+    kept = [one for one in given if one["card"] not in {each["card"] for each in over}]
+    if kept:
+        store.set(f"{TASK_OKS_KEY}{task_id}", json.dumps(kept))
+    else:
+        store.delete(f"{TASK_OKS_KEY}{task_id}")
+    for session_id in {one["session"] for one in over}:
+        found = json.loads(store.get(f"grants:{session_id}") or "[]")
+        left = [one for one in found if not (one.get("task") and one.get("draft") in cards)]
+        if len(left) < len(found):
+            store.set(f"grants:{session_id}", json.dumps(left))
+    gone -= {(kind, repo) for one in kept for kind, repo in one["scopes"]}
+    changed = []
+    for draft in store.drafts("pending"):
+        target = draft["target"]
+        under = (
+            {tuple(scope) for scope in target.get("under") or ()} if draft["kind"] == KIND else ()
+        )
+        if not under or not (named := gone & set(under)):
+            continue
+        left_out = {"parts", "under", "for_task", "for_task_said"}
+        more = {key: value for key, value in target.items() if key not in left_out}
+        if still := sorted(map(list, set(under) - named)):
+            more["under"] = still
+        more["what"] = f"{target['what']}; {task_words(named)}"
+        changed.append(store.update_draft_target(draft["id"], more))
+    return changed
+
+
+def end_task_oks(store: Any) -> int:
+    """Before a downgrade: all the owner allowed for a task, over (an older version knows none of
+    it, and upgrading back must revive none). How many tasks had any."""
+    found = store.items(TASK_OKS_KEY)
+    for task_id, value in found.items():
+        drop_task_oks(store, task_id, json.loads(value or "[]"))
+    return len(found)
+
+
 class Alone:
     """A worker's shell request, as if its line were only `text` (Approvals.extended)."""
 
@@ -542,6 +630,7 @@ class Approvals:
         allowed: bool = True,
         words: str = "",
         by: str = "",
+        task: bool = False,
     ) -> dict:
         entry = {
             "command": normalised(command),
@@ -554,6 +643,8 @@ class Approvals:
             entry["words"] = words
         if by:  # (Autopilot's, for the owner: it lifts only what Autopilot may allow.)
             entry["by"] = by
+        if task:  # (Given with "Allow for this task": it goes when that is taken back.)
+            entry["task"] = True
         self.store.set(f"grants:{session_id}", json.dumps([*self.grants(session_id), entry]))
         return entry
 
@@ -571,11 +662,218 @@ class Approvals:
             for grant in self.grants(row["id"])
             if (grant["command"], grant["cwd"]) == key and grant.get("allowed", True) is allowed
         ]
+        found = [grant for grant in found if self.leaning_holds(row, grant)]
         if any(grant.get("words") for grant in found):
             now_said = self.words_now(row, request)
             found = [grant for grant in found if grant.get("words", now_said) == now_said]
         # The owner's own first: Autopilot's lets through less (0.1.80).
         return min(found, key=owners_first, default=None)
+
+    # Allow for this task: what the owner allowed for the rest of a task (TASK_OKS_KEY).
+
+    def given(self, task_id: str) -> list[dict]:
+        """What the owner allowed for a task, in the order they did, whether or not it holds."""
+        return json.loads(self.store.get(f"{TASK_OKS_KEY}{task_id}") or "[]") if task_id else []
+
+    def at_work(self, session_id: str) -> tuple[dict, dict] | None:
+        """The task of a worker's turn and its run, while it is at it: not reported, ended or
+        stopped, and this worker's; None otherwise."""
+        task_id = self.runtime.turn_task(session_id)
+        task = (task_id and self.runtime.tasks.find(task_id)) or self.runtime.tasks.current(
+            session_id
+        )
+        if (
+            not task
+            or task["session_id"] != session_id
+            or task["status"] not in {"running", "waiting"}
+            or self.store.get(f"stopped:{task['id']}")
+        ):
+            return None
+        run = self.store.one(
+            "SELECT * FROM runs WHERE task_id=? AND session_id=? AND ended_at IS NULL "
+            "ORDER BY started_at DESC LIMIT 1",
+            (task["id"], session_id),
+        )
+        return (task, run) if run else None
+
+    def task_oks(self, row: dict) -> frozenset[tuple[str, str]]:
+        """What the owner allowed for the task this worker is at (policy.TASK_OKS), as it holds
+        now: given for this very run of it, in this worker."""
+        if row["role"] != WORKER or not (work := self.at_work(row["id"])):
+            return frozenset()
+        task, run = work
+        return frozenset(
+            (kind, repo)
+            for one in self.given(task["id"])
+            if one["run"] == run["id"] and one["session"] == row["id"]
+            for kind, repo in one["scopes"]
+        )
+
+    def holds(self, row: dict, used: AbstractSet[tuple[str, str]]) -> bool:
+        """Whether all a request was let through by for its task still is allowed for it."""
+        return set(used) <= self.task_oks(row)
+
+    def leaning_holds(self, row: dict, grant: dict) -> bool:
+        """Whether an Allow once still holds for its line: a card that left out what its line did
+        under "Allow for this task" (its `under`) asked only of the rest, so once that is taken
+        back the line asks again, naming all of it."""
+        try:
+            under = self.store.draft(grant.get("draft") or "")["target"].get("under")
+        except LookupError:
+            return True
+        return not under or self.holds(row, {(kind, repo) for kind, repo in under})
+
+    def ran_for_task(
+        self,
+        row: dict,
+        request: Any,
+        used: AbstractSet[tuple[str, str]],
+        grant: dict | None,
+        call: str,
+    ):
+        """A request let run by what the owner allowed for the task (or the card that did):
+        recorded in the worker's chat, by its command, once for each of its call's asks."""
+        if not used and not (grant or {}).get("task"):
+            return
+        work = self.at_work(row["id"])
+        key = self.key(row, request)
+        if work is None or key is None:
+            return
+        task, given = work[0], self.given(work[0]["id"])
+        ran = [call, hashlib.sha256(key[0].encode()).hexdigest()[:16]]
+        if call and any(ran in one.get("ran", []) for one in given):
+            return
+        for one in given:
+            one["ran"] = [*one.get("ran", []), ran][-CALLS_KEPT:]
+        self.store.set(f"{TASK_OKS_KEY}{task['id']}", json.dumps(given))
+        whole = str(getattr(request, "full_command_text", "") or "") or key[0]
+        said = RAN_FOR_TASK.format(command=first_line(whole))
+        meta = {"task_ok_ran": sorted(map(list, used)), "task_id": task["id"]}
+        self.runtime.add_message(row["id"], "notice", said, meta)
+
+    async def offer(self, row: dict, request: Any, held: Iterable[str]) -> list[tuple[str, str]]:
+        """What "Allow for this task" would cover on a card holding these reasons ((kind,
+        repository) each), or [] where it isn't offered: each of them of a kind and on
+        repositories that can be told (Gated.scopes), all of them read (Reasons), the worker at
+        its task; and with that allowed the whole request runs, as the floor and Ask first read
+        it: never a card whose line does more than it names."""
+        held = list(held)
+        kinds = {"shell", "mcp"}
+        if getattr(request, "kind", "") not in kinds or not held or not self.at_work(row["id"]):
+            return []
+        if any(not getattr(each, "scopes", ()) or getattr(each, "visibility", 0) for each in held):
+            return []
+        scopes = {scope for each in held for scope in getattr(each, "scopes", ())}
+        oks = self.task_oks(row) | scopes
+        events = self.runtime.events
+        try:
+            if await events.floor(row, request, record=False, oks=oks) is not None:
+                return []
+            if not self.runtime.yolo(row) and await events.denial(row, request, oks=oks):
+                return []
+        except Exception:  # (Not read: for once only.)
+            logger.warning("Couldn't read %s's line again.", row["id"], exc_info=True)
+            return []
+        return sorted(scopes)
+
+    def allow_for_task(self, draft: dict) -> tuple[dict, list[dict]]:
+        """The owner's "Allow for this task": the card's command allowed, as Allow once, and what
+        it covers for the rest of the task (its `for_task`). The worker's other cards of the same
+        task that it covers whole are allowed with it. Raises where the card doesn't offer it, or
+        its task isn't at work any more."""
+        target, session_id = draft["target"], draft["session_id"]
+        scopes = [[kind, repo] for kind, repo in target.get("for_task") or [] if kind in TASK_KINDS]
+        if not scopes:
+            raise ValueError(ONCE_ONLY)
+        work = self.at_work(session_id)
+        if work is None or work[0]["id"] != target.get("task_id"):
+            raise ValueError(TASK_OVER)
+        task, run = work
+        # (A repository's PRs changed any way: their titles and descriptions too, task_lifts.)
+        covered = [*scopes, *(["pr-words", repo] for kind, repo in scopes if kind == "pr-changes")]
+        others = [
+            other
+            for other in self.pending(session_id)
+            if other["id"] != draft["id"]
+            and other["target"].get("task_id") == task["id"]
+            and (wanted := other["target"].get("for_task"))
+            and all(scope in covered for scope in wanted)
+        ]
+        entry = {
+            "card": draft["id"],
+            "cards": [draft["id"], *(other["id"] for other in others)],
+            "scopes": scopes,
+            "session": session_id,
+            "run": run["id"],
+            "at": now(),
+        }
+        self.store.set(f"{TASK_OKS_KEY}{task['id']}", json.dumps([*self.given(task["id"]), entry]))
+        others = [self.allow(other, task=True) for other in others]
+        return self.allow(draft, task=True), others
+
+    def take_back_task(self, card_id: str) -> dict:
+        """The owner takes back what they allowed for a task on this card: it covers nothing from
+        now on, nor does an Allow once given with it that wasn't used yet; a card still waiting
+        that left it out names it. The worker is told with its next message."""
+        draft = self.store.draft(card_id)
+        task_id = draft["target"].get("task_id") or ""
+        one = next((each for each in self.given(task_id) if each["card"] == card_id), None)
+        if one is None:
+            raise ValueError("That already ended: nothing is allowed by it any more.")
+        self.end([one], task_id, "taken back")
+        said = task_words((kind, repo) for kind, repo in one["scopes"])
+        prompt = wrap(
+            "system", "draft-outcome", TAKEN_BACK.format(scopes=said), task=task_id or None
+        )
+        self.runtime.delivery.hold(
+            one["session"], prompt, kind="notice", display=YOU_TOOK_BACK.format(scopes=said)
+        )
+        return {"said": "Taken back: it waits for your OK again."}
+
+    def end(self, over: list[dict], task_id: str, how: str):
+        """What the owner allowed for a task, over (`how`): gone, with the unused Allow once each
+        gave; its line in the chat says so, and the cards waiting that left it out name it."""
+        changed = drop_task_oks(self.store, task_id, over)
+        for draft in changed:
+            self.bus.publish("draft", draft)
+        for one in over:
+            for found in self.store.all(
+                "SELECT id FROM messages WHERE session_id=? AND "
+                "json_extract(meta, '$.task_ok.card')=?",
+                (one["session"], one["card"]),
+            ):
+                meta = self.store.message(found["id"])["meta"]
+                self.store.update_message_meta(
+                    found["id"], {**meta, "task_ok": {**meta["task_ok"], "over": how}}
+                )
+                self.bus.publish("message", {**self.store.message(found["id"]), "amended": True})
+
+    def task_changed(self, task: dict):
+        """A task changed (Runtime.task_changed): what the owner allowed for it ends as the run it
+        was given in does (reported, failed, accepted, cancelled), as it is stopped, or as it
+        goes to another worker."""
+        if not (given := self.given(task["id"])):
+            return
+        going = task["status"] in {"running", "waiting"}
+        going = going and not self.store.get(f"stopped:{task['id']}")
+        runs = {run["id"] for run in self.runtime.tasks.runs(task["id"]) if not run["ended_at"]}
+        over = [
+            one
+            for one in given
+            if not going or one["session"] != task["session_id"] or one["run"] not in runs
+        ]
+        if over:
+            self.end(over, task["id"], "ended")
+
+    def start(self):
+        """As Chief of Staff starts: what was allowed for a task that ended meanwhile (by an
+        earlier version, say) ends."""
+        for task_id in self.store.items(TASK_OKS_KEY):
+            task = self.runtime.tasks.find(task_id)
+            if task and task["id"] == task_id:
+                self.task_changed(task)
+            else:
+                self.store.delete(f"{TASK_OKS_KEY}{task_id}")
 
     def words_now(self, row: dict, request: Any) -> str:
         """What the words a command posts are now (words_digest of policy.posted_words), read
@@ -610,6 +908,8 @@ class Approvals:
             if after is None:
                 continue
             if grant.get("words") and grant["words"] != self.words_now(row, request):
+                continue
+            if not self.leaning_holds(row, grant):
                 continue
             try:
                 allowed = gated_in(self.store.draft(grant.get("draft") or "")["target"])
@@ -768,11 +1068,19 @@ class Approvals:
 
     # The card.
 
-    async def ask(self, row: dict, request: Any, refusal: Gated, by_autopilot: bool = False) -> str:
+    async def ask(
+        self,
+        row: dict,
+        request: Any,
+        refusal: Gated,
+        by_autopilot: bool = False,
+        used: AbstractSet[tuple[str, str]] = frozenset(),
+    ) -> str:
         """A request held for the owner's OK (the floor's, or Ask first's): its card, made now
         (one already waiting for the same command is it), naming every reason its line holds
         (held: read as the refusal was, with Autopilot's OK too, `by_autopilot`), what the worker
-        is told. One they said no to within half an hour gets none."""
+        is told. One they said no to within half an hour gets none. `used`: what the owner
+        allowed for the task that the rest of the line runs by, which its card leaves out."""
         key = self.key(row, request)
         if key is None:
             return str(refusal)
@@ -795,7 +1103,17 @@ class Approvals:
             owners = (
                 await self.owners_part(row, request, refusal, held) if autopilot.ticked else None
             )
-            draft = self.card(row, request, refusal, *key, owners=owners, held=held)
+            for_task = await self.offer(row, request, held) if held.whole else []
+            draft = self.card(
+                row,
+                request,
+                refusal,
+                *key,
+                owners=owners,
+                held=held,
+                used=used,
+                for_task=for_task,
+            )
         else:
             autopilot.command_card(row, draft)  # (One from before its run: it may allow it now.)
         return str(refusal).replace(
@@ -804,7 +1122,7 @@ class Approvals:
 
     async def held(
         self, row: dict, request: Any, refusal: Gated, by_autopilot: bool = False
-    ) -> list[str]:
+    ) -> Reasons:
         """Every reason a card's line holds (0.1.81, page QA's HC28-L1 and HC30-L1: a card named
         the first alone), read as the refusal was (`by_autopilot`: with Autopilot's OK), each
         with those found before it spoken for (policy.SPOKEN_FOR): the refusal, then the floor's
@@ -813,7 +1131,7 @@ class Approvals:
         (MERGING_ASKS) or a kind of the owner's not named yet (`sudo` on a push), not its own
         words for what the floor holds already (a comment, an issue's deletion). Up to
         MOST_HELD."""
-        found: list[str] = [refusal]
+        found: Reasons = Reasons([refusal])
         if getattr(request, "kind", "") != "shell":
             return found
         events = self.runtime.events
@@ -855,7 +1173,9 @@ class Approvals:
                     found.append(more)
                     kinds.add(kind)
         except Exception:  # (Not read: the card names what it found.)
+            found.whole = False
             logger.warning("Couldn't read all of %s's line.", row["id"], exc_info=True)
+        found.whole = found.whole and len(found) < MOST_HELD
         return found
 
     async def owners_part(
@@ -910,10 +1230,13 @@ class Approvals:
         cwd: str,
         owners: str | None = None,
         held: Iterable[str] = (),
+        used: AbstractSet[tuple[str, str]] = frozenset(),
+        for_task: Sequence[tuple[str, str]] = (),
     ) -> dict:
         """A card for the owner: the command, what it does (every reason its line holds, `held`),
         in the worker's chat and under Needs you, with its notification. `owners`: what of it
-        only they may allow (owners_part; None where Autopilot's line isn't ticked): Autopilot
+        only they may allow (owners_part; None where Autopilot's line isn't ticked); `for_task`,
+        `used`: what "Allow for this task" would cover, and what one given before does: Autopilot
         allows the card at once where nothing is, while it is on (its notification then
         none)."""
         held = list(held) or [refusal]
@@ -964,6 +1287,13 @@ class Approvals:
             target["visibility"] = True  # (Its OK may make a repository public: made_public, R2-1.)
         if owners is not None:
             target["owners"] = owners
+        # "Allow for this task", where all it holds is of a kind that has it; and what of the line
+        # runs by one given before, which the card leaves out (leaning_holds).
+        if for_task:
+            target["for_task"] = [list(scope) for scope in for_task]
+            target["for_task_said"] = task_words(for_task)
+        if used:
+            target["under"] = sorted(map(list, used))
         # Its line in the worker's chat and its notification: those parts, or the whole, cut.
         said = "\n".join(parts) if parts else target["shown"]
         said = said if len(said) <= MOST_SHOWN else said[:MOST_SHOWN] + "…"
@@ -1014,10 +1344,19 @@ class Approvals:
         self.runtime.delivery.hold(row["id"], prompt, kind="notice", display=said)
 
     async def decide(self, draft: dict, decision: DraftDecision) -> dict:
-        """The owner's answer on its card: Allow once (the worker told to run it now), or Don't
-        allow (told not to)."""
+        """The owner's answer on its card: Allow once (the worker told to run it now), Allow for
+        this task (told so, and what it covers from now on: allow_for_task), or Don't allow (told
+        not to)."""
         command = draft["target"]["command"]
         said = named(draft["target"])
+        if decision.action == "allow_task":
+            draft, others = self.allow_for_task(draft)
+            scopes = draft["target"]["for_task_said"]
+            text = ALLOWED_FOR_TASK.format(command=command, scopes=scopes)
+            text += "".join(ALSO_ALLOWED.format(command=one["target"]["command"]) for one in others)
+            meta = {"task_ok": {"card": draft["id"]}}
+            await self.tell(draft, text, YOU_ALLOWED_TASK.format(scopes=scopes), meta=meta)
+            return draft
         if decision.action in {"send", "answer"}:
             draft = self.allow(draft)
             await self.tell(
@@ -1045,9 +1384,10 @@ class Approvals:
         )
         return draft
 
-    def allow(self, draft: dict, by: str = "") -> dict:
+    def allow(self, draft: dict, by: str = "", task: bool = False) -> dict:
         """The owner's OK: its command may run once, in that session and folder; `by`: Autopilot
-        gave it for them (its OK lets through less: Events.on_permission)."""
+        gave it for them (its OK lets through less: Events.on_permission); `task`: they gave it
+        with "Allow for this task"."""
         target = draft["target"]
         self.grant(
             draft["session_id"],
@@ -1056,8 +1396,10 @@ class Approvals:
             draft["id"],
             words=target.get("words", ""),
             by=by,
+            task=task,
         )
         outcome = AUTOPILOT_OUTCOME if by == AUTOPILOT else "Allowed once."
+        outcome = ALLOWED_TASK_OUTCOME if task else outcome
         draft = self.store.update_draft(
             draft["id"], status="answered", outcome=outcome, resolved_at=now()
         )
