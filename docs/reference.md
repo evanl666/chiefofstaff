@@ -1350,10 +1350,12 @@ and the sidebar *Autopilot until 6:00 PM*.
     stands). **Stop**, today's credits used, your own message to the worker, or anything new in its
     chat takes back one that hasn't gone out.
 - **It replies on Slack for you** (since 0.1.82), in the conversation the message came in: a DM to
-  you, the thread of a message that mentions you, or a thread you handed over with 🤖. The reply
-  your Slack session, or a worker that reads Slack, drafted goes out two minutes later, as your own
+  you, the thread of a message that mentions you, or a thread you handed over with 🤖. The reply your
+  Slack session, or a worker that reads Slack, drafted goes out two minutes later, as your own
   *Send* would, ending with 🤖. Until then its card says *Autopilot sends this for you at 3:42 PM,
-  ending with 🤖*, with **Cancel**. At most 20 in 24 hours, and 2 in one conversation.
+  ending with 🤖*, with **Cancel**. At most 20 in 24 hours, and 2 in one conversation. *Acts in: Only
+  these…* doesn't limit what your Slack session drafted: Chief of Staff doesn't know which project a
+  Slack conversation is about.
   - **When:** someone else wrote last there, in the last 24 hours; not a bot or an app, nor a
     message that looks automatic (one that ends with a robot, say: another person's own Autopilot).
   - **What:** one line of plain text whose every sentence is a greeting, thanks or *I'll get back to
