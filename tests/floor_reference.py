@@ -2,7 +2,7 @@
 reference the fast ones must answer as, line for line (tests/test_floor_reference.py builds a
 copy of chiefofstaff.policy with these in place of its own). Only for that test. gated_parts is
 the policy's own since RC4-1 changed what it names (read here by these readers), and fed_scripts
-since 0.1.82 reads code fed to a shell however the line gives it its input (QA's E-4r2 on 0.1.81:
+since 0.1.83 reads code fed to a shell however the line gives it its input (QA's E-4r2 on 0.1.81:
 a line it can't read so is refused or asked as one it can't read, whatever these readers make of
 it). Since 0.1.83 they note what they can't read, as the policy's do (cant_read), and read no
 redirection in arithmetic (arithmetic_read)."""

@@ -1,4 +1,4 @@
-"""Which question a worker asks is one the owner already answered (0.1.82): one about another
+"""Which question a worker asks is one the owner already answered (0.1.83): one about another
 command, file, PR, version, amount or day is another decision, even among the same options; the
 same one in other words is not asked twice; when unsure, the owner is asked.
 

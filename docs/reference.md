@@ -1094,7 +1094,7 @@ port should the API server use?" and "…the metrics server…" are two choices,
 prod. Two teammates who each waited for the other and then both ask you ask one choice.
 
 **What an ask names tells it apart**, in English and Chinese, also when the options are the same
-(since 0.1.82): for example a command (between backticks, after "run", or one that starts as a
+(since 0.1.83): for example a command (between backticks, after "run", or one that starts as a
 common tool does: `git push …`), a file or folder, a branch or repository, a PR or issue, a link,
 an @name, a #channel, a version, an amount, or a date or time. "Run `npm test`?" and "Run
 `npm publish`?" are two choices, and so may be "Merge the PR?" and "Merge PR 13?" (only one says
@@ -1283,7 +1283,8 @@ and the sidebar *Autopilot until 6:00 PM*.
   Slack could send out, Actions variables of an organization or an environment or shown to other
   repositories: a repository's own it allows); deleting your home folder and the like on your
   computer (as the floor reads them), and a card for `sudo` (a worker that asks first gets one in
-  the ways [Known limits](../SECURITY.md#known-limits) lists); and what Chief of Staff can't read.
+  the ways [Known limits](../SECURITY.md#known-limits) lists); and what Chief of Staff can't read,
+  but a line it can't read whole counts as the strictest of what it names (since 0.1.83).
   So does a command whose line holds one of them anywhere, a card from before Autopilot could read
   it, and every card once today's credits are used. What the floor refuses outright (your
   credentials printed) stays refused.
@@ -2340,7 +2341,7 @@ half an hour. This tier is:
   (`npm run release`, `make publish`) isn't read, as any script;
 - deleting your home folder (since 0.1.77): `rm` of it, of a folder above it or of everything at its
   top (`rm -rf ~`, `"$HOME"`, `"${HOME:?}"/*`, its path, `~/..`, `/`, `/*`, `cd ~ && rm -rf *`),
-  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. Since 0.1.82 it is read by
+  `find` of it with `-delete`, or Python's `rmtree` of it in `-c` code. Since 0.1.83 it is read by
   the names the shell and macOS find it by: `~USER` in any case, a relative name (`~/../<you>`,
   `"$HOME/../<you>"`, a `cd` then a relative name), `$PWD`, `$(pwd)` or `$OLDPWD`, the directory
   stack (`~+`, `~-`, `~1`; an entry the line didn't put there taken for it), `${HOME…}` made
@@ -2368,22 +2369,23 @@ Code's, Codex's, Copilot's) or of one it names by no service or label (`security
 find-generic-password -a <login> -w`), and the files that keep credentials as text
 (`.git-credentials`, `.netrc`, gh's `hosts.yml` and its folder, Codex's `auth.json`, Claude Code's
 sign-in file). Those files are caught as the line names them: a word that names one, with its folder
-for gh's, Codex's and Claude Code's, whatever it is given to (`cat`, a redirection such as `cat <
-~/.codex/auth.json`, an option such as curl's `-F f=@$HOME/…`, a script's text), braces and patterns
-written out (`hosts.{yml,yaml}`, `~/.config/gh/*`; since 0.1.82 not a regex where the check knows it
-for one: `grep`'s or `rg`'s pattern (`grep -E "(a|b).*c"`), a `sed` or `awk` script's, the first
-argument of Python's `re` calls, JavaScript's between slashes, in quotes, a heredoc or a script the
-line writes, or a variable only so used; nor a word whose `*` would have to match a leading dot,
-given to a program it knows: `cat src/*/*`, `for f in src/*/*`. Since 0.1.83, where the folder the
-line runs in is known, and plainly neither your home folder, one above it nor a dot folder in it, a
-regex looked for in all of it runs too (`grep -rE '(a|b).*' .`, `rg`), as do git's own patterns
-(`git add src/*/*`) and the folder's dot names (`ls -d .*`, `find . -name '.*'`), those last only in
-a line of plain commands that only list, read, copy, move or delete, with no variable, substitution,
-`xargs` or `-exec`, and no link there that leads home. All else stays refused, for example after a
-`cd` it can't follow, with an option it doesn't know or for a script it can't read); a path from your home folder (`~`, `$HOME`,
-`${HOME}`), or a `cd` (`pushd`, `builtin cd`) there and a relative name; a folder that holds one, up
-to your home folder, read whole (`grep -r`, `rg`, `git grep --no-index`, `find … -exec` or `find`
-piped to `xargs`, `cpio` or `pax`, an archive such as `tar`, `zip` or `pax -w`, a recursive copy).
+for gh's, Codex's and Claude Code's, whatever it is given to (`cat`, a redirection such as
+`cat < ~/.codex/auth.json`, an option such as curl's `-F f=@$HOME/…`, a script's text), braces and
+patterns written out (`hosts.{yml,yaml}`, `~/.config/gh/*`; since 0.1.82 not a regex where the check
+knows it for one: `grep`'s or `rg`'s pattern (`grep -E "(a|b).*c"`), a `sed` or `awk` script's, the
+first argument of Python's `re` calls, JavaScript's between slashes, in quotes, a heredoc or a
+script the line writes, or a variable only so used; nor a word whose `*` would have to match a
+leading dot, given to a program it knows: `cat src/*/*`, `for f in src/*/*`. Since 0.1.83, where the
+folder the line runs in is known, and plainly neither your home folder, one above it nor a dot
+folder in it, a regex looked for in all of it runs too (`grep -rE '(a|b).*' .`, `rg`), as do git's
+own patterns (`git add src/*/*`) and the folder's dot names (`ls -d .*`, `find . -name '.*'`), those
+last only in a line of plain commands that only list, read, copy, move or delete, with no variable,
+substitution, `xargs` or `-exec`, and no link there that leads home. All else stays refused, for
+example after a `cd` it can't follow, with an option it doesn't know or for a script it can't read);
+a path from your home folder (`~`, `$HOME`, `${HOME}`), or a `cd` (`pushd`, `builtin cd`) there and
+a relative name; a folder that holds one, up to your home folder, read whole (`grep -r`, `rg`,
+`git grep --no-index`, `find … -exec` or `find` piped to `xargs`, `cpio` or `pax`, an archive such
+as `tar`, `zip` or `pax -w`, a recursive copy).
 So is printing the environment (`env` or `printenv` alone, behind `nice`, `nohup`, `sudo`, `timeout`
 and the like too, `printenv` of a token's name, `export -p`, `set`, `ps` showing processes'
 environments with `-E` or BSD's `e`, Linux's `/proc/<pid>/environ`, by a pattern too, macOS's
@@ -2395,15 +2397,15 @@ variables named whole runs, the whole line `env | grep '^PATH='` or
 `printenv | grep -E '^(PATH|HOME)='` (`grep` anchored to the names, with no `-v` or context lines;
 `| sort`, `| head` around it), when no name is a token's: grep matches values too, so any other
 pattern may print one (`env | grep ghp_`); so does a token's variable only tested for being set
-(`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line that doesn't trace (`set -x`).
-Since 0.1.83 so does one another names (`[ -n "${!v}" ]`, `${!v:+set}`), and, anywhere in a line, the
+(`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line that doesn't trace (`set -x`). Since
+0.1.83 so does one another names (`[ -n "${!v}" ]`, `${!v:+set}`), and, anywhere in a line, the
 environment's names without their values: `env` piped to a `grep` for lines that start with a name
 and its `=` (`'^(OPENAI|GEMINI)[A-Z_]*='`), with `-o`, `-c` or `-q`, or cut at the `=` right after
-(`| cut -d= -f1`, `| sed 's/=.*/=<set>/'`). `env | grep -i proxy` stays refused: a proxy's address may
-hold a password, and the pattern may match another variable's value. A
-token can't be taken back once it is in a conversation, so no card or yes lifts this. It is a check
-on the text of the worker's commands, not a wall: a worker runs as your account and can read what
-you can, and a way to print a credential the check doesn't know runs. Chief of Staff puts no token
+(`| cut -d= -f1`, `| sed 's/=.*/=<set>/'`). `env | grep -i proxy` stays refused: a proxy's address
+may hold a password, and the pattern may match another variable's value. A token can't be taken back
+once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
+worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
+print a credential the check doesn't know runs. Chief of Staff puts no token
 in a worker's environment (gh and git sign in as gh is signed in), and keeps the GitHub and Slack
 tokens of the environment it started with out of the environment of every worker's commands, on any
 agent, sandboxed or not: `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN`,
@@ -2432,31 +2434,32 @@ a repository the same line clones.
 **A line the check can't read runs where it names nothing the floor holds, and waits on a card where
 it does** (since 0.1.83; refused before, to be written plainly): a command's name the line makes
 that it can't work out, code fed to a shell, git configuration that runs a command, gh or git copied
-or renamed or under a name it can't be sure of, a line too long to read in time (over 500,000
-characters) or nested too deep, and the like. That is where it names the action itself, such as
-`gh repo delete`, `npm publish`, a push to `main` or `rm -rf ~`, wherever it stands as code or as
-text a shell may run: what `echo`, `printf` or a heredoc gives, a variable's value, a program's
-code, the line's values put in and its escapes and base64 read as far as it can. The card shows the
-line and counts as the strictest of what it names, so Autopilot allows it only where it may allow
-all of that. A line that names printing your credentials (`gh auth token`) is refused, with no card.
-A bare word such as push, token or gh, a file's name, a commit's or a PR's message, or what a search
-looks for names nothing. A git setting that runs a command in your own configuration
-(`git config --global`) waits for your OK. A push whose branch the command doesn't say plainly
-(`git push origin "$BRANCH"`) and a GraphQL query read from a file, a variable or `--input` wait for
-your OK on a card showing the line. A command named by what the line makes is read as the command it
-makes, as far as the line's own words say it (since 0.1.83): a variable however the line sets it
-(`C='npm publish'; $C`, `printf -v`, `+=`, an array, `${X:-…}`, a loop's), a positional word
-(`"$@"`), what `read` takes from the line's own text (`read C <<< npm; $C publish`), and what a
-substitution prints where that is `echo`, `printf`, a heredoc or a lookup
-(`PY=$(which python3); $PY -m pytest` as `python3 -m pytest`; `C=$(echo gh auth token); $C` as
-`gh auth token`). A name from outside the line, such as one an earlier line or the environment set
-(`$PKG install`, `$NPM publish`), runs, unless it is given the home folder to delete
-(`$C -rf ~`: your OK on a card). Since 0.1.82 the floor finds code fed to a shell in the
-forms *Ask first* reads (below: a shell given its input by `eval`, `-c`, a trap or a substitution,
-in a group or a function, after `exec`, through a descriptor's path spelled otherwise, `| eval sh`,
-`{ exec < <(…); sh; }`, `bash < /DEV/fd/3`), and takes code `eval`, a trap or a shell's `-c` runs
-whose command a substitution or a variable makes for code it can't read, but for what one `echo` or
-`printf` prints, read as that code, and a setup generator's (`eval "$(ssh-agent -s)"`,
+or renamed or under a name it can't be sure of, a `gh api` value not in quotes that may hold an
+option (`gh api repos/o/r/issues/$n`, but where the line shows it is one plain word or an id GitHub
+gave), a line too long to read in time (over 500,000 characters) or nested too deep, and the like.
+That is where it names the action itself, such as `gh repo delete`, `npm publish`, a push to `main`
+or `rm -rf ~`, wherever it stands as code or as text a shell may run: what `echo`, `printf` or a
+heredoc gives, a variable's value, a program's code, the line's values put in and its escapes and
+base64 read as far as it can. The card shows the line and counts as the strictest of what it names,
+so Autopilot allows it only where it may allow all of that. A line that names printing your
+credentials (`gh auth token`) is refused, with no card. A bare word such as push, token or gh, a
+file's name, a commit's or a PR's message, or what a search looks for names nothing. A git setting
+that runs a command in your own configuration (`git config --global`) waits for your OK. A push
+whose branch the command doesn't say plainly (`git push origin "$BRANCH"`) and a GraphQL query read
+from a file, a variable or `--input` wait for your OK on a card showing the line. A command named by
+what the line makes is read as the command it makes, as far as the line's own words say it (since
+0.1.83): a variable however the line sets it (`C='npm publish'; $C`, `printf -v`, `+=`, an array,
+`${X:-…}`, a loop's), a positional word (`"$@"`), what `read` takes from the line's own text
+(`read C <<< npm; $C publish`), and what a substitution prints where that is `echo`, `printf`, a
+heredoc or a lookup (`PY=$(which python3); $PY -m pytest` as `python3 -m pytest`;
+`C=$(echo gh auth token); $C` as `gh auth token`). A name from outside the line, such as one an
+earlier line or the environment set (`$PKG install`, `$NPM publish`), runs, unless it is given the
+home folder to delete (`$C -rf ~`: your OK on a card). Since 0.1.83 the floor finds code fed to a
+shell in the forms *Ask first* reads (below: a shell given its input by `eval`, `-c`, a trap or a
+substitution, in a group or a function, after `exec`, through a descriptor's path spelled otherwise,
+`| eval sh`, `{ exec < <(…); sh; }`, `bash < /DEV/fd/3`), and takes code `eval`, a trap or a shell's
+`-c` runs whose command a substitution or a variable makes for code it can't read, but for what one
+`echo` or `printf` prints, read as that code, and a setup generator's (`eval "$(ssh-agent -s)"`,
 `eval "$(brew shellenv)"`) or a plain file's output, run as a script's; a line that feeds a shell
 code it can't read is judged by what it names, as above. Code fed to a shell in a way the floor
 doesn't see may still run whatever the line names, a known limit, such as a script a shell runs from
@@ -2527,12 +2530,12 @@ or as another user (`sudo`, `sudoedit`, `doas`, `pkexec`, `su`, `run0`, `dzdo`, 
 `xargs`, as the word right after `find -exec`, in the script a shell it knows is given with `-c`
 (`bash -lc '…'`), in what `eval`, a trap or a substitution runs, or in code a shell is fed that it
 reads as a line of its own (a here-string, a heredoc, what one `echo` or `printf` pipes into it,
-`eval sh` too since 0.1.82, `<(…)` of one, `at`'s or `parallel`'s input). So does code fed to a
+`eval sh` too since 0.1.83, `<(…)` of one, `at`'s or `parallel`'s input). So does code fed to a
 shell that it can't read, in the forms listed there, which may run `sudo`, its card saying so: from
 a file, a variable or another program (`cat s.sh | sh`, `bash <<< "$CMD"`,
 `source <(npm completion)`), what the line writes into `>(…)` or to a coprocess (`> >(true; sh)`,
 `coproc ( sh )`), what a pipe into a subshell, a group, a compound command or a function, past
-`time` too, gives a shell further in (`| (cd /; sh)`, `| if …; then sh; fi`), and since 0.1.82 the
+`time` too, gives a shell further in (`| (cd /; sh)`, `| if …; then sh; fi`), and since 0.1.83 the
 code a command given that input runs in place (`| eval sh`, `> >(true; eval sh)`, `| sh -c sh`,
 `| echo "$(sh)"`), what `exec` gives a shell after it, in a group or `eval`'s code too
 (`{ exec < s.sh; sh; }`), what a group or a loop is given after it (`{ sh; } <<< "$C"`), a
@@ -2590,7 +2593,7 @@ an address. It reads the commands the line runs, and since 0.1.81 what they laun
   (past `--`), a substitution, and code a shell is fed (a heredoc, `<<<`, a pipe from `echo` or
   `printf`, `<(…)`, or a heredoc or here-string `source` or `.` reads through `/dev/stdin` or
   another file descriptor; code fed so that the check can't read, `cat s.sh | sh`, asks, and so do
-  the other forms *Ask first* reads, such as `| eval sh` since 0.1.82; other ways, such as
+  the other forms *Ask first* reads, such as `| eval sh` since 0.1.83; other ways, such as
   `xargs sh -c`, are known limits);
 - what starts a command later: `tmux`'s commands that run or type one (another, such as
   `set-hook`, `source-file` or `set-option`, asks), `screen` (a file of its commands, `-c`,

@@ -1117,7 +1117,7 @@ LINE_SHAPES = {
         "echo " + repeated("\u017fudo \ufb01nd \u00dfh ", n - 5)
     ),
     "a line of finds spelled with a ligature": lambda n: repeated("\ufb01nd . -name x; ", n),
-    # (0.1.82, QA's E-4r2 and H-1 on 0.1.81 RC5, their class: code a shell is given by eval, a
+    # (0.1.83, QA's E-4r2 and H-1 on 0.1.81 RC5, their class: code a shell is given by eval, a
     # shell's `-c`, a group or what `exec` gave it, read with the input of what runs it; a
     # descriptor's path however spelled; eval's code a substitution makes; the home folder by
     # its other names, the folders a line's `cd` and `pushd` took it to, its variables' values.)

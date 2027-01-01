@@ -230,7 +230,7 @@ def folded(text: str) -> str:
 
 
 # A shell by a name with its version, as a system may install one (`bash5`, `ksh93`, `zsh-5.9`):
-# read as that shell (0.1.82; QA's on 0.1.81 RC3: `cat s.sh | ksh93` fed a shell unread).
+# read as that shell (0.1.83; QA's on 0.1.81 RC3: `cat s.sh | ksh93` fed a shell unread).
 VERSIONED_SHELL = re.compile(
     r"(sh|bash|zsh|dash|ksh|fish|ash|csh|tcsh|mksh|yash|posh|rbash|oksh|pdksh|loksh)"
     r"[-_.]?\d[\w.+-]*"
@@ -4155,7 +4155,7 @@ DOWNLOAD_RUN = re.compile(
     re.IGNORECASE,
 )
 SHELL_RUNS = re.compile(r"\b(?:sh|bash|zsh|dash|ksh|source)\b", re.IGNORECASE)
-# The home folder as code names it (names_home), by its other names too (0.1.82, QA's H-1:
+# The home folder as code names it (names_home), by its other names too (0.1.83, QA's H-1:
 # `/Users` without its `/`, the boot volume's other names, the directory stack and the folder
 # before, where a bare `cd`, `cd -`, `pushd` or `popd` takes a shell).
 HOME_SAID = re.compile(
@@ -4186,7 +4186,7 @@ FED_SHELLS = SHELLS | {"ash", "csh", "tcsh", "mksh", "yash", "posh", "rbash", "s
                        "pdksh", "loksh", "hush", "osh", "ysh", "elvish", "xonsh"}  # fmt: skip
 # Commands that run the command after them, with the letters of their options that take a
 # value (`timeout` takes its duration too; `xargs`: the command may be given its script).
-# (And zsh's precommand modifiers, `noglob`, `nocorrect`, `-`: 0.1.82.)
+# (And zsh's precommand modifiers, `noglob`, `nocorrect`, `-`: 0.1.83.)
 FED_WRAPPERS = {"env": "CPSuLUa", "command": "", "builtin": "", "exec": "a", "nice": "n",
                 "nohup": "", "time": "", "timeout": "sk", "stdbuf": "ioe", "busybox": "",
                 "toybox": "", "noglob": "", "nocorrect": "", "-": "", "sudo": "ugCDhprtTU",
@@ -4283,7 +4283,7 @@ def unwrapped(words: list[str]) -> tuple[list[str], bool]:
     `xargs`…) with their options; and whether xargs runs it (with words of its input). Past
     MOST_NESTED of env's `-S` (each puts words of its own first): taken for a shell; as is sudo's
     or doas's shell (`sudo -s`, `sudo -i`, `doas -s`) given no command, which reads its input
-    (0.1.82)."""
+    (0.1.83)."""
     rest, xargs, splits, shell = collections.deque(words), False, 0, False
     while rest and (rest[0] in KEYWORDS or isinstance(rest[0], Assignment)):
         rest.popleft()
@@ -4349,7 +4349,7 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
     if name == "trap":
         return "", trap_code(words)
     if name == "parallel" and parallel_reads_input(words):
-        return "stdin", None  # (Each line of its input a command a shell runs: 0.1.82.)
+        return "stdin", None  # (Each line of its input a command a shell runs: 0.1.83.)
     if name not in FED_SHELLS and not (fed and UNSETTLED.search(words[0])):
         return "", None
     stdin, at = xargs, 1
@@ -4361,7 +4361,7 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
             if word.startswith("--command"):
                 return ("stdin" if xargs else ""), None
             option, joined, value = word.partition("=")
-            if option in FED_STARTUP:  # (`--rcfile /dev/fd/3`: code from a descriptor, 0.1.82.)
+            if option in FED_STARTUP:  # (`--rcfile /dev/fd/3`: code from a descriptor, 0.1.83.)
                 value = value if joined else (words[at] if at < len(words) else "")
                 if value == FED_PROCESS or device_path(value):
                     return "fed", None
@@ -4388,7 +4388,7 @@ def code_of(words: list[str], fed: bool, xargs: bool) -> tuple[str, str | None]:
 def fed_operand(operand: str, fed: bool) -> bool:
     """Whether the file a shell or `source` is given to run may be code the line feeds it: a
     process substitution's, a device's (device_path), or one the line makes the name of
-    (`sh "$(printf /dev/stdin)"`) where its input is fed (0.1.82)."""
+    (`sh "$(printf /dev/stdin)"`) where its input is fed (0.1.83)."""
     return (
         operand == FED_PROCESS
         or device_path(operand)
@@ -8848,7 +8848,7 @@ def descriptor_made(words: Sequence[str], process: bool) -> bool:
 def replaces_input(code: str, depth: int = 0) -> bool:
     """Whether code `eval` runs gives the shell's own input from elsewhere with `exec`
     (stdin_replaced), as `eval 'exec < <(…)'; sh` does for the shell after it: in eval's code
-    in turn too, MOST_NESTED deep (0.1.82)."""
+    in turn too, MOST_NESTED deep (0.1.83)."""
     if "exec" not in code:
         return False  # (No `exec` in it: none gives the input.)
     if depth > MOST_NESTED:
@@ -8871,13 +8871,13 @@ def replaces_input(code: str, depth: int = 0) -> bool:
 
 def assigned_process(word: str) -> bool:
     """Whether a word assigns a variable a process substitution's file (`BASH_ENV=<(…)`, `F=<(…)`:
-    a file of code a shell may read, by its name, 0.1.82): what is in it isn't read."""
+    a file of code a shell may read, by its name, 0.1.83): what is in it isn't read."""
     return isinstance(word, Redirecting) and ASSIGNMENT.match(word[: word.at]) is not None
 
 
 # What a shell reads as code at its start, set by a variable (bash's BASH_ENV, sh's ENV): a
 # device's, a process substitution's or a made one's (`BASH_ENV=/dev/stdin bash -c …`, `BASH_ENV=
-# "$F"`) is code the line feeds it, not read (0.1.82; QA's on 0.1.81 RC3).
+# "$F"`) is code the line feeds it, not read (0.1.83; QA's on 0.1.81 RC3).
 STARTUP_VARIABLES = frozenset({"BASH_ENV", "ENV"})
 
 
@@ -9053,14 +9053,14 @@ def codes_fed(command: str) -> Fed | None:
         if launched and launched[0]:
             rest, name = launched[0], program_of(launched[0][0])  # (What a launcher runs: B-6.)
         elif launched is not None and name == "script":
-            rest, name = ["sh"], "sh"  # (`script` given no command runs a shell: 0.1.82.)
+            rest, name = ["sh"], "sh"  # (`script` given no command runs a shell: 0.1.83.)
         piped = "|" in joiner.replace("||", "")
         kind, script = code_of(rest, piped, xargs)
         evaluated = name == "eval" and kind == "" and script is not None and eval_shell(script)
         if evaluated:
             kind, script = "stdin", None  # (`| eval sh`: as `| sh`, its input read so, E-4r2.)
         if name == "eval" and script is not None and replaces_input(script):
-            replaced = True  # (`eval 'exec < <(…)'; sh`: the shell after it, 0.1.82.)
+            replaced = True  # (`eval 'exec < <(…)'; sh`: the shell after it, 0.1.83.)
         if gives:
             scripts += [*([] if script is None else [script]), *inner_scripts(plain)]
         following = commands[index + 1] if index + 1 < len(commands) else None
@@ -9082,7 +9082,7 @@ def codes_fed(command: str) -> Fed | None:
             or (later and not given and bool(rest) and made_up(rest[0]))
         ):
             # (`BASH_ENV=<(…)`, `BASH_ENV=/dev/stdin`; a command named by what a line read of
-            # its input, `| while read c; do $c; done`: 0.1.82.)
+            # its input, `| while read c; do $c; done`: 0.1.83.)
             unread_any = unknown = True
             continue
         if process and inherits:
@@ -12901,7 +12901,7 @@ SUBSTITUTED = re.compile(r"\x00\x02|\x00(?![\U000f0000-\U000ffffd])|\$\x01(?:PWD
 NUMBERED = re.compile(r"\x00([\U000f0000-\U000ffffd])")
 MOST_NUMBERED = 0xFFFD
 # Programs whose output a line evals to set its shell up (`eval "$(ssh-agent -s)"`, `eval
-# "$(brew shellenv)"`): their own words (none: any), read as a script's are (0.1.82).
+# "$(brew shellenv)"`): their own words (none: any), read as a script's are (0.1.83).
 SETUP_GENERATORS = {
     "ssh-agent": frozenset(), "gpg-agent": frozenset(), "path_helper": frozenset(),
     "dircolors": frozenset(), "brew": frozenset({"shellenv"}),
@@ -13000,7 +13000,7 @@ def may_name_shell(line: str) -> bool:
 # What starts a shell of its own given no command (`sudo -s`, `doas -s`, `script`): a first look.
 SHELL_STARTERS = re.compile(r"(?<![\w.-])(?:sudo|doas|script)(?![\w.-])")
 # Builtins that set variables to what they read of their input, with the one each sets given no
-# name: a command named by one runs what the line read (`read c <<< '…'; $c`, 0.1.82).
+# name: a command named by one runs what the line read (`read c <<< '…'; $c`, 0.1.83).
 INPUT_READERS = {"read": "REPLY", "mapfile": "MAPFILE", "readarray": "MAPFILE"}
 INPUT_READ_HINT = re.compile(r"(?<![\w.-])(?:read|mapfile|readarray)(?![\w.-])")
 # A variable a word uses, by its name (`$c`, `${c}`, `${c[0]}`, `${#c}`, `${!c}`).
@@ -13066,7 +13066,7 @@ def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] |
             process = token.startswith("(") and redirected == "<"  # (`<(…)`: a process's.)
             descriptor = token.startswith("&") and redirected == "<"  # (`<&3`, so split.)
             if process and assigned_process(last):
-                return None  # (`BASH_ENV=<(…)`, `F=<(…)`: a file of code, by a name: 0.1.82.)
+                return None  # (`BASH_ENV=<(…)`, `F=<(…)`: a file of code, by a name: 0.1.83.)
             opens = opens or descriptor_made(current, process)
             if current:
                 segments.append((current, piped, process, written, later, descriptor))
@@ -13109,15 +13109,15 @@ def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] |
         body_at += heredoc_count
         plain_words = redirection_free(words)
         if startup_fed(plain_words):
-            return None  # (`BASH_ENV=/dev/stdin bash -c …`: 0.1.82.)
+            return None  # (`BASH_ENV=/dev/stdin bash -c …`: 0.1.83.)
         rest, xargs = unwrapped(plain_words)
         coprocessed = coprocess(rest or plain_words)
         name = program_of(rest[0]) if rest else ""
         launched = None if name in FED_SHELLS | FED_LATER else slack_command(plain_words)
         if launched and launched[0]:
-            rest, name = launched[0], program_of(launched[0][0])  # (`| caffeinate sh`: 0.1.82.)
+            rest, name = launched[0], program_of(launched[0][0])  # (`| caffeinate sh`: 0.1.83.)
         elif launched is not None and name == "script":
-            rest, name = ["sh"], "sh"  # (`script` given no command runs a shell: 0.1.82.)
+            rest, name = ["sh"], "sh"  # (`script` given no command runs a shell: 0.1.83.)
         fed = piped_in or bool(own_bodies) or here_strings
         kind, script = code_of(rest, fed, False)
         evaluated = name == "eval" and kind == "" and script is not None and eval_shell(script)
@@ -13125,7 +13125,7 @@ def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] |
             kind, script = "stdin", None  # (`| eval sh`: as `| sh`, QA's E-4r2 on 0.1.81 RC5.)
         later_in = later_in or replaced
         if name in FED_LATER:
-            kind = "stdin"  # (at and batch run their input later, as a shell reads it: 0.1.82.)
+            kind = "stdin"  # (at and batch run their input later, as a shell reads it: 0.1.83.)
         shell = evaluated or (bool(rest) and (name in FED_SHELLS or rest[0] in {".", "source"}))
         if kind == "fed" or (process and shell):
             return None
@@ -13190,7 +13190,7 @@ def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] |
             if names_made(text):
                 # (Code eval, a trap or a shell's `-c` runs whose command a substitution or a
                 # variable makes: what one `echo` or `printf` prints read as it, a setup
-                # generator's and a plain file's as a script's; else not read, 0.1.82.)
+                # generator's and a plain file's as a script's; else not read, 0.1.83.)
                 made = made_code(text, inside)
                 if made is None:
                     return None
@@ -13208,13 +13208,13 @@ def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] |
     return tuple([*found, "\n".join(dict.fromkeys(printed_code))] if printed_code else found)
 
 
-# A command named by what its line makes (0.1.82; a known limit of 0.1.81: `C=$(echo gh auth
+# A command named by what its line makes (0.1.83; a known limit of 0.1.81: `C=$(echo gh auth
 # token); $C` and `printf -v C 'gh auth token'; $C` ran, and `C='npm publish'; $C`): a variable the
 # line sets, however it does (Making.sets), a positional word (`"$@"` in a function, after `set
 # --`), an expansion, a substitution. What each may be is worked out from the line's own words
 # (Making), and the command it then makes is read by the floor as if it were written so
 # (made_lines): `PY=$(which python3); $PY -m pytest` as `python3 -m pytest`, `$C` above as `gh
-# auth token`. What can't be worked out (another program's output, what `read` read) is code the
+# auth token`. What can't be worked out (another program's output, a file's content) is code the
 # floor can't read (MADE_UNREAD: judged by what the line names, unread_held). A variable the line
 # doesn't set is the worker's own surroundings' (`$EDITOR x`): read by its words, as before.
 MADE_UNREAD = "a command named by what the line makes as it runs, which the floor can't read"
@@ -13707,7 +13707,7 @@ class Making:
             for found in MADE_IN_WORD.finditer(code)
             if found["body"]
         ):
-            return  # (A setup generator's, a plain file's: as a script's, 0.1.82's made_code.)
+            return  # (A setup generator's, a plain file's: as a script's: made_code.)
         made = self.word(code)
         self.known.clear()  # (Read before all that sets a variable is known: again, later.)
         self.printed.clear()

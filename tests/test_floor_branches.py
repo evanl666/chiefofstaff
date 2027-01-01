@@ -1279,10 +1279,10 @@ def test_git_a_variable_holds_is_read_as_git(tmp_path, command):
 def test_code_eval_runs_whose_command_a_variable_makes_runs_where_it_names_nothing_held(
     tmp_path, command
 ):
-    """0.1.82 refused eval's code whose command a variable makes, in a line naming git's
-    configuration (the line may set the variable otherwise before it runs: `read`, `printf -v`, a
-    file it sources). 0.1.83, the owner's decision: it runs, and waits where what the variable may
-    hold names an action the floor holds."""
+    """Code eval runs whose command a variable makes (the line may set the variable otherwise
+    before it runs: `read`, `printf -v`, a file it sources) is code the floor can't read: it runs,
+    and waits where what the variable may hold names an action the floor holds (0.1.83, the owner's
+    decision)."""
     tree, own = teammate_repo(tmp_path)
     assert floor(tree, own, command) is None, command
     held = command.replace("commit -q", "push origin :teammate/feature", 1)

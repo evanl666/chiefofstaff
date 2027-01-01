@@ -2,7 +2,7 @@
 in time, CI's full-size job) answer as they did, line for line: line_parts, gated_parts and
 floor_denial (its words, its parts, what it would ask GitHub) against a copy of chiefofstaff.policy
 with RC4's readers in place (floor_reference.py; gated_parts and fed_scripts its own, as RC4-1 and
-0.1.82 made them), over QA's lines and random ones of every construct the readers know: quotes,
+0.1.83 made them), over QA's lines and random ones of every construct the readers know: quotes,
 escapes, substitutions, subshells, groups, heredocs, comments, the joiners, words that need the OK
 anywhere, and stretches long enough to be read once (policy.STRETCH_FROM) or a line long enough to
 read its parts past a `cd`."""

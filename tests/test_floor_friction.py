@@ -1,8 +1,10 @@
 # ruff: noqa: E501 (each line as a worker writes it.)
 """0.1.83: everyday lines the floor refused with no card, read more closely (the friction lane):
 `gh api` given an id not in quotes, git's settings given by variables, and the environment's names
-alone. Each runs only where reading the line proves it harmless; the lines beside them, which differ
-in the part that matters, stay refused. Nothing here is run: the floor is asked."""
+alone. Each runs where reading the line proves it harmless. Of the lines beside them, which differ
+in the part that matters, those of the environment stay refused; those of gh and git the floor can't
+read, so what they name decides (the owner's decision for 0.1.83, test_policy's CANT_READ: refused
+in this lane's first draft). Nothing here is run: the floor is asked."""
 
 from types import SimpleNamespace
 
@@ -282,17 +284,53 @@ def test_a_line_read_to_be_harmless_runs(command):
     assert said(command) is None
 
 
-@pytest.mark.parametrize("command", [*GH_HELD, *GIT_HELD, *ENV_HELD])
+@pytest.mark.parametrize("command", ENV_HELD)
 def test_the_line_beside_it_stays_refused(command):
     assert said(command) is not None
+
+
+@pytest.mark.parametrize("command", [*GH_HELD, *GIT_HELD])
+def test_the_line_beside_it_is_one_the_floor_cant_read(command, monkeypatch):
+    """Not taken for harmless: held, or judged by what it names (unread_held)."""
+    judged = []
+    read = policy.unread_held
+
+    def unread_held(line, *args):
+        judged.append(line)
+        return read(line, *args)
+
+    monkeypatch.setattr(policy, "unread_held", unread_held)
+    assert said(command) is not None or judged == [command]
+
+
+# A line the floor can't read beside a regex it reads as one: what stands in the line was read with
+# all of it (unread_held); a pattern its values make is not.
+@pytest.mark.parametrize(
+    ("command", "runs"),
+    [
+        ("./gen.sh | sh; grep -rE '(a|b).*' .", True),
+        (r"./gen.sh | sh; sed 's/.*\///' paths.txt", True),
+        ("$X build; P='.*'; grep \"$P\" notes.txt", True),
+        ("./gen.sh | sh; cat ~/.n*", False),
+        ("./gen.sh | sh; F='~/.n*'; eval \"cat $F\"", False),
+        ("$X; F=.netrc; cat ~/$F", False),
+    ],
+)
+def test_an_unread_lines_regexes_name_no_credentials(command, runs):
+    found = said(command)
+    assert found is None if runs else not isinstance(found, policy.Gated) and found, command
+
+
+@pytest.mark.parametrize("command", [line for line in GH_HELD if "-X DELETE" in line])
+def test_a_write_a_lines_own_value_hides_waits(command):
+    """Where gh written plainly would (a webhook's deletion; a run's is ordinary work)."""
+    line = command.replace("actions/runs/", "hooks/")
+    assert isinstance(said(line), policy.Gated), line
 
 
 def test_a_refusal_names_what_it_is_for_and_a_way_that_runs():
     """The owner and the worker see which part of the line it is, by no more than a pattern or a
     variable's name."""
-    line = "gh api repos/o/r/actions/jobs/$job/logs"
-    assert "`$job`, not in quotes" in said(line)
-    assert said('gh api "repos/o/r/actions/jobs/$job/logs"') is None
     line = "cat ~/acme-plans/.n*"
     assert "the pattern `.n*`" in said(line) and "acme" not in said(line)
     assert "the pattern" not in said("cat ~/.netrc")
