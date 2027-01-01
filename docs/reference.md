@@ -2342,7 +2342,10 @@ This tier, what waits for your OK, is:
   run in a folder another command gives it, another host);
 - what deletes or rewrites: a repository, a release, a tag, an issue, a label (`gh label delete`,
   GitHub's MCP server's `label_write`), a branch that isn't its own (force-push, `--delete`,
-  `:branch`, `--prune`, `--mirror`, push options; a branch or a tag deleted in a repository its
+  `:branch`, `--prune`, `--mirror`, push options, each by any start of its name git takes
+  (`--del`, `--mir`), or as git's configuration adds them: `remote.<name>.mirror`, a
+  `remote.<name>.push` with `+` or nothing before its `:`, `push.pushOption`; a branch or a tag
+  deleted in a repository its
   tasks created, on github.com, by a push or `gh api`, runs at once), another's PR's branch
   (`gh pr close --delete-branch`; a merge's `--delete-branch` runs at once, its commits being
   merged), a push to the default branch of a repository its tasks didn't create (`main`/`master`), a

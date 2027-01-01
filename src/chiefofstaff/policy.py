@@ -31,7 +31,7 @@ import time
 import unicodedata
 import warnings
 from collections.abc import Callable, Iterable, Iterator, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -101,9 +101,10 @@ SEPARATORS = ";&|()`\n"
 FLOOR_FORCE = re.compile(r"\b(?i:git)\s+push\b[^;&|\n]*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)")
 FLOOR_DEFAULT = re.compile(r"\b(?i:git)\s+push\b[^;&|\n]*[\s:](main|master)(\s|$)")
 # A push's words that delete or prune branches, mirror, or hand push options (Push.rewrites).
+# (The options by any start git takes: `--del`, `--mir`, `--pru`, `--pus`.)
 FLOOR_REWRITE = re.compile(
-    r"\b(?i:git)\s+push\b[^;&|\n]*(\s--delete\b|\s-[a-z]*d[a-z]*\b|\s\+?:[^\s:]|\s--prune\b"
-    r"|\s--mirror\b|\s-[a-z]*o|\s--push-option)"
+    r"\b(?i:git)\s+push\b[^;&|\n]*(\s--de[a-z]*\b|\s-[a-z]*d[a-z]*\b|\s\+?:[^\s:]|\s--pru[a-z]*\b"
+    r"|\s--m[a-z]*\b|\s-[a-z]*o|\s--pu)"
 )
 GIT_PUSH_WORDS = re.compile(r"\b(?i:git)\s+push\b")
 FLOOR_ENDS = re.compile(r"[;&|\n]")
@@ -261,6 +262,131 @@ def git_named(word: str) -> str:
     0.1.81 RC4, its class)."""
     name = folded(word)
     return word if name == word or name in GIT_COMMANDS else name
+
+
+# 0.1.83: git takes any start of a long option that is only one of its command's (parse-options:
+# `git push --mir`, `--force-w`, `--del`; `git config --uns`), so each is read by its whole name
+# (git_full). A start of several git refuses, naming them, but for a git that has fewer of them:
+# read as the first here, so each command's are in the order of what they may do (what reads, or
+# does nothing, last). Of the commands the checks read by their options, as git 2.50 has them.
+GIT_LONG = {
+    "push": (
+        "mirror delete force force-with-lease force-if-includes prune push-option all branches "
+        "tags follow-tags recurse-submodules repo receive-pack exec set-upstream no-dry-run "
+        "no-verify verify signed atomic thin progress porcelain quiet verbose ipv4 ipv6 "
+        "no-force-with-lease no-force-if-includes no-force no-mirror no-delete no-prune "
+        "no-push-option no-all no-branches no-tags no-follow-tags no-recurse-submodules no-repo "
+        "no-receive-pack no-exec no-set-upstream no-signed no-atomic no-thin no-progress "
+        "no-porcelain no-quiet no-verbose dry-run"
+    ),
+    "send-pack": (
+        "mirror force force-with-lease force-if-includes push-option all stdin receive-pack exec "
+        "remote no-dry-run signed progress thin atomic stateless-rpc helper-status verbose quiet "
+        "dry-run"
+    ),
+    "subtree": "force prefix branch onto annotate message squash rejoin no-rejoin ignore-joins "
+    "no-ignore-joins debug quiet help",
+    "config": (
+        "unset unset-all add append replace-all rename-section remove-section edit file blob "
+        "value url global system local worktree type default comment bool int bool-or-int "
+        "bool-or-str path expiry-date all regexp fixed-value null name-only show-origin "
+        "show-scope show-names includes no-includes no-type get get-all get-regexp get-urlmatch "
+        "get-color get-colorbool list"
+    ),
+    "remote": "mirror delete add push fetch tags no-tags track master auto all dry-run prune "
+    "verbose",
+    "checkout": (
+        "orphan track force detach merge conflict recurse-submodules ours theirs patch overlay "
+        "ignore-skip-worktree-bits pathspec-from-file pathspec-file-nul no-track no-overlay "
+        "overwrite-ignore no-overwrite-ignore ignore-other-worktrees no-recurse-submodules guess "
+        "no-guess progress no-progress quiet"
+    ),
+    "switch": (
+        "create force-create orphan track force discard-changes detach merge conflict "
+        "recurse-submodules no-track overwrite-ignore no-overwrite-ignore ignore-other-worktrees "
+        "no-recurse-submodules guess no-guess progress no-progress quiet"
+    ),
+    "branch": (
+        "delete move copy force set-upstream-to set-upstream unset-upstream track "
+        "edit-description create-reflog recurse-submodules no-track remotes all list show-current "
+        "contains no-contains with without merged no-merged points-at sort format column "
+        "no-column color no-color abbrev no-abbrev ignore-case omit-empty verbose quiet"
+    ),
+    "symbolic-ref": "delete short no-short recurse no-recurse quiet",
+    "worktree": "force detach orphan track no-track guess-remote no-guess-remote lock reason "
+    "checkout no-checkout quiet expire dry-run porcelain verbose",
+    "init": "template separate-git-dir bare shared object-format ref-format initial-branch quiet",
+    "clone": (
+        "config upload-pack template mirror bare recurse-submodules recursive remote-submodules "
+        "origin branch revision reference reference-if-able separate-git-dir server-option "
+        "bundle-uri depth shallow-since shallow-exclude shallow-submodules filter "
+        "also-filter-submodules jobs ref-format shared local no-hardlinks dissociate "
+        "reject-shallow no-reject-shallow no-shallow-submodules no-remote-submodules tags "
+        "no-tags single-branch no-single-branch sparse no-checkout progress quiet verbose ipv4 "
+        "ipv6"
+    ),
+    "fetch": (
+        "upload-pack force prune prune-tags multiple all append atomic set-upstream tags no-tags "
+        "recurse-submodules recurse-submodules-default no-recurse-submodules submodule-prefix "
+        "jobs prefetch keep update-head-ok depth shallow-since shallow-exclude deepen unshallow "
+        "refetch update-shallow refmap server-option negotiation-tip negotiate-only filter "
+        "auto-maintenance no-auto-maintenance auto-gc no-auto-gc show-forced-updates "
+        "no-show-forced-updates write-fetch-head no-write-fetch-head write-commit-graph "
+        "no-write-commit-graph stdin porcelain progress quiet verbose ipv4 ipv6 dry-run"
+    ),
+    "pull": (
+        "upload-pack strategy strategy-option force rebase no-rebase recurse-submodules "
+        "no-recurse-submodules squash commit no-commit edit no-edit cleanup ff no-ff ff-only "
+        "signoff gpg-sign verify no-verify verify-signatures allow-unrelated-histories autostash "
+        "no-autostash all append tags no-tags prune jobs keep depth shallow-since "
+        "shallow-exclude deepen unshallow update-shallow refmap server-option negotiation-tip "
+        "set-upstream show-forced-updates stat no-stat summary log no-log progress quiet verbose "
+        "ipv4 ipv6 dry-run"
+    ),
+    "merge": "strategy strategy-option squash commit no-commit edit no-edit message file "
+    "into-name cleanup ff no-ff ff-only verify no-verify verify-signatures signoff gpg-sign "
+    "allow-unrelated-histories autostash no-autostash rerere-autoupdate overwrite-ignore abort "
+    "quit continue stat no-stat summary log no-log progress quiet verbose",
+    "rebase": (
+        "exec onto interactive root strategy strategy-option merge apply rebase-merges "
+        "update-refs no-update-refs force-rebase keep-base fork-point no-fork-point autosquash "
+        "no-autosquash edit-todo continue skip abort quit signoff gpg-sign verify no-verify "
+        "autostash no-autostash reschedule-failed-exec no-reschedule-failed-exec empty "
+        "keep-empty no-keep-empty allow-empty-message reapply-cherry-picks "
+        "no-reapply-cherry-picks committer-date-is-author-date reset-author-date ignore-date "
+        "ignore-whitespace whitespace rerere-autoupdate show-current-patch stat no-stat ff no-ff "
+        "quiet verbose"
+    ),
+    "ls-remote": "upload-pack exec server-option heads branches tags refs get-url sort symref "
+    "exit-code quiet",
+    "archive": "output remote exec format prefix add-file add-virtual-file worktree-attributes "
+    "mtime list verbose",
+    "format-patch": "output-directory stdout",
+}
+
+
+@functools.cache
+def git_long(command: str) -> tuple[str, ...]:
+    """A git command's long options, whole (GIT_LONG)."""
+    return tuple(f"--{name}" for name in GIT_LONG.get(command, "").split())
+
+
+def git_full(words: Sequence[str]) -> list[str]:
+    """A git command and its words, each long option up to `--` by its whole name (GIT_LONG: git
+    takes any start that is only one's), with the value it is given."""
+    known = git_long(words[0]) if words else ()
+    if not known:
+        return list(words)
+    found, ended = [words[0]], False
+    for word in words[1:]:
+        ended = ended or word == "--"
+        if not ended and word[:2] == "--" and type(word) is str:
+            name, equals, value = word.partition("=")
+            if name not in known:
+                whole = next((each for each in known if each.startswith(name)), name)
+                word = f"{whole}{equals}{value}"
+        found.append(word)
+    return found
 
 
 def command_name(words: list[str]) -> tuple[str, int]:
@@ -433,6 +559,10 @@ class Push:
     remote: str | None = None
     folder: str = ""
     redirected: bool = False  # Its command line sets where remotes go (`-c url.…`, `-c remote.…`).
+    # The branches it names with no `:` (nor `+`, nor as HEAD), which git sends where a remote's
+    # push refspecs or their upstream say (`remote.<name>.push`, `push.default=upstream`:
+    # as_configured).
+    plain: frozenset[str] = frozenset()
 
     def key(self) -> tuple:
         branches = None if self.branches is None else frozenset(self.branches)
@@ -442,7 +572,7 @@ class Push:
                 self.mapped, self.mode, self.bare_check, self.alt_new, self.alt_also,
                 self.alt_unknown, self.upstreams_set, self.anonymous, self.alias,
                 self.via.key() if self.via else None, self.alias_unknown, self.remote,
-                self.folder, self.redirected)  # fmt: skip
+                self.folder, self.redirected, self.plain)  # fmt: skip
 
 
 @dataclass
@@ -1982,6 +2112,17 @@ def git_config_pushes(config: dict[str, str | None]) -> tuple[list[str], bool, b
     return refspecs, every, unknown, mode
 
 
+def mirrors(key: str, value: str | None) -> bool:
+    """Whether a setting makes a remote's pushes mirrors (`remote.<name>.mirror`): every ref
+    forced, and what this side hasn't deleted there, as `--mirror`."""
+    return bool(MIRROR_KEY.fullmatch(key)) and (value is None or value.lower() not in FALSE)
+
+
+MIRROR_KEY = re.compile(r"remote\..+\.mirror", re.IGNORECASE | re.DOTALL)
+# The settings that say what a push updates or sends, in GIT_CONFIG_PARAMETERS (not read here).
+PARAMETERS_PUSH = re.compile(r"push|mirror|remote\.|submodule|include")
+
+
 def environment_config(env: dict[str, str]) -> dict[str, str | None]:
     """git configuration given through the environment (GIT_CONFIG_COUNT and its keys and
     values; GIT_CONFIG_PARAMETERS, whose push and alias settings are not read here: not known;
@@ -1989,7 +2130,7 @@ def environment_config(env: dict[str, str]) -> dict[str, str | None]:
     read here)."""
     found: dict[str, str | None] = {}
     parameters = env.get("GIT_CONFIG_PARAMETERS", "").lower()
-    if "push" in parameters:
+    if PARAMETERS_PUSH.search(parameters):
         found["remote.?.push"] = None
     if "alias." in parameters:
         found["alias.?"] = None
@@ -2049,7 +2190,8 @@ def git_command(
     if index >= len(words):
         return None
     modifiers = bool(tally and tally.modifiers)
-    rest = [git_named(words[index]), *words[index + 1 :]]  # (Its command as git runs it.)
+    # (Its command as git runs it, its options by their whole names.)
+    rest = git_full([git_named(words[index]), *words[index + 1 :]])
     return Git(folder, config, rest, elsewhere, folder != cwd, modifiers)
 
 
@@ -2217,6 +2359,8 @@ def push_of(git: Git) -> Push | None:
     )
     refspecs, every, unknown, push.mode = git_config_pushes(git.config)
     push.unknown = unknown
+    if len(positional) <= 1 and any(mirrors(key, value) for key, value in git.config.items()):
+        push.forced = push.rewrites = push.prunes = True  # (As `--mirror`.)
     if positional and isinstance(positional[0], Splitting) and UNSETTLED.search(positional[0]):
         push.unknown = True  # A remote in a variable, unquoted: it may hold refspecs too.
     if every:
@@ -2286,6 +2430,8 @@ def read_refspecs(push: Push, words: list[str], git: Git) -> bool:
             push.unknown = True  # A variable, a glob: not known.
             continue
         branch = pushed_branch(target)
+        if ":" not in word and word[:1] != "+" and branch not in {"HEAD", "@"}:
+            push.plain |= {branch} if len(push.plain) < MOST_BRANCHES else set()
         if branch in {"HEAD", "@"}:
             heads = True
         elif push.branches is not None and (
@@ -3464,6 +3610,10 @@ def read_git(
             line.tally.pushes.append(Push(unknown=True))  # An alias that may push, from here on.
         if switches:  # An alias that switches, from here on: where to, not known.
             record_switch(git, index, line, ("unknown", ""))
+    if git.rest[:2] == ["remote", "add"] or git.rest[:1] == ["clone"]:
+        # (A remote made a mirror: `git remote add --mirror=push`, `git clone --mirror`.)
+        made = any(word.partition("=")[0] == "--mirror" for word in git.rest)
+        line.tally.config_set = line.tally.config_set or made
     removes, upstream = branches_changed(git.rest)
     line.tally.unbranched = line.tally.unbranched or removes
     line.tally.upstreams_set = line.tally.upstreams_set or upstream
@@ -3676,7 +3826,7 @@ CONFIG_CHANGES = frozenset({"--add", "--replace-all", "--unset", "--unset-all", 
 CONFIG_VALUED = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment",
                            "--value", "--url"})  # fmt: skip
 PUSH_KEYS = re.compile(
-    r"push\.default|remote\..*\.(?:push|mirror)|remote\.pushdefault"
+    r"push\.(?:default|pushoption)|remote\..*\.(?:push|mirror)|remote\.pushdefault"
     r"|branch\..*\.(?:pushremote|merge|remote)|alias\..*|include\.path|includeif\..*",
     re.DOTALL,
 )
@@ -4827,7 +4977,7 @@ def git_output(arguments: list[str], most: int) -> tuple[int, bytes] | None:
 # there runs (an alias), and the files it includes (Pushing); at most so many bytes of them (past
 # those: not known).
 PUSH_SETTINGS = (
-    r"^(push\.default|remote\..+\.(push|mirror)|branch\..+\.merge|alias\..+|include\.path"
+    r"^(push\.(default|pushoption)|remote\..+\.(push|mirror)|branch\..+\.merge|alias\..+|include\.path"
     r"|includeif\..+\.path)$"
 )
 MOST_SETTINGS = 1 << 20
@@ -4874,6 +5024,11 @@ class Pushing:
     switchers: set[str] = field(default_factory=set)
     includes: set[str] = field(default_factory=set)
     unread: bool = False
+    # By remote (as git's configuration names it): the push refspecs as they are, and those whose
+    # pushes mirror; and whether each push hands the remote options (push.pushOption).
+    sends: dict[str, list[str]] = field(default_factory=dict)
+    mirrors: set[str] = field(default_factory=set)
+    options: bool = False
 
 
 def pushing_of(entries: list[tuple[str, str | None]] | None) -> Pushing:
@@ -4893,10 +5048,14 @@ def pushing_of(entries: list[tuple[str, str | None]] | None) -> Pushing:
             pushing.mode = value if value in MODES else "?"
         elif lower.startswith("remote.") and lower.endswith(".mirror"):
             truth = "true" if value is None else value.lower()
+            pushing.mirrors |= {key[7:-7]} if mirrors(key, value) else set()
             pushing.every = pushing.every or truth in TRUE
             pushing.unknown = pushing.unknown or truth not in TRUE | FALSE
         elif lower.startswith("remote.") and lower.endswith(".push"):
             configured_refspec(pushing, value)
+            pushing.sends.setdefault(key[7:-5], []).append(value or "")
+        elif lower == "push.pushoption":
+            pushing.options = bool(value)  # (An empty one clears those before it.)
         elif lower.startswith("branch.") and lower.endswith(".merge"):
             pushing.upstreams.setdefault(key[7:-6], set()).add(pushed_branch(value or ""))
     for name, value in pushing.aliases.items():
@@ -5202,7 +5361,72 @@ def judged(command: str, cwd: str) -> list[Push]:
             found.append(push)
         elif (made := through_alias(push, command, cwd)) is not None:
             found.append(made)
-    return found
+    folders = list(dict.fromkeys(push.folder for push in found))[:MOST_FOLDERS]
+    return [
+        as_configured(push) if push.folder in folders else replace(push, unknown=True)
+        for push in found
+    ]
+
+
+def as_configured(push: Push) -> Push:
+    """A push with what its folder's configuration adds to its words (0.1.83: `git push origin`
+    with `remote.origin.push=+x` forced, and with `remote.origin.mirror` mirrored, unread): for
+    one that names no refspec, its remote's push refspecs or its mirror (forced, what it deletes,
+    every branch); for a branch it names with no `:`, where a push refspec sends that, or its
+    upstream with `push.default=upstream`; and the options each push hands the remote
+    (push.pushOption). Of the remotes it may go to (its branches' own, or the default, when it
+    names none)."""
+    if push.anonymous or not push.folder or UNSETTLED.search(push.folder) or push.remote is None:
+        return push
+    settings = settings_of(push.folder)
+    upstream = bool(push.plain) and (push.mode or settings.mode) in {"upstream", "tracking"}
+    sets = settings.sends or settings.mirrors or settings.options or upstream
+    if settings.unread or not sets:
+        return push
+    names = {push.remote}
+    if not push.remote:
+        seen = remotes_of(push.folder)
+        names = seen.bare() if seen is not None else {*settings.sends, *settings.mirrors}
+    forced, rewrites, prunes = push.forced, push.rewrites, push.prunes
+    branches = None if push.branches is None else set(push.branches)
+    if settings.options:
+        rewrites = prunes = True
+    if push.configured and names & settings.mirrors:
+        forced = rewrites = prunes = True
+        branches = None
+    for spec in itertools.chain.from_iterable(settings.sends.get(name, ()) for name in names):
+        source, has, target = spec.lstrip("+").partition(":")
+        every = spec.lstrip("+") == ":"
+        source, target = pushed_branch(source), pushed_branch(target if has else source)
+        taken = {name for name in push.plain if sent_as(source, source, name)}
+        if spec.startswith("^") or not (push.configured or taken):
+            continue
+        forced = forced or spec.startswith("+")
+        rewrites = rewrites or (bool(has) and not source and not every)
+        to = {sent_as(source, target, name) for name in taken}
+        if push.configured:
+            to.add(target)  # (A pattern's, as it is: branches not known one by one.)
+        if every or any("*" in name and matches_one(DEFAULT_BRANCHES, name) for name in to):
+            branches = None
+        elif branches is not None:
+            branches |= to
+    if upstream and branches is not None:
+        for name in push.plain:
+            branches |= settings.upstreams.get(name, set())
+    unknown = push.unknown or (upstream and push.upstreams_set)
+    return replace(push, forced=forced, rewrites=rewrites, prunes=prunes, branches=branches,
+                   unknown=unknown)  # fmt: skip
+
+
+def sent_as(source: str, target: str, name: str) -> str:
+    """Where a push refspec (its source and its target, a pattern of one `*` maybe) sends a
+    branch; "" where it takes another."""
+    before, star, after = source.partition("*")
+    if not star:
+        return target if name == source else ""
+    if not name.startswith(before) or not name.endswith(after) or len(name) < len(before + after):
+        return ""
+    return target.replace("*", name[len(before) : len(name) - len(after)], 1)
 
 
 def asks(push: Push) -> bool:
@@ -7061,7 +7285,7 @@ def checkout_git(guard: CheckoutWrites, rest: list[str], positional: list[str], 
         elif option in {"--work-tree", "--git-dir"}:
             places.append(guard.moved(folder, value))
         at += 1
-    command, words = (rest[at], rest[at + 1 :]) if at < len(rest) else ("", [])
+    command, words = (rest[at], git_full(rest[at:])[1:]) if at < len(rest) else ("", [])
     plain = [word for word in words if not word.startswith("-")]
     options = {word.split("=")[0] for word in words if word.startswith("-")}
     for word in words:
@@ -17021,7 +17245,7 @@ def git_subcommand(given: list[str]) -> list[str]:
     at = 0
     while at < len(given) and given[at][:1] == "-":
         at += 1 + (given[at] in GIT_VALUED)
-    return [git_named(given[at]), *given[at + 1 :]] if at < len(given) else []
+    return git_full([git_named(given[at]), *given[at + 1 :]]) if at < len(given) else []
 
 
 # `${HOME}` written in a line, as credential_paths reads it (home_read).
@@ -19030,7 +19254,7 @@ def git_keeps_token(words: Iterable[str], inside: bool, clones: Iterable[str] = 
         at += 1
     if at >= len(words):
         return True
-    command, given = words[at], words[at + 1 :]
+    command, *given = git_full(words[at:])
     if command == "clone":
         return clone_safe(given, True)
     if not inside or command not in GIT_TOKEN_COMMANDS:
@@ -19720,12 +19944,12 @@ GIT_ELSEWHERE_NAME = re.compile(GIT_ELSEWHERE_NAMES.pattern.removesuffix("="))
 
 def git_command_given(rest: Sequence[str]) -> tuple[str, list[str], Sequence[str]]:
     """git's command among its words (past its options before it), the options it was given
-    (`-c`, `--git-dir`…) and the command's own words."""
+    (`-c`, `--git-dir`…) and the command's own words (its options by their whole names)."""
     at, given = 1, []
     while at < len(rest) and rest[at].startswith("-"):
         given.append(rest[at].partition("=")[0])
         at += 2 if rest[at] in GIT_GLOBAL_VALUED else 1
-    return (rest[at] if at < len(rest) else ""), given, rest[at + 1 :]
+    return (rest[at] if at < len(rest) else ""), given, git_full(rest[at:])[1:]
 
 
 def repoints_before_push(command: str) -> bool:

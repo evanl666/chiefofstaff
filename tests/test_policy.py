@@ -630,7 +630,8 @@ def test_evals_nested_past_what_is_read_are_refused_at_once(evals, work, feature
 
 def test_evals_within_what_is_read_are_read_once_each(work, feature):
     assert denial("eval " * 5 + "git push origin wb/x", feature) is None
-    assert work["parse"] == 6 and work["git"] == 0
+    assert work["parse"] == 6 and work["git"] == 1, "its configuration, which may send it elsewhere"
+    work["git"] = 0
     assert denial("eval " * 5 + "git push", feature) is None
     assert work["git"] == 3, "its folder's branch, where it pushes and git's configuration, once"
 

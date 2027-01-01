@@ -1,0 +1,201 @@
+"""0.1.83, a reviewer's finding on what a push does: git takes any start of a long option that is
+only one's (`git push --mir origin`, `--del`, `--force-w`), and its configuration says what a push
+sends with no word of the line's (`remote.origin.mirror`, `remote.origin.push=+…`). Read by their
+whole names only, or not at all, `git push --mir origin` and `git push --del origin feature/x` ran
+with no card."""
+
+import subprocess
+from types import SimpleNamespace
+
+import pytest
+from test_gh_tiers import git, repository
+
+from chiefofstaff import policy
+
+
+@pytest.fixture
+def app(tmp_path):
+    """A worker's checkout of acme/app on its own branch, chief/x."""
+    path = repository(tmp_path / "app", "chief/x", "https://github.com/acme/app.git")
+    for branch in ("main", "feature/x", "chief/y"):
+        git(path, "branch", branch)
+    return path
+
+
+def floor(command: str, cwd, own=("chief/x",), repos=()) -> str | None:
+    row = {"role": "worker", "slack": 0, "cwd": str(cwd)}
+    request = SimpleNamespace(kind="shell", full_command_text=command)
+    return policy.floor_denial(row, request, own, repos=repos)
+
+
+# Each as the floor reads the whole option, which it must hold for the same reason.
+SHORTENED = [
+    ("--mir origin", "--mirror origin"),
+    ("--m origin", "--mirror origin"),
+    ("--del origin feature/x", "--delete origin feature/x"),
+    ("--de origin feature/x", "--delete origin feature/x"),
+    ("--pru origin 'refs/heads/chief/*'", "--prune origin 'refs/heads/chief/*'"),
+    ("--pus=ci.skip origin HEAD:feature/x", "--push-option=ci.skip origin HEAD:feature/x"),
+    ("--pus ci.skip origin HEAD:feature/x", "--push-option ci.skip origin HEAD:feature/x"),
+    ("--force-w origin HEAD:feature/x", "--force-with-lease origin HEAD:feature/x"),
+    ("--force-with=feature/x origin HEAD:feature/x", "--force origin HEAD:feature/x"),
+    ("--fo origin HEAD:feature/x", "--force origin HEAD:feature/x"),
+    ("--al origin", "--all origin"),
+    ("--br origin", "--all origin"),
+    ("--dry-run --no-dry origin HEAD:main", "origin HEAD:main"),
+    ("--rep=origin", "--repo=origin"),
+]
+RUN_BY = ["git push {}", "git send-pack {}", "sh -c \"git push {}\"", "echo it's; git push {}",
+          "git -c alias.p=push p {}", "GIT push {}"]  # fmt: skip
+
+
+@pytest.mark.parametrize("line", RUN_BY)
+@pytest.mark.parametrize(("short", "whole"), SHORTENED)
+def test_a_pushs_shortened_option_is_the_option(short, whole, line, app):
+    """However the push is run: by a shell's code, an alias, read loosely in a line the shell
+    wouldn't parse."""
+    if "send-pack" in line and "--delete" in whole:
+        pytest.skip("git send-pack has no --delete")
+    git(app, "checkout", "-q", "main")
+    found, meant = (floor(line.format(words), app) for words in (short, whole))
+    assert isinstance(meant, policy.Gated), whole
+    assert isinstance(found, policy.Gated) and found.base == meant.base, found
+
+
+def options_of(command: str) -> list[str]:
+    """A git command's long options as this git has them."""
+    done = subprocess.run(
+        ["git", *command.split(), "--git-completion-helper-all"], capture_output=True, text=True
+    )
+    words = [word.rstrip("=") for word in done.stdout.split()]
+    return [word for word in words if word.startswith("--") and len(word) > 2]
+
+
+@pytest.mark.parametrize("command", ["push", "send-pack", "checkout", "switch", "branch", "clone",
+                                     "fetch", "pull", "init"])  # fmt: skip
+def test_every_start_this_git_takes_is_read_as_its_option(command):
+    """Each start of each of this git's own options that is no other's (git says which are): read
+    as git reads it. An option it has and the table doesn't is read as it is written."""
+    options = options_of(command)
+    if not options:
+        pytest.skip("this git lists no options")
+    known = set(policy.git_long(command))
+    wrong = []
+    for option in options:
+        for end in range(3, len(option)):
+            start = option[:end]
+            if start in options or sum(each.startswith(start) for each in options) > 1:
+                continue
+            read = policy.git_full([command, start])[1]
+            if option in known and read != option:
+                wrong.append((start, read, option))
+    assert not wrong
+    dangerous = {"--mirror", "--delete", "--force", "--prune", "--push-option", "--all",
+                 "--force-with-lease", "--branches"}  # fmt: skip
+    if command == "push":
+        assert dangerous & set(options) <= known
+
+
+def test_a_value_and_what_follows_two_dashes_are_left_as_they_are():
+    assert policy.git_full(["push", "--rep=x", "--", "--del"]) == [
+        "push",
+        "--repo=x",
+        "--",
+        "--del",
+    ]
+    assert policy.git_full(["status", "--sh"]) == ["status", "--sh"]
+
+
+# What a push sends by its configuration: each setting, whether the push that follows is the
+# worker's own branch's, and what holds it.
+CONFIGURED = [
+    ({"remote.origin.mirror": "true"}, "git push origin", policy.DEFAULT_PUSH),
+    ({"remote.origin.mirror": "true"}, "git push", policy.DEFAULT_PUSH),
+    ({"remote.origin.push": "+refs/heads/chief/x:refs/heads/feature/x"}, "git push origin",
+     policy.FORCE_ELSEWHERE),
+    ({"remote.origin.push": "+refs/heads/chief/x:refs/heads/feature/x"}, "git push",
+     policy.FORCE_ELSEWHERE),
+    ({"remote.origin.push": "+refs/heads/chief/x:refs/heads/feature/x"}, "git push origin chief/x",
+     policy.FORCE_ELSEWHERE),
+    ({"remote.origin.push": "refs/heads/chief/y:refs/heads/main"}, "git push origin chief/y",
+     policy.DEFAULT_PUSH),
+    ({"remote.origin.push": "refs/heads/chief/*:refs/heads/*"}, "git push origin chief/main",
+     policy.DEFAULT_PUSH),
+    ({"push.default": "upstream", "branch.chief/y.merge": "refs/heads/main"},
+     "git push origin chief/y", policy.DEFAULT_PUSH),
+    ({"push.default": "upstream", "branch.chief/y.merge": "refs/heads/main"},
+     "git push origin refs/heads/chief/y", policy.DEFAULT_PUSH),
+    ({"remote.origin.push": ":refs/heads/feature/x"}, "git push origin", policy.REWRITE),
+    ({"push.pushOption": "ci.skip"}, "git push origin HEAD:feature/x", policy.REWRITE),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("settings", "command", "reason"), CONFIGURED)
+def test_what_the_configuration_sends_is_what_the_push_does(settings, command, reason, app):
+    for key, value in settings.items():
+        git(app, "config", key, value)
+    found = floor(command, app)
+    assert isinstance(found, policy.Gated) and found.base == reason, found
+
+
+def test_a_mirror_of_its_own_repository_still_waits(app):
+    """In a repository its task created a push to main runs; one that deletes what this side
+    lacks doesn't, by the option or by the setting alike."""
+    own = {"repos": ("acme/app",)}
+    assert floor("git push origin HEAD:main", app, **own) is None
+    for command in ("git push --mir origin", "git -c remote.origin.mirror=true push origin"):
+        assert isinstance(floor(command, app, **own), policy.Gated), command
+    git(app, "config", "remote.origin.mirror", "true")
+    assert isinstance(floor("git push origin", app, **own), policy.Gated)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git push origin chief/x",
+        "git push --set-up origin chief/x",
+        "git push --force-with-lease origin chief/x",
+        "git push --force-w origin chief/x",
+        "git push --del origin chief/x",
+        "git push --no-ver origin HEAD",
+        "git push -u origin HEAD",
+        "git push --tag origin",
+        "git push origin chief/x:chief/x",
+        "git push origin +chief/x",
+    ],
+)
+def test_its_own_branch_pushed_any_way_runs_as_before(command, app):
+    git(app, "config", "remote.backup.url", "https://github.com/acme/backup.git")
+    git(app, "config", "remote.backup.push", "+refs/heads/*:refs/heads/chief/*")
+    git(app, "config", "remote.origin.push", "refs/heads/chief/*:refs/heads/chief/*")
+    git(app, "config", "branch.chief/x.merge", "refs/heads/main")
+    assert floor(command, app) is None, command
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git remote add --mir=push all https://github.com/acme/app.git && git push all",
+        "git config remote.origin.mirror true && git push origin",
+        "git config --repl remote.origin.push +chief/x:feature/x && git push origin",
+        "git config push.pushOption x && git push origin HEAD:feature/x",
+        "GIT_CONFIG_PARAMETERS=\"'remote.origin.mirror=true'\" git push origin",
+    ],
+)
+def test_a_setting_the_line_makes_is_read_too(command, app):
+    assert floor(command, app), command
+
+
+def test_a_remotes_push_url_set_by_a_shortened_option_is_read(app):
+    """`git remote set-url --pu origin …` sets where pushes go, as `--push` does."""
+    line = "git remote set-url --pu origin https://github.com/acme/{}.git && git push origin @:main"
+    assert floor(line.format("own"), app, repos=("acme/own",)) is None, "its own repository's"
+    assert floor(line.format("app"), app, repos=("acme/own",)), "another's"
+
+
+def test_the_token_goes_to_no_program_named_by_a_shortened_option():
+    clones = {"app"}
+    assert policy.git_keeps_token(["fetch", "origin"], True, clones)
+    for words in (["fetch", "--upl=./x", "origin"], ["push", "--rece=./x", "origin", "x"],
+                  ["push", "--exe=./x", "origin", "x"], ["clone", "--te=./x", "u"]):  # fmt: skip
+        assert not policy.git_keeps_token(words, True, clones), words
