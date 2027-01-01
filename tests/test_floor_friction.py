@@ -159,7 +159,8 @@ GH_HELD = [
     'id=1; integer id; print -v id "1 -X DELETE"; gh api repos/o/r/actions/runs/$id',
 ]
 
-# git's settings a line gives by GIT_CONFIG_COUNT: each as `git -c` would read it.
+# git's settings a line gives by GIT_CONFIG_COUNT: only those known to run nothing and to change
+# nothing of where git pushes (the floor reads the others of `-c`, not of these).
 GIT_RUNS = [
     "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all; swift test",
     "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all; git diff",
@@ -186,6 +187,15 @@ GIT_HELD = [
     'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x; export "$n=y"; git status',
     'export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x "GIT_CONFIG_KEY_$i=core.pager"; git status',
     "n=GIT_CONFIG_KEY_0; export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x; read $n < y; git status",
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.origin.url GIT_CONFIG_VALUE_0=git.acme.example:r.git git push origin HEAD:refs/heads/n",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.git@acme.example:.insteadOf GIT_CONFIG_VALUE_0=https://github.com/; git push",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=push.default GIT_CONFIG_VALUE_0=matching; git push",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=remote.pushDefault GIT_CONFIG_VALUE_0=x; git push",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=branch.b.merge GIT_CONFIG_VALUE_0=refs/heads/main; git push",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=protocol.ext.allow GIT_CONFIG_VALUE_0=always; git fetch ext::x",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0=http://x; git fetch",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.worktree GIT_CONFIG_VALUE_0=/x; git add .",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=some.newKey GIT_CONFIG_VALUE_0=x; git status",
 ]
 
 # The environment: variables' names, or whether one is set, never a value. A proxy's address may

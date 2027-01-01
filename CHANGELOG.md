@@ -109,9 +109,9 @@
   '.jobs[].id')`); any other value still has to be in quotes. A variable the line sets again is no
   longer read there by its first value (`id=1; id="1 -X DELETE"; gh api …/$id` could delete with no
   card). git's settings given by variables (`GIT_CONFIG_COUNT=1
-  GIT_CONFIG_KEY_0=safe.bareRepository …`) are read as `git -c` reads them, so one that runs a
-  command stays refused. The environment's names run without their values (`env | grep -iE
-  '^openai[A-Z_]*=' | cut -d= -f1`, `[ -n "${!v}" ]`).
+  GIT_CONFIG_KEY_0=safe.bareRepository …`) run where each is one known to run no command and to
+  change nothing of where git pushes; any other stays refused. The environment's names run without
+  their values (`env | grep -iE '^openai[A-Z_]*=' | cut -d= -f1`, `[ -n "${!v}" ]`).
 - **A refusal says what in the line it is for.** One for a pattern that may match a file that keeps
   your credentials names the pattern, one for a `gh api` value not in quotes names the variable, and
   each says how to write the line so that it runs.

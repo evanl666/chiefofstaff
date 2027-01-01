@@ -13110,12 +13110,10 @@ def harmless_run(value: str) -> bool:
     return program_of(words[0]) in GIT_PLAIN_RUNS
 
 
-def git_configured(
-    commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], check: Callable[[str], str | None]
-) -> str | None:
+def git_configured(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]) -> str | None:
     """Why git may not run with the settings a line gives by variables (GIT_CONFIG_COUNT, and a
-    GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n for each), as git_once reads each: None where the line
-    writes them all out, each once; any it sets or names in another way may be another."""
+    GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n for each): None where the line writes them all out, each
+    once, and each is one of GIT_PLAIN_KEYS; any it sets or names in another way may be another."""
     given: dict[str, str] = {}
     for words, rest in commands:
         if names_made_up(program_of(rest[0]) if rest else "", list(rest[1:])):
@@ -13131,15 +13129,19 @@ def git_configured(
     if not re.fullmatch(r"[0-9]{1,2}", count):
         return GIT_RUNS.format(key="GIT_CONFIG_COUNT")
     for at in range(int(count)):
-        key, value = given.get(f"GIT_CONFIG_KEY_{at}"), given.get(f"GIT_CONFIG_VALUE_{at}")
-        if key is None or value is None:
-            return GIT_RUNS.format(key=f"GIT_CONFIG_KEY_{at}")
-        if reason := git_once(key, value, check):
-            return reason
+        key = given.get(f"GIT_CONFIG_KEY_{at}", "")
+        if f"GIT_CONFIG_VALUE_{at}" not in given or not GIT_PLAIN_KEYS.fullmatch(key.lower()):
+            return GIT_RUNS.format(key=key or f"GIT_CONFIG_KEY_{at}")
     return None
 
 
 GIT_CONFIG_PAIR = re.compile(r"GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_[0-9]+)")
+# git's settings that run nothing and change neither where it pushes nor what a push updates: what
+# the floor reads of `-c` for those, it doesn't read of these variables.
+GIT_PLAIN_KEYS = re.compile(
+    r"safe\.(?:barerepository|directory)|user\.(?:name|email)|init\.defaultbranch|advice\.\w+"
+    r"|color\.[\w.]+|core\.(?:quotepath|autocrlf|filemode|longpaths|precomposeunicode)"
+)
 
 
 def git_runs(
@@ -13169,7 +13171,7 @@ def git_runs(
                 return GIT_RUNS.format(key=name)
             if name == "GIT_CONFIG_COUNT" or name.startswith("GIT_CONFIG_KEY_"):
                 if configured is None:
-                    configured = git_configured(commands, check) or ""
+                    configured = git_configured(commands) or ""
                 if configured:
                     return configured
             elif name in GIT_FILE_VARIABLES and value.strip() != "/dev/null":
