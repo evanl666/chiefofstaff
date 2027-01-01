@@ -1003,7 +1003,7 @@ LINE_SHAPES = {
     "a script's quotes, none closed": lambda n: "node -e '" + repeated('/.*"/;(', n - 12) + "'",
     "Pythons of a regex each": lambda n: repeated("python3 -c \"re.sub('.*','',x)\"; ", n),
     "cats of a pattern needing a dot": lambda n: repeated("cat src/*/*; ", n - 10) + "grep '.*' x",
-    "heredocs of a regex each": lambda n: repeated("python3 - <<'E'\n(.*)\nE\n", n),
+    "heredocs of a regex each": lambda n: repeated("python3 - <<'E'\n" + "(.*) x\n" * 9 + "E\n", n),
     "a regex, then words the check looks for": lambda n: (
         "grep '.*' x; echo '" + repeated("cd env~ spawn ", n - 21) + "'"
     ),

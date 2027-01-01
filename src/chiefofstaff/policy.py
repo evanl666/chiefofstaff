@@ -12632,7 +12632,7 @@ def text_aside(command: str) -> str:
     levels = [(command, False)]  # (Its substitutions too, and the scripts it gives a shell.)
     for level, script in levels:
         parsed = shell_commands(level, whole=True)
-        if parsed is None or len(levels) > MOST_ASIDE:
+        if parsed is None or len(levels) + len(runs) + len(parsed[0]) > MOST_ASIDE:
             return command
         levels += [(body, script) for body in parsed[1]]
         before = ""  # (`f() {`, a function; not `a=()`, an array.)
@@ -12737,9 +12737,10 @@ def sed_left(script: str) -> str:
 def slashed_left(name: str, script: str) -> str:
     """An awk or JavaScript script without its regexes (SLASHED): as it is where it may run one, or
     a quote out of its strings says they were misread."""
-    left = SLASHED.sub(lambda found: found[1] or "", script)
-    odd = re.search("[\"'`]", SLASHED.sub("", script)) is not None
-    return script if odd or SLASHED_RUNS[name].search(left) else left
+    strings: list[str] = []
+    code = SLASHED.sub(lambda found: strings.append(found[1] or "") or " ", script)
+    left = " ".join([code, *strings])
+    return script if re.search("[\"'`]", code) or SLASHED_RUNS[name].search(left) else left
 
 
 def python_left(script: str) -> str:
