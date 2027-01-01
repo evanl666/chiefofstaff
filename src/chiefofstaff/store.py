@@ -942,6 +942,15 @@ class Store:
         )
         return self.draft(draft_id)
 
+    def undrafted(self, draft_id: str) -> dict:
+        """A draft whose send was held back, pending as it was drafted: what was about to go out
+        (Autopilot's text with its mark) is no edit of the owner's."""
+        self.execute(
+            "UPDATE drafts SET status='pending', final_text='', has_final=0 WHERE id=?",
+            (draft_id,),
+        )
+        return self.draft(draft_id)
+
     # Thread subscriptions: later activity in a followed Slack thread, DM or PR goes straight to
     # the following sessions instead of the Router.
 

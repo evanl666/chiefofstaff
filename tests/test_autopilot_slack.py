@@ -6,21 +6,28 @@ what the owner said, exactly as they wrote it, or thanks and that they'll get ba
 a date, a promise or a decision. Anything else waits on its card, as before; Stop, Pause and the
 owner's own answer take over at once. Against the stand-in Slack (scripts/fake_slack_mcp.py)."""
 
+# ruff: noqa: RUF001  (Chinese punctuation)
+
 import asyncio
 import json
 import re
 import time
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
+import anyio
+import httpx
 import pytest
 from conftest import call_tool, settle
 from judges import DOUBT, SURE, judge
+from mcp.types import CallToolResult, TextContent
 from test_autopilot_answers import on, said_in_page
 from test_slack_threads import FAKE, OWNER, World, make_world
 from test_web import ORIGIN, app_client, sign_in  # noqa: F401  (app_client: a fixture)
 
+from chiefofstaff.autopilot.addressed import addressed
 from chiefofstaff.models import DraftDecision
+from chiefofstaff.sources.slack import SlackError, SlackMcp
 
 ALICE_DM = "D0ALICE01"
 ALICE = "U0ALICE1"
@@ -513,7 +520,7 @@ async def test_what_the_owner_said_for_one_conversation_never_goes_to_another(
     if how == "typed to the Slack session":
         await said_in_page(world.runtime, slack_session(world), f"For Alice: {PRIVATE}")
     else:
-        await passed_on(world, f"Tell Alice {PRIVATE}", f"slack:{ALICE_DM}:{alice['ts']}")
+        await passed_on(world, f"Tell Alice: {PRIVATE}", f"slack:{ALICE_DM}:{alice['ts']}")
     bob = world.workspace.post(BOB_DM, BOB, "what's happening with Carol?")
     said = await reply(world, bob, f"{PRIVATE}.", to="Bob Li")
     assert QUEUED not in said, "never Bob's to hear from Autopilot"
@@ -745,28 +752,29 @@ DURING = {
 }  # fmt: skip
 
 
-@pytest.mark.parametrize("read", ["read_checked", "latest_message"])
+@pytest.mark.parametrize("look", [1, 2], ids=["the first look", "the last look"])
 @pytest.mark.parametrize("how", list(DURING))
-async def test_what_happens_while_it_is_sent_takes_it_back(world, monkeypatch, how, read):
+async def test_what_happens_while_it_is_sent_takes_it_back(world, monkeypatch, how, look):
     """A-6: Stop, Pause watching, the owner typing, credits used, the run's end or Cancel while
-    the reply's Slack reads are under way (Autopilot's own, or its Send's): checked again at the
-    very moment of the post, nothing is posted, the card is the owner's."""
+    the reply's Slack reads are under way (the first, or the last, in its send): checked again at
+    the very moment of the post, nothing is posted, the card is the owner's."""
     ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
     await reply(world, ask, HOLDING)
     draft = card(world)
     entry = autopilot(world)["sending"][draft["id"]]["entry"]
     slack = world.runtime.slack
-    original = getattr(slack, read)
+    original, reads = slack.read_checked, []
     entered, release = asyncio.Event(), asyncio.Event()
 
     async def held(*args, **kwargs):
-        if not entered.is_set():
+        reads.append(args)
+        if len(reads) == look:
             entered.set()
             await release.wait()
         return await original(*args, **kwargs)
 
     later(monkeypatch)
-    monkeypatch.setattr(slack, read, held)
+    monkeypatch.setattr(slack, "read_checked", held)
     sending = asyncio.create_task(world.runtime.autopilot.dispatch())
     await asyncio.wait_for(entered.wait(), 10)
     await DURING[how](world, entry)
@@ -826,7 +834,8 @@ def newest_card(world: World) -> dict:
 
 async def test_a_reply_being_sent_counts_toward_the_limits(world, monkeypatch):
     """A-11: while one reply is being sent (its Slack read under way), two more drafted for the
-    same DM: the third waits (twice in one conversation in a run); at most 2 go."""
+    same DM: the third waits (twice in one conversation). None of the others goes either: she
+    wrote again after each message they answer (R-3; before, both went)."""
     runtime = world.runtime
     first = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
     assert QUEUED in await reply(world, first, HOLDING)
@@ -852,8 +861,8 @@ async def test_a_reply_being_sent_counts_toward_the_limits(world, monkeypatch):
     release.set()
     await asyncio.wait_for(sending, 30)
     await settle(runtime)
-    await due(world, monkeypatch, 400)
-    assert len([text for text in posted(world, ALICE_DM) if text.endswith(ROBOT)]) == 2
+    await due(world, monkeypatch)
+    assert [text for text in posted(world, ALICE_DM) if text.endswith(ROBOT)] == []
 
 
 async def test_the_days_limit_counts_a_reply_being_sent(world, monkeypatch):
@@ -930,7 +939,7 @@ async def test_the_owners_words_taken_back_meanwhile(world, monkeypatch):
     world.workspace.edit(mine, "Heads up: the nightly export broke again.")
     await due(world, monkeypatch)
     assert posted(world, ALICE_DM) == []
-    assert NOT_SAID in set_aside(world, card(world))
+    assert "edited or deleted" in set_aside(world, card(world))
 
 
 @pytest.mark.parametrize("ends", [" \U0001f916", " :robot_face:", "\n:robot_face:"])
@@ -989,7 +998,7 @@ async def test_the_routers_own_words_carry_the_owners_message_to_that_dm(world, 
                       text="Let Alice know the export works.")  # fmt: skip
     assert QUEUED in await reply(world, ask, "The nightly export is fixed now.")
     [prompt] = world.asked
-    assert "Tell Alice in her DM" not in prompt and "is the export ok again?" in prompt
+    assert "Tell Alice in her DM" in prompt and "is the export ok again?" in prompt
     await due(world, monkeypatch)
     assert posted(world, ALICE_DM) == ["The nightly export is fixed now." + ROBOT]
     [cited] = entries(world, "replied")[0]["why"]["basis"]
@@ -1268,12 +1277,16 @@ async def test_a_stop_of_chief_in_the_middle_of_its_send(world, monkeypatch, beg
     ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
     await reply(world, ask, HOLDING)
     draft, later_on = card(world), 121
-    target = (world.runtime.slack, "send") if began else (world.runtime.slack, "read_checked")
-    sending = asyncio.Event()
+    target = (world.harness.mcp, "call") if began else (world.runtime.slack, "read_checked")
+    sending, call = asyncio.Event(), world.harness.mcp.call
 
-    async def cut(*_args, **_kwargs):
+    async def cut(*args, before=None, **_kwargs):
+        if began and args[0] != "slack_send_message":
+            return await call(*args)
+        if before is not None:
+            await before()
         sending.set()
-        await asyncio.sleep(60)
+        return await asyncio.sleep(60)
 
     later(monkeypatch, later_on)
     with monkeypatch.context() as patched:
@@ -1325,3 +1338,444 @@ def test_no_page_says_autopilot_never_sends_as_you(name):
     assert not (found := STALE.search(text)), found and found.group(0)
     says_so = r"(?:Autopilot[^.\u3002]{0,300}|It replies on Slack for you.{0,500}?)\U0001f916"
     assert re.search(says_so, text, re.DOTALL)
+
+
+# An independent review of the branch (R-2, 3, 4, 6, 7, 8): all that decides a reply is read again
+# at the last moment, inside the connection's lock; what can't be read isn't sent.
+
+
+class Wired(SlackMcp):
+    """Chief of Staff's own Slack client (its lock, its kept session), on the stand-in: what each
+    call meets at Slack is `meets` (a tool's name, its arguments)."""
+
+    def __init__(self, workspace):
+        super().__init__(lambda: "xoxp-test", url="http://127.0.0.1:9/mcp", api="")
+        self.workspace, self.server = workspace, FAKE.build_server(workspace)
+        self.meets = None
+
+    @asynccontextmanager
+    async def connect(self):
+        yield self
+
+    async def send_request(self, request, _result_type):
+        return await self.call_tool(request.root.params.name, request.root.params.arguments)
+
+    async def call_tool(self, name, arguments):
+        if self.meets is not None:
+            await self.meets(name, arguments)
+        result = await self.server.call_tool(name, arguments)
+        blocks = result[0] if isinstance(result, tuple) else result
+        return CallToolResult(content=[TextContent(type="text", text=blocks[0].text)],
+                              isError=False)  # fmt: skip
+
+    def has_web(self):
+        return True
+
+    async def web(self, method, **params):
+        data = self.workspace.web(method, {key: str(value) for key, value in params.items()})
+        if not data.get("ok"):
+            raise SlackError(f"Slack's {method} said {data.get('error')}")
+        return data
+
+
+@pytest.fixture
+async def wired(world):
+    world.runtime.slack.mcp = world.harness.mcp = Wired(world.workspace)
+    yield world
+    await world.runtime.slack.mcp.close()
+
+
+@asynccontextmanager
+async def behind_the_lock(world: World, monkeypatch):
+    """A reply due, every check before its send passed, its send waiting for the connection."""
+    mcp, slack = world.runtime.slack.mcp, world.runtime.slack
+    send, waiting = slack.send, asyncio.Event()
+
+    async def behind(*args, **kwargs):
+        await mcp.lock.acquire()
+        waiting.set()
+        return await send(*args, **kwargs)
+
+    monkeypatch.setattr(slack, "send", behind)
+    later(monkeypatch)
+    sending = asyncio.create_task(world.runtime.autopilot.dispatch())
+    await asyncio.wait_for(waiting.wait(), 10)
+    yield
+    mcp.lock.release()
+    await asyncio.wait_for(sending, 20)
+    await settle(world.runtime)
+
+
+async def edited(world, entry):
+    world.workspace.edit(world.workspace.messages[0], "Hey, will you pay the 5k then?")
+
+
+WHILE_IT_WAITS = {
+    **DURING,
+    "she writes again": lambda world, entry: posted_there(world, ALICE, "Never mind, it's done"),
+    "the owner writes there": lambda world, entry: posted_there(world, OWNER, "I'm on it"),
+    "she edits it": edited,
+    "the channel is shared": lambda world, entry: outside(world),
+    "Slack is turned off": lambda world, entry: changed_settings(world, slack_enabled=False),
+    "only other channels": lambda world, entry: changed_settings(world, slack_channels=["C0COSTEST"]),
+}
+
+
+async def changed_settings(world, **settings):
+    world.store.save_settings(world.store.settings().model_copy(update=settings))
+
+
+async def posted_there(world, user, words):
+    world.workspace.post(ALICE_DM, user, words)
+
+
+async def outside(world):
+    world.workspace.people[ALICE] = {"team_id": "T0OTHER01"}
+
+
+@pytest.mark.parametrize("how", list(WHILE_IT_WAITS))
+async def test_nothing_goes_out_of_the_connections_queue_unchecked(wired, monkeypatch, how):
+    """R-4: the last check came before the send's wait for the one connection to Slack (up to a
+    minute), so Stop or Cancel in that time was too late."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    draft = card(world)
+    entry = autopilot(world)["sending"][draft["id"]]["entry"]
+    async with behind_the_lock(world, monkeypatch):
+        await WHILE_IT_WAITS[how](world, entry)
+    assert HOLDING + ROBOT not in posted(world, ALICE_DM)
+    kept = world.store.draft(draft["id"])
+    assert (kept["status"], kept["final_text"]) == ("pending", ""), "as it was drafted"
+    assert set_aside(world, draft) and world.runtime.autopilot.sent_lately() == 0
+    if how == "stop":
+        [word] = [e for e in entries(world, "withdrawn") if e["subject"] == f"card:{draft['id']}"]
+        assert word
+
+
+async def test_the_owners_own_decision_on_the_card_comes_first(wired, monkeypatch):
+    """R-4's class: their Reject waited behind the send, which then went out."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    draft = card(world)
+    async with behind_the_lock(world, monkeypatch):
+        rejecting = asyncio.create_task(
+            world.runtime.drafts.resolve(draft["id"], DraftDecision(action="reject"))
+        )
+        await asyncio.sleep(0)
+    await asyncio.wait_for(rejecting, 10)
+    assert posted(world, ALICE_DM) == []
+    assert world.store.draft(draft["id"])["status"] == "rejected"
+
+
+@pytest.mark.parametrize("begun", [False, True])
+async def test_stop_says_what_may_still_arrive(wired, monkeypatch, begun):
+    """R-4: the page never says stopped of a reply that may still go out."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    said = {}
+
+    async def stop():
+        found = await world.runtime.autopilot.stop(by="you", why="you pressed Stop")
+        said["words"] = found["said"]
+
+    if begun:
+
+        async def meets(name, _arguments):
+            if name == "slack_send_message":
+                await stop()
+
+        world.runtime.slack.mcp.meets = meets
+        await due(world, monkeypatch)
+        assert "1 Slack reply was being posted already: it may still arrive" in said["words"]
+        assert posted(world, ALICE_DM) == [HOLDING + ROBOT]
+    else:
+        async with behind_the_lock(world, monkeypatch):
+            await stop()
+        assert "1 Slack reply not yet sent withdrawn" in said["words"]
+        assert posted(world, ALICE_DM) == []
+
+
+@pytest.mark.parametrize("how", ["the next read fails", "a second reply was drafted"])
+async def test_once_they_wrote_again_the_first_reply_never_goes(world, monkeypatch, how):
+    """R-3: Slack's second read failing, or a reply of the session's to the newer message, let
+    the one to the older message out."""
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    first = card(world)
+    if how == "a second reply was drafted":
+        again = world.workspace.post(ALICE_DM, ALICE, "Actually, did you agree to the price?")
+        await reply(world, again, "Yes, agreed.")
+    else:
+        call, reads = world.harness.mcp.call, []
+
+        async def once(name, arguments, **kwargs):
+            if name.startswith("slack_read"):
+                reads.append(name)
+                if len(reads) > 1:
+                    raise SlackError("Slack is down")
+            found = await call(name, arguments, **kwargs)
+            if len(reads) == 1 and name.startswith("slack_read"):
+                world.workspace.post(ALICE_DM, ALICE, "Actually, did you agree to the price?")
+            return found
+
+        monkeypatch.setattr(world.harness.mcp, "call", once)
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == []
+    assert world.store.draft(first["id"])["status"] == "pending" and set_aside(world, first)
+
+
+@pytest.mark.parametrize("how", ["edited", "deleted"])
+async def test_an_older_message_changed_while_it_waits_takes_it_back(world, monkeypatch, how):
+    """R-6: only the newest message was compared; "Thanks!" after an edited question isn't what
+    it was."""
+    asked = world.workspace.post(ALICE_DM, ALICE, "Could you look at the deploy notes?")
+    ask = world.workspace.post(ALICE_DM, ALICE, "No rush!")
+    await reply(world, ask, HOLDING)
+    if how == "edited":
+        world.workspace.edit(asked, "Can I tell them you accept the 12k offer?")
+    else:
+        world.workspace.messages.remove(asked)
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == []
+    assert "edited or deleted" in set_aside(world, card(world))
+
+
+@pytest.mark.parametrize("how", ["slept", "restarted"])
+async def test_one_past_its_time_waits_for_the_owner(world, monkeypatch, how):
+    """R-7: after a night asleep, or Chief of Staff started again hours later, it went at once,
+    with no time left to cancel it."""
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    later(monkeypatch, 121 + 3600)
+    await (restarted(world) if how == "restarted" else world.runtime.autopilot.dispatch())
+    await settle(world.runtime)
+    assert posted(world, ALICE_DM) == []
+    draft = card(world)
+    assert draft["status"] == "pending" and "its time passed" in set_aside(world, draft)
+
+
+async def test_a_minute_late_it_still_goes(world, monkeypatch):
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    await due(world, monkeypatch, 121 + 60)
+    assert posted(world, ALICE_DM) == [HOLDING + ROBOT]
+
+
+async def test_one_slack_may_have_taken_is_never_sent_again(wired, monkeypatch):
+    """R-8: the connection closed under the send: it was called again, and posted twice. Now it
+    is said not to be known, for the owner to look."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    draft, tried = card(world), []
+    alerts = []
+    monkeypatch.setattr(world.runtime, "alert", lambda text, **said: alerts.append(said["title"]))
+    mcp = world.runtime.slack.mcp
+
+    async def meets(name, arguments):
+        if name == "slack_send_message":
+            tried.append(name)
+            await mcp.server.call_tool(name, arguments)
+            raise anyio.ClosedResourceError
+
+    mcp.meets = meets
+    await due(world, monkeypatch)
+    assert len(tried) == 1 and posted(world, ALICE_DM) == [HOLDING + ROBOT], "once"
+    assert world.store.draft(draft["id"])["status"] in {"uncertain", "sent"}
+    [unknown] = entries(world, "unknown")
+    assert "Not known whether it went out" in unknown["title"]
+    assert any("Not known whether" in title for title in alerts)
+    assert world.runtime.autopilot.sent_lately() == 1, "it counts"
+    mcp.meets = None
+    await due(world, monkeypatch, 150)
+    assert posted(world, ALICE_DM) == [HOLDING + ROBOT]
+
+
+@pytest.mark.parametrize("taken", [True, False])
+async def test_the_owners_own_send_is_never_repeated_either(wired, taken):
+    """R-8 in the older path, their own Send: the card says it isn't known, with what to do about
+    it; Slack's search finding it settles it; else it stays theirs to send again."""
+    world, mcp, tried = wired, wired.runtime.slack.mcp, []
+    await world.runtime.autopilot.stop(by="you", why="not needed here")
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, "Sure, send them over.")
+    draft = card(world)
+
+    async def meets(name, arguments):
+        if name == "slack_send_message":
+            tried.append(name)
+            if taken:
+                await mcp.server.call_tool(name, arguments)
+            raise anyio.ClosedResourceError
+
+    mcp.meets = meets
+    with pytest.raises(RuntimeError, match="Not known whether it went out"):
+        await world.runtime.drafts.resolve(draft["id"], DraftDecision(action="send"))
+    await settle(world.runtime)
+    assert len(tried) == 1 and len(posted(world, ALICE_DM)) == int(taken)
+    kept = world.store.draft(draft["id"])
+    assert kept["status"] == ("sent" if taken else "uncertain"), "found in Slack, or theirs"
+    if not taken:
+        mcp.meets = None
+        await world.runtime.drafts.resolve(draft["id"], DraftDecision(action="send"))
+        assert posted(world, ALICE_DM) == ["Sure, send them over."], "sent again as they say"
+
+
+async def test_the_owners_send_slack_refuses_waits_on_its_card_as_before(wired):
+    world, mcp = wired, wired.runtime.slack.mcp
+    await world.runtime.autopilot.stop(by="you", why="not needed here")
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, "Sure, send them over.")
+    draft = card(world)
+
+    async def meets(name, _arguments):
+        if name == "slack_send_message":
+            raise httpx.ConnectError("no route")
+
+    mcp.meets = meets
+    with pytest.raises(RuntimeError, match="Sending failed"):
+        await world.runtime.drafts.resolve(draft["id"], DraftDecision(action="send"))
+    assert world.store.draft(draft["id"])["status"] == "pending"
+
+
+# R-2: whom the owner named, and the other people of that name.
+
+NOT_HER = [
+    "DM Alice Wong: the salary review is finished",
+    "dm alice wong: the salary review is finished",
+    "Tell Alice Wong in her DM: the salary review is finished",
+    "Tell Alice from finance in her DM: the salary review is finished",
+    "DM Alice (finance): the salary review is finished",
+    "DM Alice [finance] the salary review is finished",
+    "DM Alice W. the salary review is finished",
+    "DM Alice W: the salary review is finished",
+    "DM Alice-Wong: the salary review is finished",
+    "DM Alice.Wong: the salary review is finished",
+    "DM Alice at Acme: the salary review is finished",
+    "DM Alice in Berlin the salary review is finished",
+    "DM Alice with the red hair: the salary review is finished",
+    "DM Alice, the designer: the salary review is finished",
+    "DM Alice - finance - the salary review is finished",
+    "DM Alice / Bob: the salary review is finished",
+    "DM Alice 2: the salary review is finished",
+    "DM Alice Chen Wong: the salary review is finished",
+    "DM the other Alice: the salary review is finished",
+    "DM Alice\u2019s manager: the salary review is finished",
+    "In Alice Wong's DM, say the salary review is finished",
+    "\u79c1\u4fe1 Alice Wong\uff1athe salary review is finished",
+    "\u79c1\u4fe1 Alice \u738b\uff1athe salary review is finished",
+]
+HERS = [
+    "DM Alice: the salary review is finished",
+    "DM Alice Chen: the salary review is finished",
+    "dm alice the salary review is finished",
+    "DM Alice that the salary review is finished",
+    "DM @Alice, the salary review is finished",
+    'DM Alice "the salary review is finished"',
+    "Tell Alice in her DM: the salary review is finished",
+    "Let Alice know in her DM that the salary review is finished",
+    "In Alice's DM, say the salary review is finished",
+    "\u79c1\u4fe1 Alice\uff1athe salary review is finished",
+]
+SALARY = "The salary review is finished."
+
+
+@pytest.mark.parametrize("words", NOT_HER)
+async def test_words_for_another_alice_are_not_for_this_one(world, monkeypatch, words):
+    """Only Alice Chen is known: a name Chief of Staff doesn't know, a place, a bracket after
+    "Alice" make her someone else (the first name alone was matched, and "Wong" read as words)."""
+    ask = world.workspace.post(ALICE_DM, ALICE, "any news?")
+    await world.runtime.slack.read_checked(ALICE_DM)
+    await told_router(world, words, key=f"slack:{ALICE_DM}", ref=True)
+    assert QUEUED not in await reply(world, ask, SALARY)
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == []
+
+
+@pytest.mark.parametrize("words", HERS)
+async def test_words_plainly_for_her_go_and_the_judge_reads_whom_they_name(world, words):
+    ask = world.workspace.post(ALICE_DM, ALICE, "any news?")
+    await world.runtime.slack.read_checked(ALICE_DM)
+    await told_router(world, words, key=f"slack:{ALICE_DM}", ref=True)
+    assert QUEUED in await reply(world, ask, SALARY)
+    [prompt] = world.asked
+    assert words.split("\n")[0][:20].replace('"', "") in prompt.replace('"', "")
+    assert "Alice Chen" in prompt
+
+
+ZHANG = {"U0ZW": "张伟", ALICE: "Alice Chen"}
+IN_CHINESE = [
+    ("私信张伟：工资审核完了", "U0ZW"),
+    ("私信张伟说工资审核完了", "U0ZW"),
+    ("告诉张伟，我们已经审核完了", "U0ZW"),
+    ("私信张伟明：工资审核完了", ""),
+    ("私信张伟（财务）：工资审核完了", ""),
+    ("私信财务的张伟：工资审核完了", ""),
+    ("私信张伟的经理：工资审核完了", ""),
+    ("私信张伟老师：工资审核完了", ""),
+    ("告诉张伟明天开会", ""),
+]
+
+
+@pytest.mark.parametrize(("words", "user"), IN_CHINESE)
+def test_a_chinese_name_is_matched_whole_too(words, user):
+    found = addressed(words, ZHANG)
+    assert (found.user if found else "") == user
+
+
+# Who is there: nobody from outside the owner's workspace.
+
+OUTSIDERS = {
+    "another workspace": {"team_id": "T0OTHER01"},
+    "a guest": {"is_restricted": True},
+    "a single-channel guest": {"is_ultra_restricted": True},
+    "a stranger": {"is_stranger": True},
+    "Slack doesn't say": None,
+}
+
+
+@pytest.mark.parametrize("who", list(OUTSIDERS))
+async def test_someone_from_outside_gets_no_reply(world, monkeypatch, who):
+    world.workspace.people[ALICE] = OUTSIDERS[who]
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    assert QUEUED not in await reply(world, ask, HOLDING)
+    assert "your workspace" in set_aside(world, card(world))
+    await due(world, monkeypatch)
+    assert posted(world, ALICE_DM) == []
+
+
+SHARED = {
+    "Slack Connect": {"is_ext_shared": True},
+    "shared": {"is_shared": True},
+    "the organization's": {"is_org_shared": True},
+    "about to be": {"is_pending_ext_shared": True},
+    "unsaid": None,
+}
+
+
+@pytest.mark.parametrize("how", list(SHARED))
+@pytest.mark.parametrize("when", ["before", "while it waits"])
+async def test_a_shared_channel_gets_no_reply(world, monkeypatch, how, when):
+    said = SHARED[how]
+    ask = world.workspace.post(DEPLOYS, ALICE, f"<@{OWNER}> could you look at the notes?")
+    if when == "before":
+        world.workspace.shared[DEPLOYS] = said
+    queued = QUEUED in await reply(world, ask, HOLDING, thread=True)
+    assert queued == (when != "before")
+    world.workspace.shared[DEPLOYS] = said
+    await due(world, monkeypatch)
+    assert world.thread(ask) == [ask["text"]]
+    assert "your workspace" in set_aside(world, card(world))
+
+
+async def test_where_slack_cant_be_asked_who_is_there_no_reply_goes(tmp_path, monkeypatch):
+    """No Web API here: whether anyone is from outside isn't known."""
+    world = await make_world(tmp_path, web=False)
+    await on(world.runtime)
+    world.store.set(f"slackbot:{ALICE}", json.dumps({"bot": False, "at": time.time()}))
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    assert QUEUED not in await reply(world, ask, HOLDING)
+    assert "your workspace" in set_aside(world, card(world))

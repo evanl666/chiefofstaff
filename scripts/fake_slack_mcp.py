@@ -25,6 +25,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
 
 OWNER = "U0OWNER1"
+TEAM = "T0ACME001"  # The owner's workspace.
 APP = "U0COSAPP1"  # Chief of Staff's Slack app, as Slack names it after what it sent.
 NAMES = {OWNER: "Owner", "U0ALICE1": "Alice Chen", "U0BOB001": "Bob Li", "U0DEPBOT1": "deploy-bot"}
 # Apps that post with a user id, as Slack's bot users do (is_bot, a bot_id on their messages).
@@ -106,6 +107,11 @@ class Workspace:
         # see them at once.
         self.unindexed: set[str] = set()
         self.lock = threading.Lock()
+        # Who is not of the owner's workspace (TEAM): their fields in users.info ({"team_id": …},
+        # a guest's {"is_restricted": True}); conversations shared with another: theirs in
+        # conversations.info ({"is_ext_shared": True}). None: Slack leaves those fields out.
+        self.people: dict[str, dict | None] = {}
+        self.shared: dict[str, dict | None] = {}
 
     def post(self, channel: str, user: str, text: str, thread_ts: str = "") -> dict:
         with self.lock:
@@ -138,13 +144,15 @@ class Workspace:
         limit = int(params.get("limit") or 100)
         oldest = float(params.get("oldest") or 0)
         if method == "auth.test":
-            return {"ok": True, "user_id": OWNER, "user": "owner"}
+            return {"ok": True, "user_id": OWNER, "user": "owner", "team_id": TEAM}
         if method == "users.info":
             user = str(params.get("user") or "")
             if user not in NAMES:
                 return {"ok": False, "error": "user_not_found"}
             found = {"id": user, "name": NAMES[user].split()[0].lower(), "real_name": NAMES[user]}
-            return {"ok": True, "user": found | {"is_bot": user in BOTS}}
+            theirs = self.people.get(user, {})
+            whose = {} if theirs is None else {"team_id": TEAM, "is_restricted": False} | theirs
+            return {"ok": True, "user": found | {"is_bot": user in BOTS} | whose}
         if method == "conversations.info":
             if channel.startswith("D"):
                 if channel not in DM_WITH:
@@ -154,11 +162,13 @@ class Workspace:
                                                 "user": DM_WITH[channel]}}  # fmt: skip
             if channel in GROUP_DMS:
                 return {"ok": True, "channel": {"id": channel, "name": GROUP_DMS[channel],
-                                                "is_mpim": True, "is_private": True}}  # fmt: skip
+                                                "is_mpim": True, "is_private": True,
+                                                **self.shares(channel)}}  # fmt: skip
             if channel not in CHANNELS:
                 return {"ok": False, "error": "channel_not_found"}
             return {"ok": True, "channel": {"id": channel, "name": CHANNELS[channel],
-                                            "is_channel": True, "is_mpim": False}}  # fmt: skip
+                                            "is_channel": True, "is_mpim": False,
+                                            **self.shares(channel)}}  # fmt: skip
         if method == "conversations.history":
             with self.lock:
                 found = [
@@ -186,6 +196,12 @@ class Workspace:
             return {"ok": True, "type": "message", "channel": channel,
                     "message": self.json_message(here)}  # fmt: skip
         return {"ok": False, "error": "unknown_method"}
+
+    def shares(self, channel: str) -> dict:
+        """Whether a conversation is shared with another workspace, as Slack says it."""
+        said = self.shared.get(channel, {})
+        none = {"is_shared": False, "is_ext_shared": False, "is_org_shared": False}
+        return {} if said is None else none | said
 
     def find(self, channel: str, stamp: str) -> dict | None:
         with self.lock:

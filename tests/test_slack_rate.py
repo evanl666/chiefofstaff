@@ -13,6 +13,7 @@ notifications/initialized, the stream of Slack's own messages (GET), the call, D
 requests for one. One session serves them now, kept across polls, one call at a time."""
 
 import asyncio
+import contextvars
 import json
 import logging
 import threading
@@ -23,7 +24,8 @@ import anyio
 import pytest
 import uvicorn
 from conftest import FakeSlackMcp, FakeTokens, slack_tool
-from mcp.types import CallToolResult, TextContent
+from mcp.shared.exceptions import McpError
+from mcp.types import CONNECTION_CLOSED, CallToolResult, ErrorData, TextContent
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
@@ -34,7 +36,16 @@ from test_slack_source import FakeHost
 from chiefofstaff import bounded
 from chiefofstaff.models import Settings
 from chiefofstaff.sources import slack as slack_module
-from chiefofstaff.sources.slack import PLACES, SEARCH_TOOL, SlackError, SlackMcp, SlackSource
+from chiefofstaff.sources.slack import (
+    PLACES,
+    SEARCH_TOOL,
+    SEND_TOOL,
+    Held,
+    SentUnknownError,
+    SlackError,
+    SlackMcp,
+    SlackSource,
+)
 from chiefofstaff.store import Store
 
 
@@ -302,6 +313,130 @@ async def test_a_session_whose_connection_closed_is_opened_again():
     try:
         assert await mcp.call(SEARCH_TOOL, {"query": "to:me"}) == "ok"
         assert len(opened) == 2
+    finally:
+        await mcp.close()
+
+
+# A send is asked once (an independent review of 0.1.82, R-8: the call was tried again when its
+# connection closed, slack_send_message too, and posted twice).
+
+SEND = (SEND_TOOL, {"channel_id": "C0DEPLOYS", "message": "On it."})
+
+
+class Calls:
+    """A session of Slack's that answers each tool call as `call_tool` says."""
+
+    async def send_request(self, request, _result_type):
+        return await self.call_tool(request.root.params.name, request.root.params.arguments)
+
+
+async def test_a_send_on_a_session_slack_ended_is_refused_not_repeated(slack_here, slack_mcp):
+    """Slack refused it (404 on the session's id): it wasn't taken, and isn't tried again."""
+    mcp = slack_mcp()
+    await mcp.call(SEARCH_TOOL, {"query": "to:me"})
+    slack_here.sessions.clear()
+    slack_here.requests.clear()
+    with pytest.raises(SlackError) as refused:
+        await mcp.call(*SEND)
+    assert not isinstance(refused.value, SentUnknownError), refused.value
+    assert slack_here.requests.count("tools/call") == 1, slack_here.requests
+
+
+async def test_a_send_after_a_quiet_while_opens_a_session_first(slack_here, slack_mcp):
+    """The owner's Send after an hour: the session kept may have been ended by Slack meanwhile.
+    Another is opened first, and it goes, once."""
+    mcp = slack_mcp()
+    await mcp.call(SEARCH_TOOL, {"query": "to:me"})
+    slack_here.sessions.clear()
+    mcp.kept.answered -= 3600
+    slack_here.requests.clear()
+    assert await mcp.call(*SEND) == SlackHere.ANSWER
+    assert slack_here.requests.count("tools/call") == 1, slack_here.requests
+    assert slack_here.requests.count("initialize") == 1, slack_here.requests
+    slack_here.requests.clear()
+    assert await mcp.call(*SEND) == SlackHere.ANSWER
+    assert slack_here.requests == ["tools/call"], "one that answered just now is kept"
+
+
+async def test_nothing_after_slacks_answer_makes_a_send_failed(slack_here, slack_mcp):
+    """mcp lists the server's tools after a tool's first answer: Slack refusing that (429, its
+    session ended) said a message posted had not been, for the owner to send again."""
+    slack_here.limited["tools/list"] = "30"
+    mcp = slack_mcp()
+    assert await mcp.call(*SEND) == SlackHere.ANSWER
+    assert "tools/list" not in slack_here.requests
+
+
+@pytest.mark.parametrize(
+    "error", [anyio.ClosedResourceError(), anyio.EndOfStream(), TimeoutError(),
+              McpError(ErrorData(code=CONNECTION_CLOSED, message="Connection closed"))],
+    ids=["closed", "ended", "no answer", "mcp's"],
+)  # fmt: skip
+async def test_a_send_whose_connection_closed_may_have_been_taken(error):
+    """Nobody can tell: never asked again, and said so. A read is tried again, as before."""
+    asked, opened = [], []
+
+    class Closes(Calls):
+        async def call_tool(self, name, arguments):
+            asked.append(name)
+            raise error
+
+    @asynccontextmanager
+    async def connect():
+        opened.append(Closes())
+        yield opened[-1]
+
+    mcp = SlackMcp(lambda: "xoxp-test", url="http://127.0.0.1:9/mcp", api="")
+    mcp.connect = connect  # type: ignore[method-assign]
+    try:
+        with pytest.raises(SentUnknownError):
+            await mcp.call(*SEND)
+        assert (asked, len(opened)) == ([SEND_TOOL], 1)
+    finally:
+        await mcp.close()
+
+
+async def test_what_is_read_last_reads_on_the_sends_own_connection():
+    """The last look before a send (`before`) holds the one connection to Slack: its reads go on
+    it, nothing else between it and the send, and one it holds back is never asked."""
+    asked = []
+
+    class Session(Calls):
+        async def call_tool(self, name, arguments):
+            asked.append((name, arguments.get("query", "")))
+            return CallToolResult(content=[TextContent(type="text", text="ok")], isError=False)
+
+    @asynccontextmanager
+    async def connect():
+        yield Session()
+
+    mcp = SlackMcp(lambda: "xoxp-test", url="http://127.0.0.1:9/mcp", api="")
+    mcp.connect = connect  # type: ignore[method-assign]
+    others = []
+
+    async def look():
+        another = mcp.call(SEARCH_TOOL, {"query": "another's"})
+        others.append(asyncio.create_task(another, context=contextvars.Context()))
+        await asyncio.sleep(0.01)
+        assert await mcp.call(SEARCH_TOOL, {"query": "the last look"}) == "ok"
+
+    async def no():
+        await look()
+        raise Held("no")
+
+    try:
+        assert await mcp.call(*SEND, before=look) == "ok"
+        await others[0]
+        assert asked == [
+            (SEARCH_TOOL, "the last look"),
+            (SEND_TOOL, ""),
+            (SEARCH_TOOL, "another's"),
+        ]
+        asked.clear()
+        with pytest.raises(Held):
+            await mcp.call(*SEND, before=no)
+        await others[1]
+        assert SEND_TOOL not in [name for name, _ in asked]
     finally:
         await mcp.close()
 

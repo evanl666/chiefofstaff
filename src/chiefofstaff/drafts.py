@@ -30,7 +30,7 @@ from .sources.github import (
     merge_refusal,
     posted_text,
 )
-from .sources.slack import describe, message_keys, plain
+from .sources.slack import Held, SentUnknownError, describe, message_keys, plain
 from .store import hours_ago, now
 from .tasks import OPEN
 
@@ -166,8 +166,12 @@ MERGING = "Merging: GitHub merges its stack in the background; this card says wh
 STILL_MERGING = "GitHub is still merging its stack: see the PR. This card goes once it's merged."
 
 
-class Unsent(ValueError):  # noqa: N818  (not an error: Autopilot's reply taken back)
-    """A reply Autopilot sends, not posted after all: what its `still` said at the very moment
+class NotKnownError(RuntimeError):
+    """A send Slack may have taken before it failed (SentUnknownError), as its card says it."""
+
+
+class Unsent(Held, ValueError):  # noqa: N818  (not an error: Autopilot's reply taken back)
+    """A reply Autopilot sends, not posted after all: what it read last said, at the very moment
     of its post (autopilot/replies.py)."""
 
     def __init__(self, why: str):
@@ -212,6 +216,10 @@ class Drafts:
     ) -> dict:
         """`handed`: a reply sent for the owner, in the thread of a message they handed over
         with their delegate emoji (see send_handed), not by their decision."""
+        if handed is None:
+            # Their own decision comes first: one Autopilot is sending, its post not begun (it
+            # may wait for Slack's connection, the lock below held), isn't posted after all.
+            self.runtime.autopilot.owner_deciding(draft_id)
         async with self.draft_lock:
             draft = self.store.draft(draft_id)
             try:
@@ -266,7 +274,8 @@ class Drafts:
     ) -> dict:
         """The owner's decision on a pending draft; the caller holds draft_lock. `handed`: sent
         for them, in the thread of a message they handed over (resolve), or by Autopilot
-        ({"autopilot": True, "still": why it may not go now, or "": autopilot/replies.py)."""
+        ({"autopilot": True, "before": what reads all that decides it again as it is posted, and
+        raises Unsent: autopilot/replies.py)."""
         draft = self.store.draft(draft_id)
         if draft["status"] != "pending":
             raise ValueError(handled_why(draft) or "This draft was already handled.")
@@ -388,7 +397,12 @@ class Drafts:
                 f"Not sent yet: post {self.shown(review)} first, or reject it. This reply may "
                 "speak of it as posted."
             )
-        if draft["kind"] == "slack" and decision.content.get("send_anyway") is not True:
+        before = (handed or {}).get("before")
+        if (
+            draft["kind"] == "slack"
+            and before is None  # (Autopilot's reads it itself, strictly, as it is posted.)
+            and decision.content.get("send_anyway") is not True
+        ):
             try:
                 await self.check_conversation(draft)
             except ValueError:
@@ -406,25 +420,51 @@ class Drafts:
             draft = self.store.update_draft_target(
                 draft_id, {**draft["target"], "verdict": verdict}
             )
-        if handed and (still := handed.get("still")) and (why := still()):
-            # Autopilot's reply: Stop, Pause, Cancel or the owner came first, during the reads
-            # above. Checked with nothing awaited between here and its post.
-            raise Unsent(why)
         self.store.update_draft(draft_id, status="sending", final_text=final)
         # When it began to go out: what a check after a restart reads back from (check_uncertain).
         self.store.set(f"sendingat:{draft_id}", now())
         try:
             if draft["kind"] == "slack":
-                outcome = await self.runtime.slack.send(draft["target"], final)
+                outcome = await self.runtime.slack.send(
+                    draft["target"], final, **({"before": before} if before else {})
+                )
             else:
                 outcome = await self.runtime.github.publish_review(draft["target"], final)
                 if draft["target"].get("in_reply_to") and decision.content.get(
                     "resolve", draft["target"].get("resolve", False)
                 ):
                     outcome += await self.resolve_conversation(draft)
+        except Held:
+            # Autopilot's reply: what it read last, at the moment of its post, holds it back.
+            self.store.delete(f"sendingat:{draft_id}")
+            self.bus.publish("draft", self.store.undrafted(draft_id))
+            raise
+        except SentUnknownError as exc:
+            # Slack may have taken it: never sent again by itself, and the card says so, until
+            # Slack's search finds it or the owner settles it (settle_uncertain).
+            error = describe(exc)[:400].rstrip(".")
+            draft = self.store.update_draft(
+                draft_id,
+                status="uncertain",
+                outcome=f"Not known whether it went out: {error}. Look in Slack, then mark it as "
+                "sent, or send it again if it is missing.",
+            )
+            self.bus.publish("draft", draft)
+            await self.tell_drafter(
+                draft,
+                f"It isn't known whether draft {draft_id} went out ({error}): the owner looks. "
+                "Do not draft it again unless asked.",
+                display=f"Not known whether it went out: {self.shown(draft)}.",
+            )
+            self.runtime.background(self.check_uncertain("just after"))
+            raise NotKnownError(
+                f"Not known whether it went out: {error}. Look in Slack before sending it again."
+            ) from exc
         except Exception as exc:
             self.store.delete(f"sendingat:{draft_id}")
             error = describe(exc)[:1000]
+            if before is not None:
+                self.store.undrafted(draft_id)  # (Its 🤖 is Autopilot's, not the owner's text.)
             if STALE_DRAFT.search(error):
                 # It cannot go as it is (the PR moved on): its session drafts it again.
                 draft = self.store.update_draft(
@@ -1556,8 +1596,9 @@ class Drafts:
         self.store.update_draft(draft["id"], status="pending")
         return await self.decide(draft["id"], decision)
 
-    async def check_uncertain(self):
-        """After a restart: look in Slack and GitHub whether interrupted sends went out.
+    async def check_uncertain(self, when: str = "after a restart"):
+        """After a restart, or a send whose answer never came (`when`): look in Slack and GitHub
+        whether interrupted sends went out.
 
         The lookups run outside draft_lock; the owner may settle a draft meanwhile, so each
         result is applied under the lock and only to a draft that is still uncertain.
@@ -1599,15 +1640,15 @@ class Drafts:
             async with self.draft_lock:
                 if self.store.draft(draft["id"])["status"] == "uncertain":
                     self.store.delete(f"sendingat:{draft['id']}")
-                    await self.settle_checked(draft, found)
+                    await self.settle_checked(draft, found, when)
 
-    async def settle_checked(self, draft: dict, found: str):
+    async def settle_checked(self, draft: dict, found: str, when: str = "after a restart"):
         """Apply what check_uncertain_drafts found; the caller holds draft_lock."""
         if found:
             draft = self.store.update_draft(
                 draft["id"],
                 status="sent",
-                outcome=f"Delivered (confirmed after a restart): {found}"[:1000],
+                outcome=f"Delivered (confirmed {when}): {found}"[:1000],
                 resolved_at=now(),
             )
             self.after_sent(draft, found)
@@ -1615,25 +1656,25 @@ class Drafts:
             await self.tell_drafter(
                 draft,
                 f"Draft {draft['id']} was sent.",
-                display=f"Sent (confirmed after a restart): {self.shown(draft)}.",
+                display=f"Sent (confirmed {when}): {self.shown(draft)}.",
             )
             self.tell_router(
                 draft,
-                "Sent (confirmed after a restart).",
-                display="Sent (confirmed after a restart)",
+                f"Sent (confirmed {when}).",
+                display=f"Sent (confirmed {when})",
             )
         elif draft["kind"] == "github":
             # GitHub lists reviews at once: it was not published, so it can be approved again.
             draft = self.store.update_draft(
                 draft["id"],
                 status="pending",
-                outcome="Not published (checked after a restart).",
+                outcome=f"Not published (checked {when}).",
             )
         else:
             # Slack search can lag: the owner decides.
             draft = self.store.update_draft(
                 draft["id"],
-                outcome="Not found in Slack after a restart. Send it again if it is missing.",
+                outcome=f"Not found in Slack {when}. Send it again if it is missing.",
             )
         self.bus.publish("draft", draft)
 

@@ -101,7 +101,9 @@ async def make_world(
         async def list_tools(self):
             return await server.list_tools()
 
-        async def call(self, name, arguments):
+        async def call(self, name, arguments, before=None):
+            if before is not None:
+                await before()
             self.calls.append((name, arguments))
             result = await server.call_tool(name, arguments)
             blocks = result[0] if isinstance(result, tuple) else result

@@ -11,8 +11,9 @@ decides whether it may, on Slack's own word for the place and on the text as it 
   thread of a message that mentions the owner, or a thread they handed over (their reaction
   still theirs); someone else wrote last there, in the last RECENT; not a bot or an app (Slack's
   is_bot, by id or profile: is_bot), nor an automatic message (automatic: another agent's reply
-  ending with a robot, or sent using an app); at most MOST_PER_PLACE a day, what is being sent
-  counted.
+  ending with a robot, or sent using an app); nobody there from outside the owner's workspace, on
+  Slack's word (outsiders: another workspace's, a guest, a channel shared with one); at most
+  MOST_PER_PLACE a day, what is being sent counted.
 - **What** (refusal), checked exactly as it would be sent (0.1.81 RC1 QA: nothing taken out
   first): one line of plain text (unusual: no emoji or :shortcode: but the app's own label, no
   line break, hidden character, symbol or letter of another alphabet than Latin and Chinese,
@@ -36,11 +37,12 @@ decides whether it may, on Slack's own word for the place and on the text as it 
   what the privacy scan finds, what only they decide (judge.PERMISSION, judge.RISK), more than
   LONGEST characters: as English and Chinese words say them (WHEN, DECIDES, PROMISE), and as the
   judge reads the rest.
-- **When**: DELAY after the card was made, everything checked again first (the message it answers
-  too: edited or deleted since, it is another), and again at the
-  very moment of its post (reply_still, after Slack's reads); Stop, the run's end, Pause
-  (today's credits), *Pause watching*, Cancel and the owner's own answer take it back at once,
-  its card theirs again, saying why."""
+- **When**: DELAY after the card was made, and no more than LATE past it. Everything is read again
+  first (look_again), and once more at the very moment of its post, with Slack's connection its own
+  (SlackMcp.sending): every message there since the owner last wrote must be as it was when it was
+  queued, and none new. What can't be read, it isn't sent. Stop, the run's end, Pause (today's
+  credits), *Pause watching*, Cancel and the owner's own answer take it back until then, its card
+  theirs again, saying why. A post Slack may have taken is never tried again (not_known)."""
 
 from __future__ import annotations
 
@@ -52,12 +54,13 @@ import re
 import time
 import unicodedata
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from typing import TYPE_CHECKING, Any
 
-from ..drafts import Unsent, not_like_them
+from ..drafts import NotKnownError, Unsent, not_like_them
 from ..ingress import PAGE
 from ..models import DraftDecision
 from ..roles import SLACK
@@ -66,7 +69,7 @@ from ..sources.slack import unattributed
 from ..threads import SLACK_CONVERSATION, SLACK_THREAD
 from . import basis, grammar, judge
 from .addressed import Addressed, addressed
-from .answers import Later, Withdrawn
+from .answers import Later, NotKnown, Withdrawn
 from .judge import PERMISSION, RISK
 from .logbook import CLAIMED, PARKED, QUEUED, UNKNOWN, UNSENT
 
@@ -91,10 +94,12 @@ RECENT = timedelta(hours=24)
 # where; counted as its post begins, so a stop in the middle of one still counts.
 A_DAY = 86400.0
 SENT = "autopilot:slackreplies"
-# What the judge said of a reply queued (SENDS), and how long past its time one waits for it.
+# What the judge said of a reply queued (SENDS).
 JUDGED = "autopilot:replyjudged:"
 SENDS = "sends"
-JUDGE_LATE = 300.0
+# How long past its time a reply may still go (the judge's word awaited, the connection to Slack
+# busy). Past it, this computer slept or Chief of Staff was stopped: nobody was there to cancel it.
+LATE = 180.0
 # What the owner said for a conversation, by the session it went to: the Router's messages it
 # passed on by their refs ({owner:<ref>}) with that conversation's key, and their words typed on
 # that conversation's card (Ask to redo…), each with its keys (bound_words).
@@ -123,7 +128,11 @@ TYPED = "you wrote to the session that drafted it"
 STALE = "the message it answers is more than a day old"
 BOT = "a bot or an app wrote there"
 AUTOMATIC = "the message there looks automatic"
-CHANGED = "the message it answers was edited or deleted"
+CHANGED = "a message there was edited or deleted"
+WROTE = "someone wrote there since"
+OUTSIDE = "someone from outside your workspace may be there"
+UNTOLD = "Slack didn't say whether everyone there is in your workspace"
+TOO_LATE = "its time passed while Chief of Staff was asleep or stopped"
 DOUBTED = "Autopilot isn't sure it says only what you meant"
 UNJUDGED = "Autopilot couldn't check just now that it says only what you meant"
 EMOJI_HELD = "it holds an emoji or a symbol"
@@ -342,9 +351,21 @@ def automatic(entry: dict) -> bool:
 
 
 def version(entry: dict) -> str:
-    """A Slack message as it stood: its ts and its words."""
-    words = str(entry.get("said") or entry.get("text") or "")
+    """A Slack message as it stood: its ts, who wrote it and its words."""
+    words = f"{entry.get('user')}:{entry.get('said') or entry.get('text') or ''}"
     return f"{entry.get('ts')}:{hashlib.sha256(words.encode()).hexdigest()[:16]}"
+
+
+def moved(seen: Sequence[str], place: dict) -> str:
+    """What changed in a conversation since a reply was queued for it ("" when nothing did): each
+    message since the owner last wrote is there as it stood, and none is new."""
+    now = place["since"]
+    if seen and list(seen) == now:
+        return ""
+    newest = max((float(one.partition(":")[0]) for one in seen), default=0.0)
+    if any(float(one.partition(":")[0]) > newest for one in now):
+        return YOURS if place.get("why") == YOURS else WROTE
+    return CHANGED
 
 
 @dataclass(frozen=True)
@@ -478,7 +499,7 @@ class Replies:
             logger.info("Autopilot couldn't read Slack for a reply.", exc_info=True)
             place = {"kind": "", "names": frozenset(), "why": UNREAD}
         if not place["kind"]:
-            if place.get("why") in {UNREAD, STALE, AUTOMATIC}:
+            if place.get("why") in {UNREAD, STALE, AUTOMATIC, OUTSIDE, UNTOLD}:
                 self.leave_reply(draft, place["why"], ticket)
             return None
         if self.origins.of(row["id"]):
@@ -518,7 +539,8 @@ class Replies:
         "owner": the owner's own (each {"ts", "text"}), "newest": the newest message, "handed": the
         message handed over}, "why" when it isn't Autopilot's: also when that newest message is
         more than RECENT old (STALE), looks automatic (AUTOMATIC), or is a bot's or an app's (BOT:
-        Slack's is_bot, whatever its id)."""
+        Slack's is_bot, whatever its id); and when anyone there may be from outside the owner's
+        workspace (OUTSIDE), or Slack doesn't say (UNTOLD)."""
         slack = self.runtime.slack
         target = draft["target"]
         channel, thread = target.get("channel_id") or "", target.get("thread_ts") or ""
@@ -556,6 +578,7 @@ class Replies:
             "talk": messages[-8:],
             "owner": [e for e in messages if e.get("user") == owner],
             "newest": newest,
+            "since": self.since_they_wrote(messages, owner),
         }
         if newest.get("user") == owner:
             return {**none, **place, "kind": "", "why": YOURS}
@@ -585,7 +608,21 @@ class Replies:
         bot = await slack.is_bot(str(newest.get("user") or ""))
         if bot is None:
             return {**place, "kind": "", "why": UNREAD}
-        return {**place, "kind": "", "why": BOT} if bot else place
+        if bot:
+            return {**place, "kind": "", "why": BOT}
+        outside = await slack.outsiders(channel, place["people"])
+        if outside is None:
+            return {**place, "kind": "", "why": UNTOLD}
+        return {**place, "kind": "", "why": OUTSIDE} if outside else place
+
+    def since_they_wrote(self: Autopilot, messages: list[dict], owner: str) -> list[str]:  # type: ignore[misc]
+        """Each message there since the owner last wrote (theirs first), as it stands (version),
+        Chief of Staff's own posts too: what a reply answers, all of it."""
+        theirs = [
+            at for at, one in enumerate(messages)
+            if one.get("user") == owner and not self.posted_by_us(one["ts"])
+        ]  # fmt: skip
+        return [version(one) for one in messages[theirs[-1] if theirs else 0 :]]
 
     def owner_words(self: Autopilot, row: dict, draft: dict,  # type: ignore[misc]
                     place: dict) -> list[Said]:  # fmt: skip
@@ -602,20 +639,21 @@ class Replies:
                              entry.get("said") or entry.get("text") or ""):  # fmt: skip
                 found.append(words)
         moment = datetime.fromtimestamp(since, UTC).isoformat()
-        for identifier, text in self.bound_words(row["id"], place, moment):
+        for identifier, text, whole in self.bound_words(row["id"], place, moment):
             if words := said(identifier, text):
-                found.append(words)
+                found.append(replace(words, whole=whole))
         return found
 
     def bound_words(self: Autopilot, session_id: str, place: dict,  # type: ignore[misc]
-                    since: str) -> list[tuple[str, str]]:  # fmt: skip
+                    since: str) -> list[tuple[str, str, str]]:  # fmt: skip
         """What the owner said in Chief of Staff for this conversation, to the session that
         drafted the reply, since then: their words typed on its card; or a message of theirs the
         Router acted on, still theirs, typed in the page, that addresses the person who is there
         (meant_for: only what follows the address). With the conversations' keys the Router gave,
         only in the one it gave for that message, to any session (PASSED: A-5); with none, only
         in their DM, where the owner said so. Nothing they typed to the session otherwise, nor
-        said for another conversation."""
+        said for another conversation. Each with the whole of what they typed, for the judge: whom
+        it names is part of it."""
         found = []
         passed = self.passed()
         for kept in json.loads(self.store.get(f"{SLACK_WORDS}{session_id}") or "[]"):
@@ -626,7 +664,8 @@ class Replies:
                 continue
             identifier = str(kept.get("id") or "")
             if identifier.startswith("card:"):
-                found.append((identifier, str(kept.get("text") or "")))
+                words = str(kept.get("text") or "")
+                found.append((identifier, words, f"(Typed on this reply's card) {words}"))
                 continue
             number = identifier.removeprefix("message:")
             if not number.isdigit():
@@ -639,7 +678,8 @@ class Replies:
                 (int(number), PAGE),
             )
             if message and (words := self.meant_for(message["text"], place, bool(keys))):
-                found.append((f"message:{message['id']}", words))
+                whole = f"(Typed to Chief of Staff, not there) {message['text']}"
+                found.append((f"message:{message['id']}", words, whole))
         return found
 
     def meant_for(self: Autopilot, text: str, place: dict, keyed: bool) -> str:  # type: ignore[misc]
@@ -765,7 +805,7 @@ class Replies:
             self.book.queue(ticket[0], entry["id"], KIND,
                             {"draft": draft["id"], "text": draft["text"], "due": due, "at": at,
                              "place": place["key"], "session_id": row["id"],
-                             "answers": version(place["newest"]), "judge": judged},
+                             "seen": place["since"], "judge": judged},
                             ticket[1])  # fmt: skip
             self.store.delete(f"autopilot:setaside:{draft['id']}")
         if judged:  # It is read while it waits.
@@ -802,6 +842,8 @@ class Replies:
         go ("" when it is sure of it): read with the latest there and all they said."""
         draft = self.store.draft(item["payload"]["draft"])
         place = await self.place_of(draft)
+        if "since" in place and (why := moved(item["payload"].get("seen") or [], place)):
+            return why  # (What it would be judged on isn't what it answers.)
         if not place["kind"]:
             return place.get("why") or UNREAD
         row = self.store.find_session(draft["session_id"]) or {}
@@ -817,6 +859,7 @@ class Replies:
         asked = judge.reply_prompt(
             reply=draft["text"].strip(),
             where=self.runtime.drafts.shown(draft),
+            people=sorted(set(place["people"].values()) - {""}),
             talk=[
                 (who(one), str(one.get("said") or one.get("text") or "")) for one in place["talk"]
             ],
@@ -859,6 +902,12 @@ class Replies:
             self.forget_reply(item)
             if isinstance(exc, Withdrawn):
                 self.say_it_waits(item, exc.returned)
+            elif isinstance(exc, NotKnown):
+                self.runtime.alert(
+                    item["payload"]["text"], session_id=item["payload"]["session_id"],
+                    needs_action=True, title="Not known whether your Slack reply went out",
+                    draft_id=item["payload"]["draft"],
+                )  # fmt: skip
             raise
         self.forget_reply(item)
         return sent
@@ -877,10 +926,74 @@ class Replies:
         for key in (POSTING, CANCELLING, JUDGED):
             self.store.delete(f"{key}{item['entry']}")
 
+    async def look_again(self: Autopilot, item: dict, draft: dict  # type: ignore[misc]
+                         ) -> tuple[str, dict, list[dict]]:  # fmt: skip
+        """Everything that decides a reply, read again: Slack on, and the conversation one Chief
+        of Staff watches; no review it speaks of waiting; its card and who drafted it; the place, on
+        Slack's word (place_of: who wrote last, whether anyone is from outside); that every message
+        there since the owner last wrote is as it was when it was queued (`seen`), none since; its
+        words (refusal); a reaction that hands it over, still theirs. Why it may not go ("" when
+        it may), the place and the owner's words it repeats. Raises when something can't be read."""
+        fresh = self.store.draft(draft["id"])
+        if fresh["text"] != item["payload"]["text"] or fresh["status"] not in {
+            "pending",
+            "sending",
+        }:
+            return "it was answered or redrafted meanwhile", {}, []
+        slack = self.runtime.slack
+        if not self.store.settings().slack_enabled:
+            return "Slack is off in Settings", {}, []
+        if not slack.watches(draft["target"].get("channel_id") or ""):
+            return "it's in a conversation you don't have watched (Settings → Slack)", {}, []
+        if self.runtime.drafts.review_waiting(draft, draft["text"]):
+            return "a review it may speak of isn't posted yet", {}, []
+        row = self.store.find_session(draft["session_id"])
+        if not row or not self.drafter(row, draft):
+            return "the session that drafted it isn't Autopilot's any more", {}, []
+        place = await self.place_of(draft)
+        if "since" in place and (why := moved(item["payload"].get("seen") or [], place)):
+            return why, place, []
+        if not place["kind"]:
+            why = place.get("why") or "it's no longer a conversation Autopilot answers"
+            return why, place, []
+        why, cited = refusal(draft["text"], self.owner_words(row, draft, place), place["names"],
+                             environment())  # fmt: skip
+        if not why and place["kind"] == "handed":
+            handed = place["handed"]
+            theirs = await slack.still_theirs(
+                draft["target"]["channel_id"], handed["ts"], handed["emoji"],
+                handed.get("root", ""),
+            )  # fmt: skip
+            if not theirs:
+                why = f"Slack couldn't confirm the :{handed['emoji']}: is still yours"
+        return why, place, cited
+
+    async def held_back(self: Autopilot, draft: dict, why: str) -> Withdrawn:  # type: ignore[misc]
+        """A reply that doesn't go: why, its card saying what was written there since, if that is
+        why (as the owner's own Send would be held: Drafts.check_conversation)."""
+        if why == WROTE:
+            with suppress(Exception):
+                await self.runtime.drafts.check_conversation(self.store.draft(draft["id"]))
+            since = self.store.draft(draft["id"])["target"].get("moved_on") or {}
+            why = f"{since['who']} wrote there since" if since.get("who") else why
+        return Withdrawn(why, why)
+
+    def not_known(self: Autopilot, item: dict, why: str):  # type: ignore[misc]
+        """A reply whose post began and whose outcome isn't known: said in the record and to the
+        owner, whose card it is (to look in Slack)."""
+        entry = self.book.entry(item["entry"]) or {}
+        self.book.append(
+            item["run_id"], UNKNOWN, f"Not known whether it went out: {entry.get('title')}",
+            state=UNKNOWN, of=item["entry"], subject=entry.get("subject") or "",
+            task_id=entry.get("task_id") or "", why={"rule": "slack", "reason": why},
+        )  # fmt: skip
+
     async def post_reply(self: Autopilot, item: dict) -> str:  # type: ignore[misc]
         payload = item["payload"]
         if clock() < float(payload["due"]):
             raise Later("not yet")
+        if clock() > float(payload["due"]) + LATE:
+            raise Withdrawn(TOO_LATE, TOO_LATE)
         try:
             draft = self.store.draft(payload["draft"])
         except LookupError:
@@ -891,69 +1004,50 @@ class Replies:
             raise Withdrawn(why, why)
         if payload.get("judge"):
             judged = self.store.get(f"{JUDGED}{item['entry']}")
-            if not judged and clock() < float(payload["due"]) + JUDGE_LATE:
+            if not judged:
                 # Read still, or its reading ended with Chief of Staff (a restart): read now.
                 self.runtime.background(self.judge_reply(item["entry"]))
                 raise Later("being judged")
             if judged != SENDS:
-                raise Withdrawn(judged or UNJUDGED, judged or UNJUDGED)
-        row = self.store.find_session(draft["session_id"])
-        if not row or not self.drafter(row, draft):
-            raise Withdrawn("its session is gone", "")
-        try:
-            place = await self.place_of(draft)
-        except Exception:
-            logger.info("Autopilot couldn't read Slack for a reply.", exc_info=True)
-            raise Withdrawn(UNREAD, UNREAD) from None
-        seen = float(draft["target"].get("latest_ts") or 0)
-        newest = place.get("newest") or {}
-        if place.get("why") == YOURS and float(newest.get("ts") or 0) > seen:
-            raise Withdrawn(YOURS, YOURS)
-        if not place["kind"]:
-            why = place.get("why") or "it's no longer a conversation Autopilot answers"
-            raise Withdrawn(why, why)
-        answered = str(payload.get("answers") or "")
-        if answered and version(newest) != answered and (
-            float(newest["ts"]) <= float(answered.partition(":")[0])
-        ):  # fmt: skip
-            raise Withdrawn(CHANGED, CHANGED)  # (A newer one: its Send says who wrote since.)
-        why, cited = refusal(draft["text"], self.owner_words(row, draft, place), place["names"],
-                             environment())  # fmt: skip
-        if why:
-            raise Withdrawn(why, why)
-        if place["kind"] == "handed":
-            handed = place["handed"]
-            emoji = handed["emoji"]
-            theirs = await self.runtime.slack.still_theirs(
-                draft["target"]["channel_id"], handed["ts"], emoji, handed.get("root", "")
-            )
-            if not theirs:
-                why = f"Slack couldn't confirm the :{emoji}: is still yours"
-                raise Withdrawn(why, why)
+                raise Withdrawn(judged, judged)
+        seen: dict[str, Any] = {}
+
+        async def look() -> str:
+            """All that decides it, read now ("" when it may go). What can't be read: it waits."""
+            try:
+                why, seen["place"], seen["cited"] = await self.look_again(item, draft)
+            except Exception:
+                logger.info("Autopilot couldn't read Slack for a reply.", exc_info=True)
+                return UNREAD
+            return why or self.reply_still(item)  # (Last, and nothing awaited after it.)
+
+        async def before():
+            """At the moment of its post, Slack's connection its own (SlackMcp.sending): looked at
+            once more, then counted as its post begins. Cancel and Stop come first until here."""
+            if why := await look():
+                raise Unsent(why)
+            with self.store.transaction():
+                self.store.set(f"{POSTING}{item['entry']}", "1")
+                self.count_reply(payload["place"])
+
+        if why := await look():
+            raise await self.held_back(draft, why)
         # Exactly what was checked (refusal), and the app's own label after it.
         decision = DraftDecision(action="send", text=draft["text"].strip() + ROBOT)
-
-        def still() -> str:
-            # At the very moment of its post, after every read (Drafts.decide): "" lets it go.
-            why = self.reply_still(item)
-            if not why:
-                with self.store.transaction():
-                    self.store.set(f"{POSTING}{item['entry']}", "1")
-                    self.count_reply(payload["place"])
-            return why
-
         try:
             await self.runtime.drafts.resolve(draft["id"], decision,
-                                              {"autopilot": True, "still": still})  # fmt: skip
+                                              {"autopilot": True, "before": before})  # fmt: skip
         except Unsent as exc:
-            raise Withdrawn(exc.why, exc.why) from None
+            raise await self.held_back(draft, exc.why) from None
+        except NotKnownError as exc:
+            # Slack may have taken it: never sent again by itself (Drafts.check_uncertain looks).
+            self.not_known(item, str(exc))
+            raise NotKnown(str(exc)) from None
         except ValueError as exc:
-            held = self.store.draft(draft["id"])
-            moved = held["target"].get("moved_on") or {}
-            why = f"{moved.get('who') or 'someone'} wrote there since" if moved else str(exc)
-            raise Withdrawn(why, why) from None
+            raise Withdrawn(str(exc), str(exc)) from None
         except RuntimeError as exc:
             raise Withdrawn(f"Slack didn't take it ({exc})", "Slack didn't take it") from None
+        place, cited = seen["place"], seen["cited"]
         sent = self.store.draft(draft["id"])
         entry = self.book.entry(item["entry"]) or {}
         replied = self.book.append(
@@ -990,10 +1084,11 @@ class Replies:
         ))  # fmt: skip
 
     def reply_still(self: Autopilot, item: dict) -> str:  # type: ignore[misc]
-        """Why a reply due can't go out now ("" when it can): read when its delivery begins and
-        again at the very moment of its post, after Slack's reads (0.1.81 RC1 QA, A-6). Stop or
-        the run's end, today's credits, *Pause watching*, today's limit, the owner's Cancel, or
-        their words to the session that drafted it since it was queued."""
+        """Why a reply due can't go out now ("" when it can), by what Chief of Staff keeps: read
+        when its delivery begins and again at the very moment of its post, after Slack's reads
+        (0.1.81 RC1 QA, A-6). Stop or the run's end, today's credits, *Pause watching*, its limits
+        (a day's, one conversation's), its time long passed, the owner's Cancel, or their words to
+        the session that drafted it since it was queued."""
         if not self.holds((item["run_id"], item["generation"])):
             return RUN_OVER
         if self.paused():
@@ -1004,6 +1099,11 @@ class Replies:
             return CANCELLED
         if self.sent_lately() >= MOST_A_DAY:
             return CAP
+        place = (item.get("payload") or {}).get("place") or ""
+        if sum(one.get("place") == place for one in self.lately()) >= MOST_PER_PLACE:
+            return TWICE
+        if clock() > float(item["payload"]["due"]) + LATE:
+            return TOO_LATE
         session_id = (item.get("payload") or {}).get("session_id") or ""
         if session_id and self.store.one(
             "SELECT 1 AS found FROM messages WHERE session_id=? AND kind='owner' AND "
@@ -1013,6 +1113,10 @@ class Replies:
             return TYPED
         return ""
 
+    def posting(self: Autopilot, item: dict) -> bool:  # type: ignore[misc]
+        """Whether a reply's post has begun: it may arrive, whatever is pressed now."""
+        return bool(self.store.get(f"{POSTING}{item['entry']}"))
+
     # Taken back: Cancel, the owner's own answer, Stop's kin.
 
     def cancel(self: Autopilot, entry_id: str) -> str:  # type: ignore[misc]
@@ -1020,8 +1124,8 @@ class Replies:
         being sent: not posted after all (reply_still), unless its post has begun."""
         item = next((row for row in self.pending_replies() if row["entry"] == entry_id), None)
         if item is not None and item["state"] == CLAIMED:
-            if self.store.get(f"{POSTING}{entry_id}"):
-                raise ValueError("That reply is being posted.")
+            if self.posting(item):
+                raise ValueError("That reply is being posted: it may still arrive.")
             self.store.set(f"{CANCELLING}{entry_id}", "1")
             return "Autopilot won't send it: it waits for you."
         if item is None or not self.book.withdraw_item(item, CANCELLED, CANCELLED):
@@ -1050,6 +1154,16 @@ class Replies:
         """The owner's own Send, edit, Reject or Ask to redo on a card: theirs, at once."""
         if draft["kind"] == "slack" and self.book.exists():
             self.take_replies_back("you answered it yourself", draft_id=draft["id"])
+
+    def owner_deciding(self: Autopilot, draft_id: str):  # type: ignore[misc]
+        """The owner decides on a card (Drafts.resolve, before it waits for its turn there): the
+        reply on it, if Autopilot is sending it and its post hasn't begun, doesn't go."""
+        if not self.ticked or not self.book.exists():
+            return
+        for item in self.pending_replies():
+            ours = item["payload"].get("draft") == draft_id and item["state"] == CLAIMED
+            if ours and not self.posting(item):
+                self.store.set(f"{CANCELLING}{item['entry']}", "1")
 
     def owner_typed(self: Autopilot, row: dict):  # type: ignore[misc]
         """The owner wrote to a session in the page: what it drafted is theirs again."""
@@ -1119,13 +1233,7 @@ class Replies:
             if not begun:
                 self.book.withdraw_claimed(item, RESTARTED, RESTARTED)
                 continue
-            entry = self.book.entry(item["entry"]) or {}
-            self.book.append(
-                item["run_id"], UNKNOWN, f"Not known whether it went out: {entry.get('title')}",
-                state=UNKNOWN, of=item["entry"], subject=entry.get("subject") or "",
-                task_id=entry.get("task_id") or "",
-                why={"rule": "slack", "reason": RESTARTED},
-            )  # fmt: skip
+            self.not_known(item, RESTARTED)
             self.book.finish(item["id"], UNKNOWN, RESTARTED)
 
     def sending(self: Autopilot) -> dict[str, dict[str, Any]]:  # type: ignore[misc]

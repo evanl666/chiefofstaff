@@ -15,8 +15,9 @@ import logging
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Protocol, TypeVar
 
@@ -27,7 +28,14 @@ from keyring.errors import KeyringError
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
-from mcp.types import CONNECTION_CLOSED, TextContent
+from mcp.types import (
+    CONNECTION_CLOSED,
+    CallToolRequest,
+    CallToolRequestParams,
+    CallToolResult,
+    ClientRequest,
+    TextContent,
+)
 
 from .. import bounded, threads
 from ..models import slack_channel
@@ -105,6 +113,9 @@ FAST_SECONDS = 12
 # answers in seconds; the owner's 0.1.75 log had one past it about every 500 polls
 # (r77-slack-watch-timeout): Slack's stall, not too short a wait.
 CALL_SECONDS = 60
+# A kept session that answered this lately (seconds) takes a send; an older one is opened anew
+# first: Slack may have ended it meanwhile, and a send is never tried twice (SlackMcp.sending).
+ANSWERED_LATELY = 30
 # After a poll that failed the next waits twice as long as the last, up to this (seconds); one
 # that works brings back the owner's pace (Settings).
 BACKOFF_SECONDS = 30 * 60
@@ -146,6 +157,31 @@ BASE = re.compile(r"(https://[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)?\.slack\.com)/ar
 
 class SlackError(RuntimeError):
     pass
+
+
+class SentUnknownError(SlackError):
+    """A send failed once it had begun: Slack may have taken it. Never sent again by itself."""
+
+
+class Held(Exception):  # noqa: N818  (not an error: what is read last said not to)
+    """A send that what was read at its last moment (SlackMcp.sending's `before`) holds back:
+    nothing was sent."""
+
+
+# What is read last before a send (SlackMcp.sending); it raises Held when it may not go.
+Before = Callable[[], Awaitable[None]]
+
+
+class LastLook:
+    """While a send's `before` reads, with the connection's lock held: its own calls go on that
+    session (SlackMcp.on_session) rather than wait for the lock; over once it ends, for anything
+    it started too."""
+
+    def __init__(self):
+        self.open = True
+
+
+LOOKING: ContextVar[LastLook | None] = ContextVar("slack_last_look", default=None)
 
 
 class SlackRateLimitError(SlackError):
@@ -268,6 +304,7 @@ class Kept:
 
     def __init__(self, token: str):
         self.token = token
+        self.answered = time.monotonic()  # When it was opened, or last answered.
         self.session: ClientSession | None = None
         self.keeper: asyncio.Task[BaseException | None] | None = None
         self.opened = asyncio.Event()
@@ -296,6 +333,30 @@ def gone(error: BaseException) -> bool:
     if isinstance(error, anyio.ClosedResourceError | anyio.BrokenResourceError | anyio.EndOfStream):
         return True
     return error.__cause__ is not None and gone(error.__cause__)
+
+
+def status_of(error: BaseException | None) -> int:
+    """The HTTP status a call failed with (one of a group's, a cause's too), else 0."""
+    if error is None:
+        return 0
+    if isinstance(error, BaseExceptionGroup):
+        return next((code for inner in error.exceptions if (code := status_of(inner))), 0)
+    if isinstance(error, httpx.HTTPStatusError):
+        return error.response.status_code
+    return status_of(error.__cause__)
+
+
+def not_taken(error: BaseException) -> bool:
+    """Whether a send that failed once it began was surely not taken: refused by its HTTP status
+    (4xx: no session of that id, the token), its session ended before it, or a connection that
+    never opened. Anything else (no answer, a connection closed under it) may have been."""
+    if (status := status_of(error)) and 400 <= status < 500 and status != 408:
+        return True
+    if isinstance(error, BaseExceptionGroup):
+        return all(not_taken(inner) for inner in error.exceptions)
+    if isinstance(error, McpError):
+        return error.error.message == "Session terminated"
+    return isinstance(error, httpx.ConnectError | httpx.ConnectTimeout | httpx.PoolTimeout)
 
 
 def retrieved(task: asyncio.Future):
@@ -489,6 +550,7 @@ class SlackMcp:
                 self.retire(kept)
         if asking.done():
             if (error := asking.exception()) is None:
+                kept.answered = time.monotonic()
                 return asking.result()
             # What ended the session, which the call says only as "Connection closed".
             raise (keeper.done() and not keeper.cancelled() and keeper.result()) or error
@@ -501,43 +563,93 @@ class SlackMcp:
     ) -> Asked:
         """`ask` (of `method`: a tool, or tools/list) of its session, one call at a time, within
         CALL_SECONDS: the session opened first if need be. One that Slack ended under it, or
-        whose connection closed (gone), is opened again and `ask` tried again on it, once.
-        Slack's 429 is not tried again (SlackRateLimitError): nothing goes to that method before
-        Slack's wait is over, and the session it ended is let go."""
+        whose connection closed (gone), is opened again and `ask` tried again on it, once
+        (never a send: sending). Slack's 429 is not tried again (SlackRateLimitError): nothing
+        goes to that method before Slack's wait is over, and the session it ended is let go."""
+        self.held(method)
+        if (looking := LOOKING.get()) and looking.open:
+            return await self.with_lock(method, ask)  # (The send about to go holds the lock.)
+        async with self.lock, asyncio.timeout(CALL_SECONDS):
+            return await self.with_lock(method, ask)
+
+    async def with_lock(
+        self, method: str, ask: Callable[[ClientSession], Awaitable[Asked]], once: bool = False
+    ) -> Asked:
+        """on_session, with the connection's lock held. `once`: never tried again, on the session
+        open now (sending)."""
+        self.held(method)  # (A 429 the call before got.)
+        limited: list[float] = []
+        self.limited = limited
+        kept: Kept | None = None
+        try:
+            kept = await self.opened()
+            try:
+                return await self.asked(kept, ask)
+            except Exception as exc:
+                if (
+                    once
+                    or limited
+                    or self.closed
+                    or bounded.cancelled_now()
+                    or not gone(exc)
+                ):  # fmt: skip
+                    raise
+                logger.info("Slack's MCP session ended (%s); another opened.", describe(exc)[:200])
+                self.retire(kept)
+            kept = await self.opened()
+            return await self.asked(kept, ask)
+        except Exception as exc:
+            if bounded.cancelled_now():
+                # A cancel (Chief of Staff stopping) some client code turned into an error
+                # (anyio's ClosedResourceError): still a cancel, never a failed call a loop
+                # goes on from (r80-shutdown-hang).
+                raise asyncio.CancelledError from exc
+            if limited:
+                # Slack's 429, however mcp said it (HTTPStatusError, ClosedResourceError).
+                if kept:
+                    self.retire(kept)
+                raise self.rate_limited(method, max(limited)) from exc
+            raise
+        finally:
+            self.limited = None
+
+    async def sending(
+        self, method: str, ask: Callable[[ClientSession], Awaitable[Asked]], before: Before | None
+    ) -> Asked:
+        """`ask`, which posts something: asked once, never again, whatever becomes of it (a call
+        tried again when its connection closed posted twice; an independent review of 0.1.82).
+        On a session that answered lately, else one opened now: one Slack ended while it was
+        idle would refuse it. `before`: what is read last, with the lock held (on the same
+        session: LastLook), and raises Held when it may not go after all; nothing is awaited
+        between its end and the send. What fails once the send began, unless Slack refused it, may
+        have been posted: SentUnknownError."""
         self.held(method)
         async with self.lock:
-            self.held(method)  # (A 429 the call before got.)
-            limited: list[float] = []
-            self.limited = limited
-            kept: Kept | None = None
+            began = False
             try:
                 async with asyncio.timeout(CALL_SECONDS):
-                    kept = await self.opened()
-                    try:
-                        return await self.asked(kept, ask)
-                    except Exception as exc:
-                        if limited or self.closed or bounded.cancelled_now() or not gone(exc):
-                            raise
-                        logger.info(
-                            "Slack's MCP session ended (%s); another opened.", describe(exc)[:200]
-                        )
+                    self.held(method)
+                    kept = self.kept
+                    if kept and time.monotonic() - kept.answered > ANSWERED_LATELY:
                         self.retire(kept)
-                    kept = await self.opened()
-                    return await self.asked(kept, ask)
-            except Exception as exc:
-                if bounded.cancelled_now():
-                    # A cancel (Chief of Staff stopping) some client code turned into an error
-                    # (anyio's ClosedResourceError): still a cancel, never a failed call a loop
-                    # goes on from (r80-shutdown-hang).
-                    raise asyncio.CancelledError from exc
-                if limited:
-                    # Slack's 429, however mcp said it (HTTPStatusError, ClosedResourceError).
-                    if kept:
-                        self.retire(kept)
-                    raise self.rate_limited(method, max(limited)) from exc
+                    await self.opened()
+                    if before is not None:
+                        token = LOOKING.set(looking := LastLook())
+                        try:
+                            await before()
+                        finally:
+                            looking.open = False
+                            LOOKING.reset(token)
+                    if not (self.kept and self.kept.usable(self.token() or "")):
+                        raise SlackError("Slack's connection closed before it was sent.")
+                    began = True
+                    return await self.with_lock(method, ask, once=True)
+            except (Held, SlackRateLimitError):
                 raise
-            finally:
-                self.limited = None
+            except Exception as exc:
+                if began and not not_taken(exc):
+                    raise SentUnknownError(f"{describe(exc)[:300] or 'no answer'}") from exc
+                raise
 
     def retire(self, kept: Kept):
         """`kept` used no more: closed in the background (ended), which close waits for."""
@@ -577,11 +689,27 @@ class SlackMcp:
                 raise
             raise SlackError(unreachable(exc)) from exc
 
-    async def call(self, name: str, arguments: dict) -> str:
+    async def call(self, name: str, arguments: dict, before: Before | None = None) -> str:
+        """A tool of Slack's. A send goes once (sending), `before` read last."""
+
+        def ask(session: ClientSession) -> Awaitable[CallToolResult]:
+            return session.call_tool(name, arguments)
+
+        def post(session: ClientSession) -> Awaitable[CallToolResult]:
+            """One request, and done once Slack answers it: call_tool lists the tools after its
+            answer (to check its shape), and that failing would say a message posted wasn't."""
+            request = CallToolRequest(
+                params=CallToolRequestParams(name=name, arguments=arguments)
+            )  # fmt: skip
+            return session.send_request(ClientRequest(request), CallToolResult)
+
         try:
-            result = await self.on_session(name, lambda session: session.call_tool(name, arguments))
+            if name == SEND_TOOL:
+                result = await self.sending(name, post, before)
+            else:
+                result = await self.on_session(name, ask)
         except Exception as exc:
-            if isinstance(exc, SlackError):
+            if isinstance(exc, SlackError | Held):
                 raise
             if refused(exc):
                 said = unreachable(exc)
@@ -616,6 +744,12 @@ NAMED = re.compile(
     r"(?: \(((?:[^()\n]|\([^()\n]{0,40}\)){1,80})\))?"
 )
 MAX_NAMES = 2000
+# A conversation shared with another workspace (Slack Connect, or the organization's), as Slack's
+# conversations.info says it; what it says of each channel, shared or not; and a user who is no
+# member of the workspace, as users.info does.
+SHARED_WITH = ("is_ext_shared", "is_shared", "is_org_shared", "is_pending_ext_shared")
+SAID_OF_EACH = ("is_ext_shared", "is_shared")
+NOT_A_MEMBER = ("is_stranger", "is_restricted", "is_ultra_restricted")
 # A person or conversation a message names ("<@U0ALICE1>", "<#C0DEPLOYS|deploys>").
 MENTIONED = re.compile(r"<([@#])([UWCDG][A-Z0-9]{2,})(?:\|([^>\n]{1,80}))?>")
 # Someone a message mentions ("<@U0ALICE1>"), and who they are by their Slack profile. Its
@@ -3308,6 +3442,49 @@ class SlackSource:
             self.store.set(f"slackbot:{user}", json.dumps({"bot": found, "at": time.time()}))
         return found
 
+    async def outsiders(self, channel: str, people: Iterable[str]) -> bool | None:
+        """Whether anyone in a conversation may be from outside the owner's workspace, on Slack's
+        own word (its Web API), asked each time: the conversation is shared with another (Slack
+        Connect, or the organization's), or one of these people is of another workspace, a guest
+        or a stranger there. None when Slack doesn't say all of it: Autopilot replies to no one
+        it can't tell."""
+        web = self.web_client()
+        people = [user for user in dict.fromkeys(people) if user]
+        if web is None or not channel or not people:
+            return None
+
+        async def asked(method: str, field: str, **params: str) -> dict:
+            data = await asyncio.wait_for(web.web(method, **params), WEB_TIMEOUT)
+            found = data.get(field) if field else data
+            return found if isinstance(found, dict) else {}
+
+        try:
+            team = str((await asked("auth.test", "")).get("team_id") or "")
+            place = await asked("conversations.info", "channel", channel=channel)
+            if any(place.get(name) for name in SHARED_WITH):
+                return True
+            if not team or not place or (
+                not channel.startswith("D")
+                and not all(isinstance(place.get(name), bool) for name in SAID_OF_EACH)
+            ):  # fmt: skip
+                return None
+            for user in people:
+                info = await asked("users.info", "user", user=user)
+                if any(info.get(name) for name in NOT_A_MEMBER):
+                    return True
+                grid = info.get("enterprise_user")
+                teams = {str(info.get("team_id") or "")} | {
+                    str(one) for one in (grid.get("teams") if isinstance(grid, dict) else ()) or ()
+                }  # fmt: skip
+                if teams == {""}:
+                    return None
+                if team not in teams:
+                    return True
+        except Exception as exc:
+            logger.info("Could not read who is in %s: %s", channel, describe(exc))
+            return None
+        return False
+
     def display_names(self) -> dict[str, str]:
         """Slack ids -> names, as read in what Slack listed: users (U…, W…) and conversations
         (C…, G…, D…)."""
@@ -3317,7 +3494,8 @@ class SlackSource:
             return {}
         return known if isinstance(known, dict) else {}
 
-    async def send(self, target: dict, text: str) -> str:
+    async def send(self, target: dict, text: str, before: Before | None = None) -> str:
+        """`before`: what is read last, at the very moment of the send (SlackMcp.sending)."""
         if self.fingerprint and not self.can_send:
             raise SlackError("This Slack token lacks chat:write; nothing was sent.")
         channel = target["channel_id"]
@@ -3336,7 +3514,9 @@ class SlackSource:
         arguments = {"channel_id": target["channel_id"], "message": text}
         if target.get("thread_ts"):
             arguments["thread_ts"] = target["thread_ts"]
-        sent = await self.mcp.call(SEND_TOOL, arguments)
+        sent = await self.mcp.call(
+            SEND_TOOL, arguments, **({"before": before} if before is not None else {})
+        )
         if owner and channel == owner and (dm := sent_in(sent)):
             # Sent to the owner themself: Slack put it in their own DM. Kept as theirs once
             # Slack says that DM is (never from the link alone: RS-1).

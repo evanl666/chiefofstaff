@@ -259,10 +259,14 @@ for phrase in (
 # A word a follow-up's rules look for, then a run of spaces (and tabs): each rule that let spaces
 # stand in several places tried every way to share the run among them (an independent review of
 # 0.1.82: 0.5 s on 2,000 for a step of the owner's, 5 s on 1,000 for one a goal rules out).
-TRIGGERS = ("删除数据库", "通知客户", "发布", "review 处理", "review 修改", "跑", "提", "drop the table",
-            "run the", "open a", "should i")  # fmt: skip
+TRIGGERS = (
+    "删除数据库", "通知客户", "发布", "review 处理", "review 修改", "跑", "提", "drop the table",
+    "run the", "open a", "should i",
+)  # fmt: skip
 for word in TRIGGERS:
-    SHAPES[f"{word}, then spaces"] = lambda n, word=word: word + " \t" * ((n - len(word)) // 2) + "x"
+    SHAPES[f"{word}, then spaces"] = lambda n, word=word: (
+        word + repeated(" \t", n - len(word) - 1) + "x"
+    )
 
 # The words of random texts (seeded: the same in every run), a group at a time, and a word
 # sometimes in a run of hundreds: what each rule here looks for, what ends one, and what it

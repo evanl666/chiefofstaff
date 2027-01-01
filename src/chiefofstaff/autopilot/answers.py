@@ -93,6 +93,10 @@ class Withdrawn(Exception):  # noqa: N818  (not an error: Stop came first)
         self.returned = returned
 
 
+class NotKnown(Exception):  # noqa: N818  (an outcome: it may have gone out)
+    """A delivery that began and whose outcome isn't known: never tried again."""
+
+
 def clock(iso: str) -> str:
     try:
         moment = datetime.fromisoformat(iso).astimezone()

@@ -32,9 +32,10 @@ from ..envelope import wrap
 from ..models import AS_SAVED, Settings
 from ..store import now
 from . import grammar, summary
-from .answers import ENDED_FIRST, Answers, Later, Withdrawn
+from .answers import ENDED_FIRST, Answers, Later, NotKnown, Withdrawn
 from .followups import FOLLOWED, FollowUps
 from .logbook import (
+    CLAIMED,
     DONE,
     ENDED,
     FAILED,
@@ -43,6 +44,7 @@ from .logbook import (
     QUEUED,
     RESTARTED,
     STOPPING,
+    UNKNOWN,
     Logbook,
 )
 from .origin import Origins
@@ -458,7 +460,12 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
                     why={"rule": RULES, "by": by},
                 )
                 self.book.bump()
+                # Slack replies being sent now: one whose post hasn't begun never goes (it reads
+                # this as its post would begin: replies.py); one whose post has may arrive.
+                sending = [item for item in self.pending_replies() if item["state"] == CLAIMED]
+                posting = sum(map(self.posting, sending))
                 withdrawn = self.book.withdraw(why, run["id"])
+                withdrawn += [item for item in sending if not self.posting(item)]
                 # A follow-up stored for its worker and not sent to it yet (followups.py).
                 withdrawn += self.unsend_followups(run["id"], f"Autopilot was stopped: {why}")
                 # An Allow once it gave that wasn't used yet: withdrawn, its card the owner's.
@@ -478,6 +485,11 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
         if turns:
             parts.append(f"{turns} turn{'s' if turns != 1 else ''} it had continued stopped")
         parts += withdrawn_words(withdrawn)
+        if posting:
+            parts.append(
+                f"{posting} Slack repl{'ies were' if posting != 1 else 'y was'} being posted "
+                f"already: {'they' if posting != 1 else 'it'} may still arrive"
+            )
         if taken:
             count = len(taken)
             parts.append(
@@ -768,6 +780,9 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
                     # Stop came since its claim (or what it answers was settled meanwhile).
                     if self.book.withdraw_claimed(claimed, str(exc), exc.returned):
                         self.draw_returned([claimed])
+                    continue
+                except NotKnown as exc:
+                    self.book.finish(claimed["id"], UNKNOWN, str(exc)[:500])
                     continue
                 except Exception as exc:
                     logger.warning("An Autopilot delivery failed.", exc_info=True)

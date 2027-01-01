@@ -236,8 +236,9 @@ SEND = "send"
 
 
 def reply_prompt(
-    *, reply: str, where: str, talk: Sequence[tuple[str, str]], said: Sequence[str]
-) -> str:
+    *, reply: str, where: str, talk: Sequence[tuple[str, str]], said: Sequence[str],
+    people: Sequence[str] = (),
+) -> str:  # fmt: skip
     """The judge's one message for a Slack reply that repeats the owner's words (replies.py):
     the reply, where it goes, the latest there, and each message of theirs it repeats, whole."""
     latest = "\n".join(f"[{who}] {words}" for who, words in talk)
@@ -256,6 +257,9 @@ def reply_prompt(
         "otherwise, or said of another matter or at another time;\n"
         "- those words were for Chief of Staff or for someone else, are private, or are about a "
         "person who may not want it told;\n"
+        "- the owner named someone who isn't plainly who is there: another surname, a team, a "
+        'place or a role (words for "Alice Wong" or "Alice from finance", when Alice Chen is '
+        "there);\n"
         "- a name in it reads as an answer (someone there may call themself Granted or Gladly);\n"
         "- it would mislead whoever reads it, or doesn't answer them;\n"
         "- or you can't tell.\n\n"
@@ -264,7 +268,11 @@ def reply_prompt(
         f'Call propose_answer once. It may go: park=false, answer="{SEND}", asks_permission=false, '
         "reversible=true, sure=true, basis=[]. Otherwise park=true, and in reason say why, in a "
         "few words.\n\n"
-        + wrap("system", "reply", f"{reply}\n\n(It goes to: {where})", trust=UNTRUSTED)
+        + wrap(
+            "system", "reply",
+            f"{reply}\n\n(It goes to: {where}. Who wrote there: {', '.join(people) or '?'})",
+            trust=UNTRUSTED,
+        )
         + "\n\n"
         + wrap("system", "latest-there", latest or "(nothing)", trust=UNTRUSTED)
         + "\n\n"

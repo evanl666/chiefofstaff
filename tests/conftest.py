@@ -560,7 +560,9 @@ class FakeSlackMcp:
     async def list_tools(self):
         return self.tools
 
-    async def call(self, name, arguments):
+    async def call(self, name, arguments, before=None):
+        if before is not None:  # (As SlackMcp: read on the same session, then sent at once.)
+            await before()
         self.calls.append((name, arguments))
         if name == "slack_send_message":
             if self.fail_send:

@@ -4,8 +4,10 @@ there (replies.py). Read by code from the owner's message itself, whatever the R
 a model that reads Slack passes messages on, and must not be able to point one at someone else.
 
 Plain or nothing (None): exactly one person addressed, by a name only one person Chief of Staff
-has seen in Slack goes by. The words are those the owner put in quotes, else the first sentence
-after the address: what they say next may be for the Router ("Carol is leaving, so be nice")."""
+has seen in Slack goes by, and the whole of the name as the owner wrote it: a surname, a team, a
+place or a bracket it doesn't know after it is someone else (ends_a_name). The words are those the
+owner put in quotes, else the first sentence after the address: what they say next may be for the
+Router ("Carol is leaving, so be nice")."""
 
 from __future__ import annotations
 
@@ -28,15 +30,29 @@ IN_THEIR_DM = re.compile(
 )
 DM = (r"(?:in|via|by|over|on|as)\s+(?:(?:her|his|their|a|the|our)\s+)?(?:slack\s+)?"
       r"(?:dms?|direct messages?|private(?:\s+message)?)|privately")  # fmt: skip
-ELSEWHERE = r"in\s+(?:the\s+|that\s+|her\s+|his\s+|their\s+)?(?:thread|channel|#[\w-]+)|there"
+ELSEWHERE = (r"in\s+(?:the\s+|that\s+|her\s+|his\s+|their\s+)?(?:thread|channel|#[\w-]+)"
+             r"|there(?!\s+(?:is|are|was|were|will)\b|'s)")  # fmt: skip
+# What may come right after their name, which ends it ("Tell Alice in her DM: …", "let Alice know
+# …"): where, and what begins the words.
 AFTER = re.compile(
-    rf"(?:\s+know\b)?(?:\s*,?\s*(?:(?P<dm>{DM})|(?P<there>{ELSEWHERE})|on slack))?\s*,?\s*"
-    r"(?:that\b|:|-|\u2014|\u2013|,)?\s*",
+    rf"(?:\s+(?P<know>know|saying|and say|to say)\b)?"
+    rf"(?:\s*,?\s*(?:(?P<dm>{DM})|(?P<there>{ELSEWHERE})|(?P<slack>on slack)))?"
+    r"(?:\s+with(?=\s*:))?\s*(?P<sep>:|,|-|\u2014|\u2013|that\b)?\s*",
     re.IGNORECASE,
 )
 AFTER_ZH = re.compile(
-    r"\s*(?:在|用|发|的|她|他)*\s*(?P<dm>私信|私聊|私下|dm)?\s*(?:里|上|中)?\s*(?:说|讲|回复|回)?"
-    r"(?:一下|一声)?\s*[,:\uff0c\uff1a]?\s*",
+    r"\s*(?:(?:在|用|通过|发)?\s*(?:(?:她|他)的?|的)?\s*(?P<dm>私信|私聊|私下|dm)\s*(?:里|上|中)?\s*)?"
+    r"(?P<know>(?:说|讲|回复|回)(?:一下|一声)?)?\s*(?P<sep>[:,\uff0c\uff1a]|that\b)?\s*",
+    re.IGNORECASE,
+)
+# What else may follow a name is no part of one: words that begin a sentence and are nobody's
+# surname, team or place. Anything else ("Alice Wong", "Alice from finance", "Alice (legal)",
+# 张伟老师) makes the name someone Chief of Staff doesn't know.
+OPENING = re.compile(
+    r"(?:the|a|an|this|that|these|those|it|it's|its|we|we're|we've|our|i|i'm|i've|my|you|you're|"
+    r"your|there|they|they're|he|he's|she|she's|his|her|all|everything|nothing|both|please|"
+    r"thanks|thank you|sorry|yes|no|how|what|when|where|why)(?![\w'\u2019-])"
+    r"|(?:我|你|她|他|它|这|已经|请|谢谢|全部|所有)",
     re.IGNORECASE,
 )
 # Someone else addressed too ("Alice and Bob"), or no name at all.
@@ -101,6 +117,20 @@ def name_at(text: str, at: int, forms: Mapping[str, set[str]]) -> tuple[int, set
     return at + len(words[0]) if words else at, set()
 
 
+def ends_a_name(text: str, after: re.Match[str]) -> bool:
+    """Whether the name ended where it was matched: a colon, "that", "know", where to say it or a
+    quote comes next, or words that begin a sentence (OPENING) with no colon later in it ("Alice,
+    the designer: …" says which Alice)."""
+    groups = after.groupdict()
+    sep = (groups.get("sep") or "").casefold()
+    if sep in {":", "\uff1a", "that"} or groups.get("know") or groups.get("dm"):
+        return True
+    if groups.get("there") or groups.get("slack") or text[after.end() : after.end() + 1] in QUOTED:
+        return True
+    words = said_after(text, after.end())
+    return bool(OPENING.match(words)) and not re.search("[:\uff1a]", words)
+
+
 def said_after(text: str, at: int) -> str:
     """The owner's words from there: those in quotes, whole; else their first sentence."""
     rest = text[at:].lstrip()
@@ -133,11 +163,13 @@ def addressed(text: str, people: Mapping[str, str]) -> Addressed | None:
         if AND_MORE.match(text, end) or text[end : end + 2].lower() in {"'s", "\u2019s"}:
             return None  # Someone else too, or someone of theirs.
         after = (AFTER_ZH if match["zh"] else AFTER).match(text, end)
-        groups = after.groupdict() if after else {}
+        if after is None or not ends_a_name(text, after):
+            return None  # Someone else of that name ("Alice Wong"): whom it is for isn't known.
+        groups = after.groupdict()
         verb = (match["verb"] or match["zh"] or "").casefold()
         where = "dm" if groups.get("dm") or verb in {"dm", "私信"} else (
             "thread" if groups.get("there") else "")  # fmt: skip
-        found.append((users, after.end() if after else end, where, match.span()))
+        found.append((users, after.end(), where, match.span()))
     if len(found) != 1 or len(found[0][0]) != 1:
         return None
     [(users, at, where, _)] = found
