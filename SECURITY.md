@@ -293,7 +293,7 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   is yours again.
 - **It accepts a result only after Chief of Staff runs its checks itself,** at the exact commit,
   in a private copy, offline (no network, no credentials, no keychain).
-- **It tells a worker to go on only when it finds nothing of yours coming next** (since 0.1.82).
+- **It tells a worker to go on only when it finds nothing of yours coming next** (since 0.1.83).
   Before each such message, code looks for steps it recognizes (deleting data, contacting people,
   spending money, a domain or DNS, production…) in all the worker said on its open tasks, what it
   was told and its goal; then the judge reads the same, as untrusted data, and must be sure. A step
@@ -301,7 +301,7 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   one (*Known limits*), so each message also tells the worker to stop and ask you before any such
   step, and the floor and *Ask first* hold under it. At most 3 per task in a run, spaced; never a
   task you stopped or cancelled.
-- **It replies on Slack for you, and nothing else goes out in your name** (since 0.1.82). A reply
+- **It replies on Slack for you, and nothing else goes out in your name** (since 0.1.83). A reply
   your Slack session (or a worker that reads Slack) drafted to someone's DM, a mention of you, or a
   thread you handed over with 🤖 goes out two minutes later, through your own *Send*, ending with 🤖,
   unless you cancel it; at most 20 in 24 hours. Chief of Staff sends it, never a model. Code decides

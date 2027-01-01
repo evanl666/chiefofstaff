@@ -1321,7 +1321,7 @@ and the sidebar *Autopilot until 6:00 PM*.
   (*Why* opens its entry), never yours. While its checks run, the task shows under *Running* as
   *Autopilot is looking at this*, not under *Needs you* (its ⋯ still has *Accept*). What waited
   on it starts.
-- **It follows up with a worker whose task isn't done** (since 0.1.82), as you would with a
+- **It follows up with a worker whose task isn't done** (since 0.1.83), as you would with a
   "continue". A worker whose turn is over is told to go on after 10 quiet minutes, or 2 when its
   last words ask only whether to (*Should I continue?*, *要继续吗?*); a question or a card that asks
   only that is answered so. The message restates the task's goal and says to do only that. It is
@@ -1356,7 +1356,7 @@ and the sidebar *Autopilot until 6:00 PM*.
     credits used, your own message to the worker, or anything new in its chat takes back one that
     hasn't gone out. While the Router reads a message of yours, none goes out: what you wrote may be
     about it.
-- **It replies on Slack for you** (since 0.1.82), in the conversation the message came in: a DM to
+- **It replies on Slack for you** (since 0.1.83), in the conversation the message came in: a DM to
   you, the thread of a message that mentions you, or a thread you handed over with 🤖. The reply your
   Slack session, or a worker that reads Slack, drafted goes out two minutes later, as your own
   *Send* would, ending with 🤖. Until then its card says *Autopilot sends this for you at 3:42 PM,

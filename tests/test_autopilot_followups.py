@@ -1,5 +1,5 @@
 """Autopilot follows up with workers as the owner does (autopilot/followups.py; the owner's call of
-12-25, in_cos=followups, redesigned for 0.1.82). While a run is on it tells a worker whose task is
+12-25, in_cos=followups, redesigned for 0.1.83). While a run is on it tells a worker whose task is
 open to go on (idle, or asking whether to), answers a question that only asks to go on, and adds
 the next steps the owner usually gives (steps.py). Three gates before it does: no step of the
 owner's in the worker's words (risky.py), its judge's word, and the message's own "stop and ask".

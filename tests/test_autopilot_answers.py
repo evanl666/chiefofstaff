@@ -1101,7 +1101,7 @@ async def test_stop_while_an_answer_waits_for_a_slot_gives_the_question_back(har
 async def test_an_answer_that_waits_goes_only_while_its_run_is_on_in_its_projects(
     harness, monkeypatch, how
 ):
-    """An independent review of 0.1.82 (R-1, R-9), for the answers it gave before follow-ups too:
+    """An independent review of 0.1.83 (R-1, R-9), for the answers it gave before follow-ups too:
     one held for a worker slot went out after its run's end, or with its project left out."""
     runtime = await harness.connect()
     made, _, owner = await reported(harness)

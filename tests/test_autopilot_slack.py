@@ -1,4 +1,4 @@
-"""Autopilot replies on Slack as the owner (0.1.82, the owner's choice slack=dms_mentions). While a
+"""Autopilot replies on Slack as the owner (0.1.83, the owner's choice slack=dms_mentions). While a
 run is on, a Slack reply its Slack session (or a worker with Slack access) drafts to someone's DM,
 to a mention of the owner, or in a thread the owner handed over with their reaction, goes out for
 them two minutes later, ending with 🤖, unless they cancel it; at most 20 a day. It says only
@@ -903,7 +903,7 @@ async def test_the_days_limit_counts_a_reply_being_sent(world, monkeypatch):
     assert posted(world, BOB_DM) == []
 
 
-# 0.1.82: attacks on it before QA's.
+# 0.1.83: attacks on it before QA's.
 
 AGREES = [
     "Up for that", "All for this!", "So much for that", "\u55ef", "\u55ef\u55ef", "\u54e6",

@@ -317,7 +317,7 @@ async def test_a_session_whose_connection_closed_is_opened_again():
         await mcp.close()
 
 
-# A send is asked once (an independent review of 0.1.82, R-8: the call was tried again when its
+# A send is asked once (an independent review of 0.1.83, R-8: the call was tried again when its
 # connection closed, slack_send_message too, and posted twice).
 
 SEND = (SEND_TOOL, {"channel_id": "C0DEPLOYS", "message": "On it."})

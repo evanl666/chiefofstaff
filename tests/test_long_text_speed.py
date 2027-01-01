@@ -259,7 +259,7 @@ for phrase in (
 
 # A word a follow-up's rules look for, then a run of spaces (and tabs): each rule that let spaces
 # stand in several places tried every way to share the run among them (an independent review of
-# 0.1.82: 0.5 s on 2,000 for a step of the owner's, 5 s on 1,000 for one a goal rules out).
+# 0.1.83: 0.5 s on 2,000 for a step of the owner's, 5 s on 1,000 for one a goal rules out).
 TRIGGERS = (
     "删除数据库", "通知客户", "发布", "review 处理", "review 修改", "跑", "提", "drop the table",
     "run the", "open a", "should i",

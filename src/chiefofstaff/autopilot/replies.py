@@ -1,4 +1,4 @@
-"""Autopilot's Slack replies (0.1.82, the owner's choice slack=dms_mentions): while a run is on, a
+"""Autopilot's Slack replies (0.1.83, the owner's choice slack=dms_mentions): while a run is on, a
 Slack reply card drafted to someone's DM, to a mention of the owner, or in a thread they handed
 over with their reaction goes out for them two minutes later, ending with 🤖, unless they cancel
 it; at most 20 a day. Nothing new drafts: Autopilot presses the owner's own Send on the card the
@@ -234,7 +234,7 @@ UNSURE = re.compile(
 )
 # What a clause that only holds may say, whole: a greeting, thanks, "I'll get back to you", one
 # after another. Forms, never a bag of their words: "up for that", "all for this" and 嗯 agree to
-# what was asked (0.1.82's own attack), and "received", "got it", "noted", 收到 read as a yes (A-8).
+# what was asked (0.1.83's own attack), and "received", "got it", "noted", 收到 read as a yes (A-8).
 HOLDING = re.compile(
     r"\bi(?:'ll| will) (?:get back to you|come back to you|reply|respond|answer)"
     r"(?: (?:on|about) (?:this|that|it))?(?: properly)?(?: when i can| later)?(?!\w)"

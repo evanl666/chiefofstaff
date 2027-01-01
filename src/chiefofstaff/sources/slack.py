@@ -619,7 +619,7 @@ class SlackMcp:
         self, method: str, ask: Callable[[ClientSession], Awaitable[Asked]], before: Before | None
     ) -> Asked:
         """`ask`, which posts something: asked once, never again, whatever becomes of it (a call
-        tried again when its connection closed posted twice; an independent review of 0.1.82).
+        tried again when its connection closed posted twice; an independent review of 0.1.83).
         On a session that answered lately, else one opened now: one Slack ended while it was
         idle would refuse it. `before`: what is read last, with the lock held (on the same
         session: LastLook), and raises Held when it may not go after all; nothing is awaited

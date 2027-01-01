@@ -21481,7 +21481,7 @@ async def four_ways(browser, name: str, shows: str, open_it=None):
 
 
 async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
-    """0.1.82: Autopilot tells a worker to go on (its line in the chat, with *Why*: why, and the
+    """0.1.83: Autopilot tells a worker to go on (its line in the chat, with *Why*: why, and the
     owner's words its step was learned from); one it withdrew says why on its row in the record
     and in the copy, and isn't among the run's actions; a worker it left to the owner is a card
     under Needs you saying why; Stop's toast names a follow-up as one."""
@@ -21590,7 +21590,7 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
 
 
 async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[str]):
-    """0.1.82, the owner's choice slack=dms_mentions: while Autopilot is on, a Slack reply it will
+    """0.1.83, the owner's choice slack=dms_mentions: while Autopilot is on, a Slack reply it will
     send for them shows on its card under Needs you when it goes (*Autopilot sends this for you at
     3:42 PM, ending with 🤖*) with Cancel; Cancel keeps it from going, and the card is theirs,
     saying so (*Set aside: you cancelled it.*); their Send still sends it as they wrote it."""
