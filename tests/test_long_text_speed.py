@@ -998,6 +998,11 @@ LINE_SHAPES = {
     "a script's regexes in a heredoc": lambda n: (
         "python3 - <<'EOF'\n" + repeated("re.sub('.*/', '', x); glob\n", n - 22) + "\nEOF"
     ),
+    "a sed of many commands": lambda n: "sed '" + repeated("s/.*x/y/;", n - 8) + "' x",
+    "an awk of many regexes": lambda n: "awk '" + repeated("/.*/ {x=1} ", n - 8) + "' x",
+    "a script's quotes, none closed": lambda n: "node -e '" + repeated('/.*"/;(', n - 12) + "'",
+    "Pythons of a regex each": lambda n: repeated("python3 -c \"re.sub('.*','',x)\"; ", n),
+    "cats of a pattern needing a dot": lambda n: repeated("cat src/*/*; ", n - 10) + "grep '.*' x",
     "heredocs of a regex each": lambda n: repeated("python3 - <<'E'\n(.*)\nE\n", n),
     "a regex, then words the check looks for": lambda n: (
         "grep '.*' x; echo '" + repeated("cd env~ spawn ", n - 21) + "'"

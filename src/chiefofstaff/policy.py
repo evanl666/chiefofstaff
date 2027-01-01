@@ -7,6 +7,7 @@ worker with a shell can still reach anything its user account can unless OS sand
 (see SECURITY.md).
 """
 
+import ast
 import bisect
 import collections
 import contextlib
@@ -26,6 +27,7 @@ import tempfile
 import threading
 import time
 import unicodedata
+import warnings
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -12555,34 +12557,48 @@ CREDENTIAL_HINTS = ("{", "*", "?", "[", "netrc", "git-credentials", ".config", "
 
 
 # 0.1.82: the regex in `grep -E "(a|b).*c"` or `sed 's/.*x//'` was taken for a shell's pattern that
-# may match .netrc, and `src/*/*` for one that may match .codex/auth.json, though `*` matches no
-# leading dot (426 of 64,601 commands replayed). A line whose patterns alone may match is read
-# again without the text it gives a program that reads it as a regex or keeps it (text_aside).
+# may match .netrc, and `src/*/*` for one that may match .codex/auth.json, whose dot no `*` matches
+# (426 of 64,601 commands replayed). A line whose patterns alone may match is read again without
+# what the floor knows for a regex where it stands (text_aside). All else counts, as before: a
+# program, an option or a script's shape it doesn't know is held, whatever folder the line is in.
 PATTERN_MARKS = re.compile(r"[*?\[]")
 MOST_ASIDE = 512
-READER = r"(?:[efz]?grep|rg|sed|awk|python[\d.]*)"
-REGEX_READER = re.compile(READER)
-# One made another's name; and what of sed's or awk's words runs a command.
-READER_MADE = re.compile(rf"\b(?:{READER}|cat)(?:\s*\(\s*\)|\]?=)|\bfunction\s+(?:{READER}|cat)\b")
-READER_RUNS = {
-    "sed": re.compile(r"(?:^|[\d$/;{}\n])[ \t]*e\b|\W[\dgimpIM]*e[\dgimpIM]*[ \t]*(?:$|[;}\n])"),
-    "awk": re.compile(r"system|getline|\|[ \t]*[\"\w]"),
+MOST_SCRIPT = 20_000
+GREPS = re.compile(r"[efz]?grep|rg")
+# grep's and rg's options that take no pattern of files and run nothing (but rg's `-r`: a text).
+GREP_OPTION = re.compile(
+    r"-[nEilohHwcPFIqvsxarRABCm]+\d*|-\d+|-[nEilohHwcPFIqvsxarR]*e|--colou?r(?:=\w+)?|--(?:count|"
+    r"line-number|only-matching|ignore-case|no-filename|extended-regexp|perl-regexp|no-heading|)"
+)
+# One command of a sed script that only edits or picks lines; what it puts in (`put`) is kept.
+SED_LINES = r"(?:\d+|\$|/(?:\\.|[^/\\\n])*+/)"
+SED_COMMAND = re.compile(
+    rf"[ \t]*+(?:{SED_LINES}(?:,{SED_LINES})?[ \t]*+!?[ \t]*+)?(?:[dpq=]|s([^\w\s\\])(?:\\.|(?!\1)"
+    r"[^\\\n])*+\1(?P<put>(?:\\.|(?!\1)[^\\\n])*+)\1[gpI\d]*+)[ \t]*+(?:[;\n]+|$)"
+)
+# awk's and JavaScript's regexes, between slashes where a value may start, out of the strings (kept:
+# the first group); and what may run a command or expand a pattern in the rest.
+SLASHED = re.compile(
+    r"""("(?:\\.|[^"\\\n])*+"|'(?:\\.|[^'\\\n])*+'|`(?:\\.|[^`\\])*+`)"""
+    r"""|(?:(?<=[(,=:!&|?{;~\n])|^)[ \t]*+/(?![*/])(?:\\.|[^/\\\n])++/""",
+    re.DOTALL,
+)
+SLASHED_RUNS = {
+    "awk": re.compile(r"system|getline|(?<!\|)\|(?!\|)|@"),
+    "node": re.compile(r"child_process|execa|\bzx\b|shelljs|glob|\beval\b|\.source\b"),
 }
-# What of a script's text may expand a pattern or run a shell's code; the home folder, or one not
-# known, entered; the home folder itself in a script, in a shell's text, and before a name the line
-# makes (`~/$f`); and what lets `*` match a leading dot (a line squashed; Python's Path.glob too),
-# or a link the line makes (`ln -s ~/.config s; cat s/*/*`).
-TEXT_RUN = re.compile(r"glob|fnmatch|popen|subprocess|(?:system|spawn|exec)\w{0,9} ?\(")
-TEXT_ENTERS = re.compile(
-    r"\b(?:cd|pushd)(?:\s+[\"']?(?:~/?(?:[.\"')\s;&|]|$)|\$|\.\.)|\s*(?:[;&|\n]|$))"
+# Python's calls whose first word is a regex (re's), or a text looked for.
+RE_CALLS = frozenset("compile search match fullmatch split findall finditer sub subn".split())
+TEXT_CALLS = frozenset({"replace", "index", "find", "count"})
+# What may make a name, or a `*`, mean another thing in a line (squashed, its "_" dropped): then
+# nothing of it is known. And the commands given files by the shell's own patterns only.
+LINE_CHANGED = re.compile(
+    r"\balias\b|(?:functions|aliases)\[|dotglob|globdots|globignore|shopt|setopt|emulate|bashopts"
 )
-HOME_ITSELF = re.compile(
-    r"\b[Hh]ome\(\)|homedir|expanduser\(\W{0,3}~\W{0,3}\)|(?i:env)\w{0,6}\W{1,3}HOME\b"
-)
-HOME_SAID = re.compile(r"~|\$\{?HOME", re.IGNORECASE)
-HOME_MADE_NAME = re.compile(r"(?:~|\$\{?home\}?)/(?:\.[\w-]+/)*[\w.-]*[$`]")
-DOTS_MATCHED = re.compile(
-    r"dotglob|glob_?dots|globignore|glob\(|shopt|setopt|emulate|-[a-z]*4\b|\bln\s"
+LINE_CHANGES = frozenset({"eval", "source", ".", "hash", "enable", "autoload", "function"})
+FILE_TAKERS = frozenset("ls cat wc head tail cp chmod du grep sed awk".split())
+NOTE_ENTERS = re.compile(
+    r"\b(?:cd|pushd|popd|chdir|eval|ln|mv|ssh|sudo|su|login)\b|[~$]|\s-\w*C|--(?:chdir|directory)"
 )
 DOUBLE_QUOTED = re.compile(r"\\(?s:.)|\"(?:[^\"\\]|\\(?s:.))*+\"")
 
@@ -12590,16 +12606,13 @@ DOUBLE_QUOTED = re.compile(r"\\(?s:.)|\"(?:[^\"\\]|\\(?s:.))*+\"")
 @functools.lru_cache(maxsize=16)
 def credential_files(command: str) -> bool:
     """Whether a line names a file that keeps the owner's credentials as text, by its name or by a
-    pattern that may match it (credential_words); one only in text that a program reads
-    (text_aside), where it is from the home folder, or the line may use it otherwise."""
+    pattern that may match it (credential_words), but one that is only a regex (text_aside) of no
+    path from the home folder."""
     patterns = credential_words(command)
     if not patterns:
         return patterns is None
     home = "/".join(["", *home_parts(), ""]).lower()
-    said = squashed(command).replace(home, "~/")
-    if HOME_MADE_NAME.search(said) or READER_MADE.search(said):
-        return True
-    if any(HOME_SAID.search(word) or home in word.lower() for word in patterns):
+    if any("~" in word or "$home" in word or home in word for word in map(str.lower, patterns)):
         return True
     try:
         return credential_words(text_aside(command)) != ()
@@ -12608,66 +12621,188 @@ def credential_files(command: str) -> bool:
 
 
 def text_aside(command: str) -> str:
-    """A line without the text it gives in quotes to a program that reads it as a regex or a
-    script (REGEX_READER), or in a heredoc to Python or a file (`cat > notes.md <<'EOF'`), but
-    what may expand a pattern or run a command. Each that may match is taken out once, as the
-    line writes it: said elsewhere too, or written in another way, it still counts."""
-    text, bodies, entered = command, heredocs(command)[1], enters(command)
-    if len(bodies) > MOST_ASIDE or (parsed := shell_commands(command, whole=True)) is None:
+    """A line without the regexes it gives grep, rg, sed, awk, Python or JavaScript, in quotes or a
+    heredoc (regexes_given, script_left), and the unquoted words whose `*` would have to match a
+    leading dot. Each is taken out once, as the line writes it: one it says elsewhere too, or
+    writes in another way, still counts."""
+    said, bodies = squashed(command), heredocs(command)[1]
+    if len(bodies) > MOST_ASIDE or LINE_CHANGED.search(said.replace("_", "")):
         return command
-    takers = [words for _, words in parsed[0]
-              if any(isinstance(w, Redirecting) and "<<" in w[w.at :] for w in words)]  # fmt: skip
-    if len(takers) == len(bodies) and not feeds_shell(command):
-        for words, (body, quoted) in zip(takers, bodies, strict=True):
-            name = program_of(command_name(words)[0])
-            kept = name == "cat" and writes_file(words) and not (entered or HOME_SAID.search(body))
-            made = not quoted and ("$(" in body or "`" in body)
-            read = (kept or name.startswith("python")) and not made
-            if read and credential_words(body) and not runs_text(body, entered):
-                text = text.replace(body, "", 1)
+    runs: list[tuple[list[str], list[str], str, bool, bool]] = []
+    levels = [(command, False)]  # (Its substitutions too, and the scripts it gives a shell.)
+    for level, script in levels:
+        parsed = shell_commands(level, whole=True)
+        if parsed is None or len(levels) > MOST_ASIDE:
+            return command
+        levels += [(body, script) for body in parsed[1]]
+        before = ""  # (`f() {`, a function; not `a=()`, an array.)
+        for joiner, words in parsed[0]:
+            levels += [(code, True) for code in inner_scripts(words)]
+            rest, piped = unwrapped(redirection_free(words))
+            name = program_of(rest[0]) if rest else ""
+            defined, before = "()" in joiner and before[-1:] != "=", words[-1] if words else ""
+            if defined or name in LINE_CHANGES or {"PATH", "path", "BASH_ENV"} & {*assigned(words)}:
+                return command
+            runs.append((words, rest, name, piped, script))
+    links = re.search(r"\b(?:ln|mv)\b", said) is not None
+    away = not links and not any(enters_home(words, rest, name) for words, rest, name, _, _ in runs)
+    left: list[tuple[str, str]] = []
+    takers: list[list[str]] = []
+    for words, rest, name, piped, script in runs:
+        left += regexes_given(name, rest, away and not piped)
+        if name in FILE_TAKERS and not script and not links:
+            left += [(word, "") for word in rest[1:] if type(word) is Expanding and needs_dot(word)]
+        if not script and any(isinstance(w, Redirecting) and "<<" in w[w.at :] for w in words):
+            takers.append(words)
+    if len(bodies) == len(takers):
+        apart = away and not fed_named(said)
+        left += [(body, script_left(words, body, apart))
+                 for words, (body, quoted) in zip(takers, bodies, strict=True)
+                 if quoted or not ("$(" in body or "`" in body)]  # fmt: skip
     quotes = [raw for raw in DOUBLE_QUOTED.findall(command) if raw[0] == '"' and "\\" in raw]
     escaped = {re.sub(r"\\([\\\"])", r"\1", raw[1:-1]): raw for raw in quotes}
-    left = MOST_ASIDE
-    for _, rest in line_commands(command):
-        name, given = program_of(rest[0]) if rest else "", rest[1:]
-        # (`rg -g '.*'` a pattern; `cd ~ && grep -r '.*'`, no path given, every file there.)
-        everywhere = entered and sum(word[:1] != "-" for word in given) < 2
-        if not REGEX_READER.fullmatch(name) or (
-            any(word.startswith(("-g", "--glob", "--iglob", "--include")) for word in given)
-            or (everywhere and reads_whole(name, list(given), False))
-        ):
-            continue
-        if name.startswith("python"):
-            given = [code for option, code in itertools.pairwise(rest)
-                     if option == "-c" and not runs_text(code, entered)]  # fmt: skip
-        elif (runs := READER_RUNS.get(name)) and any(
-            runs.search(word) for word in given if word[:1] != "-"
-        ):
-            continue
-        for word in given:
-            # (A plain str holds nothing unquoted the shell expands: Expanding, Splitting.)
-            if left and type(word) is str and PATTERN_MARKS.search(word):
-                left -= 1
-                if not credential_words(word):
-                    continue  # (`cat .n''*''; grep '*' x`: its own text wouldn't be left.)
-                quoted = (f"'{word}'", f'"{word}"', escaped.get(word, "''"))
-                text = text.replace(next((raw for raw in quoted if raw in text), "''"), "''", 1)
+    text = command
+    for given, kept in left[:MOST_ASIDE]:
+        if given == kept or not credential_words(given):
+            continue  # (`cat .n''*''; grep '*' x`: its own text wouldn't be left.)
+        bare = isinstance(given, Expanding) or any(given is body for body, _ in bodies)
+        ways = [given] if bare else [f"'{given}'", f'"{given}"', escaped.get(given, given)]
+        written = next((way for way in ways if way in text and way + "(" not in text), "")
+        text = text.replace(written, f" {kept} ", 1) if written else text
     return text
 
 
-def enters(text: str) -> bool:
-    """Whether a line or a script may enter the home folder, a dotfiles' of it, or one it makes."""
-    return TEXT_ENTERS.search(text.replace("/".join(["", *home_parts()]), "~")) is not None
+def regexes_given(name: str, rest: list[str], away: bool) -> list[tuple[str, str]]:
+    """The words in quotes that a command gives a program as its regex or script, each with what of
+    it is no regex: grep's and rg's pattern, with options it knows (not `grep -r` over a folder
+    that may be the home folder's: `away`, and named), a sed or awk script, `python3 -c`, `node
+    -e`."""
+    given = rest[1:]
+    words = [word for word in given if word[:1] != "-" and not word.isdigit()]
+    options = [word for word in given if word[:1] == "-"]
+    if GREPS.fullmatch(name) or (name == "git" and given[:1] == ["grep"]):
+        words = words[name == "git" :]
+        wide = reads_whole(name, given, False) and not (
+            (len(words) > 1 or (name == "rg" and away))
+            and all(
+                elsewhere(form) for word in words[1:] for form in brace_forms(word, [LINE_FORMS])
+            )
+        )
+        if wide or not all(map(GREP_OPTION.fullmatch, options)):
+            return []
+        regexes = [(word, "") for word in words[:1] if name != "rg" or "r" not in "".join(options)]
+    elif name == "sed":
+        regexes = [(word, sed_left(word)) for word in words]
+    elif name == "awk":
+        regexes = [(word, slashed_left(name, word)) for word in words]
+    else:
+        code = "-e" if name == "node" else "-c"
+        known = name == "node" or PYTHONS.fullmatch(name)
+        codes = [word for option, word in itertools.pairwise(rest) if known and option == code]
+        regexes = [(word, slashed_left(name, word) if name == "node" else python_left(word))
+                   for word in codes]  # fmt: skip
+    return [(word, kept) for word, kept in regexes if type(word) is str]
 
 
-def runs_text(text: str, entered: bool) -> bool:
-    """Whether a script may expand a pattern of it that may match a credential's file, or run it
-    as a shell's: on a line that does so (TEXT_RUN), or anywhere in one that names the home folder
-    itself or enters a folder, as the line may have (`entered`)."""
-    if enters(text) or (TEXT_RUN.search(text) and HOME_ITSELF.search(text)):
-        return True
-    lines = [text] if entered else text.split("\n")
-    return any(TEXT_RUN.search(line) and credential_words(line) != () for line in lines)
+def script_left(words: list[str], body: str, apart: bool) -> str:
+    """What of a heredoc's body is no regex: of Python's script, or of a file's `cat` writes, a
+    Python or shell script by its name, and, where the line is `apart` from the home folder and
+    names no shell, a JavaScript one, or a note (`x.md`) that names no folder; all of any other."""
+    rest, _ = unwrapped(redirection_free(words))
+    name = program_of(rest[0]) if rest else ""
+    if PYTHONS.fullmatch(name) and rest[1:2] in ([], ["-"]):
+        return python_left(body)
+    kinds = [found[1] for word in words if (found := re.search(r"\.(\w+)$", word))]
+    if name != "cat" or len(kinds) != 1 or not writes_file(words):
+        return body
+    if kinds[0] in {"md", "txt"} and apart and not NOTE_ENTERS.search(squashed(body)):
+        return body if any("/" in word for word in credential_words(body) or "/") else ""
+    if kinds[0] == "sh" and "<<" not in body:
+        return body if credential_files(body) else ""
+    if kinds[0] in {"js", "mjs", "ts", "mts"} and apart:
+        return slashed_left("node", body)
+    return python_left(body) if kinds[0] == "py" else body
+
+
+def sed_left(script: str) -> str:
+    """A sed script without its regexes: as it is where a command of it isn't one of SED_COMMAND."""
+    kept, at = [], 0
+    while found := SED_COMMAND.match(script, at):
+        kept.append(found["put"] or "")
+        if (at := found.end()) == len(script):
+            return " ".join(kept)
+    return script
+
+
+def slashed_left(name: str, script: str) -> str:
+    """An awk or JavaScript script without its regexes (SLASHED): as it is where it may run one, or
+    a quote out of its strings says they were misread."""
+    left = SLASHED.sub(lambda found: found[1] or "", script)
+    odd = re.search("[\"'`]", SLASHED.sub("", script)) is not None
+    return script if odd or SLASHED_RUNS[name].search(left) else left
+
+
+def python_left(script: str) -> str:
+    """A Python script without the regexes, as written, it gives re's calls, and the texts it looks
+    for: as it is where it doesn't parse, where a regex's own text is asked for, or where any `re`
+    in it is but an `import re` or a name read of it."""
+    if len(script) > MOST_SCRIPT:
+        return script
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            nodes = list(ast.walk(ast.parse(script)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return script
+    names = [node for node in nodes if isinstance(node, ast.Attribute)]
+    of_re = [name for name in names if isinstance(name.value, ast.Name) and name.value.id == "re"
+             and isinstance(name.ctx, ast.Load) and name.attr[:1] != "_"]  # fmt: skip
+    plain = [alias for node in nodes if isinstance(node, ast.Import) for alias in node.names
+             if alias.name == "re" and not alias.asname]  # fmt: skip
+    fields = [value for node in nodes for _, value in ast.iter_fields(node)]
+    said = sum(value == "re" or (isinstance(value, list) and "re" in value) for value in fields)
+    if said != len(of_re) + len(plain) or any(name.attr == "pattern" for name in names):
+        return script
+    left = script
+    for node in nodes:
+        if isinstance(node, ast.Call) and node.args and isinstance(node.args[0], ast.Constant):
+            regex = node.func in of_re and getattr(node.func, "attr", "") in RE_CALLS
+            looked = isinstance(node.func, ast.Attribute) and node.func.attr in TEXT_CALLS
+            given = ast.get_source_segment(script, node.args[0]) if regex or looked else None
+            if given and credential_words(given):  # (`'*'`: its own text wouldn't be left.)
+                left = left.replace(given, " ", 1)
+    return left
+
+
+def enters_home(words: Sequence[str], rest: Sequence[str], name: str) -> bool:
+    """Whether a command may take a line to the home folder, one above it or a dot folder in it:
+    any `cd` (pushd, popd, chdir), or option of what runs another command (`env -C`), but one
+    given a single folder in plain words that is elsewhere, as macOS finds names (path_reached)."""
+    if name not in {"cd", "pushd", "popd", "chdir", "builtin"}:
+        return any(word[:1] == "-" and not word[1:].isdigit() for word in words[: -len(rest)])
+    return len(rest) != 2 or name == "builtin" or not elsewhere(rest[1])
+
+
+def elsewhere(folder: str) -> bool:
+    """Whether a path in plain words (no variable, brace, `..`, nor a pattern as its first name)
+    is, from whatever folder, neither the home folder, one above it, nor in a dot folder of it: as
+    path_reached reads it, its names folded as macOS finds them, no volume's (`/Volumes/…`)."""
+    if type(folder) is Splitting or re.search(r"^[-+]|^~[^/]|[{$`\x00]|(?:^|/)\.\.(?:/|$)", folder):
+        return False
+    path = path_reached(folder, None)
+    parts = folded_parts(tuple(path_parts(folder)) if path is None else path[1:])
+    first = parts[0] if parts else "."
+    if first[0] == "." or PATTERN_MARKS.search(first) or first in {"system", "volumes"}:
+        return False
+    return (path is not None and path[0] == "~") or first not in folded_parts(home_parts())
+
+
+def needs_dot(word: str) -> bool:
+    """Whether none of a word's forms, as the shell's pattern, may match a credential's file but by
+    a `*` that matches a leading dot (`src/*/*`, `seeds/**/*.json`)."""
+    forms = [path_parts(form) for form in brace_forms(word, [LINE_FORMS])]
+    forms += [[part for part in parts if part != "**"] for parts in forms]
+    return not any(parts and matches_credential(parts, False) for parts in forms)
 
 
 @functools.lru_cache(maxsize=16)
@@ -12682,7 +12817,6 @@ def credential_words(command: str) -> tuple[str, ...] | None:
     unquoted = squashed(command)
     if not any(hint in line for line in (command, unquoted) for hint in CREDENTIAL_HINTS):
         return ()
-    dots = DOTS_MATCHED.search(unquoted.replace("_", "")) is not None
     patterns: dict[str, None] = {}
     room = [LINE_FORMS]
     # (A chunk read with so much room left, naming none: the room it left, as credential_paths
@@ -12703,9 +12837,7 @@ def credential_words(command: str) -> tuple[str, ...] | None:
                         return None
                     if parts[-2:] == [".config", "gh"]:
                         return None  # (gh's folder itself: `tar … ~/.config/gh`.)
-                    if matches_credential(parts, dots) or (
-                        "**" in parts and matches_credential([p for p in parts if p != "**"], dots)
-                    ):
+                    if matches_credential(parts, True):
                         if not PATTERN_MARKS.search("/".join(parts[-2:])):
                             return None
                         patterns[word] = None

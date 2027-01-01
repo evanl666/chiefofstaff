@@ -4,12 +4,14 @@
 
 - **Workers can search with a regex again.** A command such as `grep -E "(red|blue).*car" notes.txt`
   or `sed 's/.*x//' names.txt` was refused as reading your saved credentials, with no card: its `.*`
-  was taken for a shell's pattern that may match `.netrc`. So were `src/*/*` and `seeds/**/*.json`,
-  though a shell's `*` matches no leading dot. Text a command gives `grep`, `rg`, `sed`, `awk` or
-  Python, in quotes or a heredoc, no longer counts as a file's name. Naming one of those files stays
-  refused wherever it stands, as does a pattern that may reach one (`cat ~/.*`, `cd ~ && cat .n*`,
-  `sh -c 'cat ~/.*'`, a Python `glob('~/.*')`). Some harmless commands are still refused, such as
-  `ls -d .*`, `find . -name '.*'`, or a regex given to a program not listed here.
+  was taken for a shell's pattern that may match `.netrc`. So were `cat src/*/*` and
+  `wc -l seeds/**/*.json`, though a shell's `*` matches no leading dot. A regex given to `grep`,
+  `rg`, `sed` or `awk`, or to Python's or JavaScript's own regexes, no longer counts as a file's
+  name. Naming one of those files stays refused wherever it stands, as does a pattern that may reach
+  one (`cat ~/.*`, `cd ~ && cat .n*`, `sh -c 'cat ~/.*'`, a Python `glob('~/.*')`). What the check
+  doesn't know for a regex is still refused, so some harmless commands are, such as `ls -d .*`,
+  `find . -name '.*'`, a search with an option it doesn't know (`rg -g '*.py' '.*'`), or a regex kept
+  in a variable.
 - **`npx chiefofstaff` starts it too.** With Node 18+, `npx chiefofstaff --demo` or `npx
   chiefofstaff` runs the newest release, as `uvx chiefofstaff@latest` does: through your uv, or,
   when there is none, a uv it downloads after asking (0.14.0, about 17 MB, checked against its

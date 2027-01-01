@@ -2347,10 +2347,12 @@ find-generic-password -a <login> -w`), and the files that keep credentials as te
 sign-in file). Those files are caught as the line names them: a word that names one, with its folder
 for gh's, Codex's and Claude Code's, whatever it is given to (`cat`, a redirection such as `cat <
 ~/.codex/auth.json`, an option such as curl's `-F f=@$HOME/…`, a script's text), braces and patterns
-written out (`hosts.{yml,yaml}`, `~/.config/gh/*`; since 0.1.82 not the regex in text a line gives
-`grep`, `rg`, `sed`, `awk` or Python in quotes or a heredoc, `grep -E "(a|b).*c"`, nor a `*` that
-would have to match a leading dot, `src/*/*`; a pattern written from your home folder stays refused
-in such text too, as does one it can't tell, for example `find -name '.*'`); a path from your home folder (`~`, `$HOME`,
+written out (`hosts.{yml,yaml}`, `~/.config/gh/*`; since 0.1.82 not a regex where the check knows it
+for one: `grep`'s or `rg`'s pattern (`grep -E "(a|b).*c"`), a `sed` or `awk` script's, the first
+argument of Python's `re` calls, JavaScript's between slashes, in quotes, a heredoc or a script the
+line writes; nor a word whose `*` would have to match a leading dot, `cat src/*/*`; a pattern written
+from your home folder stays refused there too, as does all else, for example `find -name '.*'`, an
+option it doesn't know or a script it can't read); a path from your home folder (`~`, `$HOME`,
 `${HOME}`), or a `cd` (`pushd`, `builtin cd`) there and a relative name; a folder that holds one, up
 to your home folder, read whole (`grep -r`, `rg`, `git grep --no-index`, `find … -exec` or `find`
 piped to `xargs`, `cpio` or `pax`, an archive such as `tar`, `zip` or `pax -w`, a recursive copy).
