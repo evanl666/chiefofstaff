@@ -5591,8 +5591,6 @@ def bare_reading(
         return base | also, True, False
     if not (push.configured or push.mapped):
         return base | also, False, bool(also - base)
-    if SHELL_MOVED.get() == "set":
-        return base | also, True, False  # (GIT_DIR, say: of another repository's checkout.)
     settings = settings_of(push.bare_in)
     mode = push.mode or settings.mode
     upstream = mode in {"upstream", "tracking"}
@@ -10036,24 +10034,29 @@ def gh_repo_named(command: str) -> str | None:
     return f"{found[1]}/{found[2]}".lower() if found else ""
 
 
-# What a shell keeps for the lines after one that sets it, and points their git or gh at another
-# repository or its configuration ("set"), or may point them, a `cd` or the shell there
-# elsewhere ("maybe"): shell_moved. Not what changes no repository (GIT_EDITOR, GIT_PAGER,
-# GIT_AUTHOR_NAME), nor a name that isn't git's own (`GIT_SHA=…`), nor PATH, which lines set all
-# the time (a `git` of the worker's own is a script: not read).
+# What a shell keeps for the lines after one that sets it, and may point their git or gh at another
+# repository, or a `cd` there elsewhere (shell_keeps): nothing is covered for the task then
+# (SHELL_MOVED), and every other check reads those lines as it did. Not what changes no repository
+# (GIT_EDITOR, GIT_PAGER, GIT_AUTHOR_NAME), nor a name that isn't git's own (`GIT_SHA=…`), nor
+# PATH, which lines set all the time (a `git` of the worker's own is a script: not read).
 SHELL_SETS = re.compile(
-    r"(?:HOME|XDG_CONFIG_HOME|GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*|EXEC_PATH|NAMESPACE"
-    r"|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM))"
+    r"(?:HOME|XDG_CONFIG_HOME|GH_CONFIG_DIR|CDPATH|BASH_ENV|ZDOTDIR"
+    r"|GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*|EXEC_PATH|NAMESPACE|CEILING_DIRECTORIES"
+    r"|DISCOVERY_ACROSS_FILESYSTEM|SSH\w*|PROXY_COMMAND))"
 )
-SHELL_MAY_SET = re.compile(
-    r"(?:GH_CONFIG_DIR|CDPATH|BASH_ENV|ZDOTDIR|GIT_(?:SSH\w*|PROXY_COMMAND))"
+# The keys of git's configuration that say where it works or what it runs, by GIT_CONFIG_KEY_<n>
+# (not safe.bareRepository, user.name…).
+SHELL_KEYS = re.compile(
+    r"(?i)(?:^|[\s'\"])(?:url|remote|branch|push|include|includeif|submodule|alias|http|credential"
+    r"|extensions|core\.(?:worktree|sshcommand|gitproxy|bare))(?:\.|$)"
 )
-# What the lines after run as git, gh or cd, when a line makes a function or an alias of it.
+# The names a function or an alias would take over, and the words that come before a command.
 SHELL_NAMES = frozenset({"git", "gh", "cd"})
-SHELL_FUNCTION = re.compile(r"(?<![\w-])(?:git|gh|cd)\s*\(\s*\)")
-# A line that may do any of it (read only then).
+SHELL_LEADS = frozenset({"{", "if", "then", "else", "elif", "do", "while", "until", "!", "time",
+                         "builtin", "command"})  # fmt: skip
+# A line that may set or clear any of it (read only then).
 SHELL_SAYS = re.compile(
-    rf"{SHELL_SETS.pattern}|{SHELL_MAY_SET.pattern}|\b(?:alias|hash|function|source|eval|export"
+    rf"{SHELL_SETS.pattern}|\b(?:alias|unalias|hash|function|source|eval|export|unset"
     r"|declare|typeset)\b|\(\s*\)|(?:^|[\s;&|(){}])\.\s"
 )
 # Files a shell sources to set itself up: a virtual environment's, nvm's, the shell's own.
@@ -10061,66 +10064,115 @@ SETUP_FILES = re.compile(
     r"(?:activate|nvm\.sh|asdf\.sh|conda\.sh|sdkman-init\.sh|ghcup-env|\.(?:bash|zsh)(?:rc|env)"
     r"|\.(?:bash_|z)?profile)|.*/\.cargo/env"
 )
-SHELL_MOVED: contextvars.ContextVar[str] = contextvars.ContextVar("SHELL_MOVED", default="")
+VARIABLE_READ = re.compile(r"\$\{?(\w+)\}?")
+SHELL_MOVED: contextvars.ContextVar[bool] = contextvars.ContextVar("SHELL_MOVED", default=False)
 
 
-def shell_moved(command: str) -> str:
-    """What a line leaves for the lines after it in its shell, of where their git and gh work
-    (Events.shell_moved): "set" where it points them elsewhere (SHELL_SETS exported or set alone,
-    git or gh made something else), "maybe" where it may (SHELL_MAY_SET; a file it sources that
-    isn't the shell's own set-up, code `eval` runs that it makes as it runs, a name it exports
-    that a variable makes), "" for neither. Set for one command (`GIT_DIR=… git status`), it is
-    that command's alone."""
+def shell_keeps(command: str, before: frozenset[str] = frozenset()) -> frozenset[str]:
+    """What a shell where `before` was kept keeps after a line, of what may send its next lines'
+    git and gh elsewhere (Events.moved_before): the names set (SHELL_SETS), a function or an
+    alias of git's name (`git()`), a file sourced that isn't the shell's own set-up, code `eval`
+    makes as it runs, a name a variable makes (`?`); and, no sign of any (shell_moved), what
+    holds the value one had (`=OLD:HOME`). Only what outlives the line: nothing set in a
+    subshell, a pipe, a script it runs (`bash -c`) or for one command (`HOME=… npm test`, `env`).
+    Unset, or set back to what it was, a name is kept no more."""
     if not SHELL_SAYS.search(command):
-        return ""
+        return before
+    kept = set(before)
     try:
-        commands = line_commands(command)
+        keep_set(command, kept)
     except TooComplexError:
-        return "set" if SHELL_SETS.search(command) else "maybe"
-    found = ""
-    for words, rest in commands:
-        rest = list(rest)
-        while rest and program_of(rest[0]) in {"builtin", "command"}:
-            rest = rest[1:]
+        kept.add("?")
+    return frozenset(kept)
+
+
+def shell_moved(kept: frozenset[str]) -> bool:
+    """Whether any of what a shell keeps (shell_keeps) may send its next lines elsewhere."""
+    return any(name[0] != "=" for name in kept)
+
+
+def keep_set(text: str, kept: set[str], depth: int = 0) -> None:
+    """shell_keeps, of a line or the code an `eval` of it runs, into `kept`."""
+    commands = (shell_commands(text) or ([], []))[0]
+    nested = 0
+    for at, (joiner, given) in enumerate(commands):
+        after = commands[at + 1][0] if at + 1 < len(commands) else ""
+        opened = joiner.replace("()", "")
+        nested = max(0, nested + opened.count("(") - opened.count(")"))
+        if nested or "|" in joiner.replace("||", "") or "|" in after.replace("||", ""):
+            continue
+        words = list(given)
+        while words and words[0] in SHELL_LEADS:
+            words = words[1:]
+        rest = list(itertools.dropwhile(lambda w: ASSIGNMENT.match(w) or APPENDS.match(w), words))
         program = program_of(rest[0]) if rest else ""
-        if defines_git(list(words), rest, command):
-            return "set"
+        named = [word for word in rest[1:] if word[:1] not in {"-", "+"}]
+        options = "".join(word for word in rest[1:] if word[:1] in {"-", "+"})
         if not rest:
-            named = [word for word in words if ASSIGNMENT.match(word) or APPENDS.match(word)]
-        elif program in SETS_VARIABLES | READS_VARIABLES or program == "printf":
-            named = [word for word in rest[1:] if word[:1] != "-"]
-            named += [word[2:] for word in rest[1:] if word[:2] == "-v"]
+            for word in words:
+                keep_value(word, kept)
+        elif after.startswith("()") and len(rest) == 1 and program in SHELL_NAMES:
+            kept.add(f"{program}()")
+        elif program == "function" and named and named[0] in SHELL_NAMES:
+            kept.add(f"{named[0]}()")
+        elif program == "alias":
+            kept |= {f"{n}()" for n, eq, _ in (w.partition("=") for w in named)
+                     if eq and n in SHELL_NAMES}  # fmt: skip
+        elif program == "hash" and "p" in options and named and named[-1] in SHELL_NAMES:
+            kept.add(f"{named[-1]}()")
+        elif program in {"unset", "unalias"} or (program in SETS_VARIABLES and "n" in options):
+            gone = {name.partition("=")[0] for name in named}
+            kept -= gone | {f"{name}()" for name in gone if program == "unalias" or "f" in options}
+            if program == "unalias" and "a" in options:
+                kept -= {f"{name}()" for name in SHELL_NAMES}
+            if "GIT_CONFIG_COUNT" in gone:
+                kept -= {name for name in kept if name.startswith("GIT_CONFIG_KEY")}
+        elif program in SETS_VARIABLES:
+            for word in named:
+                if "=" in word or UNSETTLED.search(word):
+                    keep_value(word, kept)
+        elif program in READS_VARIABLES or (program == "printf" and options.startswith("-v")):
+            kept |= {name for name in named if SHELL_SETS.fullmatch(name)}
         elif program in {"source", "."}:
-            path = rest[1] if len(rest) > 1 else ""
-            setup = SETUP_FILES.fullmatch(path) or SETUP_FILES.fullmatch(path.rsplit("/", 1)[-1])
-            found = found if setup else "maybe"
-            continue
-        elif program == "eval":
-            made = UNSETTLED.search(" ".join(rest[1:]))
-            found = "maybe" if made and not evals_setup(command) else found
-            continue
-        else:
-            continue
-        for word in named:
-            name = re.split(r"\+?=|\[", word, maxsplit=1)[0]
-            if SHELL_SETS.fullmatch(name):
-                return "set"
-            if SHELL_MAY_SET.fullmatch(name) or (program != "printf" and UNSETTLED.search(name)):
-                found = "maybe"
-    return found
+            path = named[0] if named else ""
+            if not any(SETUP_FILES.fullmatch(n) for n in (path, path.rsplit("/", 1)[-1])):
+                kept.add(path or "?")
+        elif program == "eval" and UNSETTLED.search(" ".join(named)):
+            kept |= set() if evals_setup(text) else {"?"}
+        elif program == "eval" and depth < MOST_NESTED:
+            keep_set(" ".join(rest[1:]), kept, depth + 1)
 
 
-def defines_git(words: list[str], rest: list[str], command: str) -> bool:
-    """Whether a simple command of a line makes a function, an alias or a path (`hash -p`) of
-    git's, gh's or cd's name."""
-    if len(words) == 1 and words[0] in SHELL_NAMES:
-        return bool(SHELL_FUNCTION.search(command))  # (`git() { …`: its name, as it is read.)
-    name = words[0] if words else ""
-    if name == "function":
-        return len(words) > 1 and words[1].removesuffix("()") in SHELL_NAMES
-    if rest and rest[0] == "alias":
-        return any(word.partition("=")[0] in SHELL_NAMES and "=" in word for word in rest[1:])
-    return bool(rest) and rest[0] == "hash" and "-p" in rest and rest[-1] in SHELL_NAMES
+def keep_value(word: str, kept: set[str]) -> None:
+    """A variable's assignment (`NAME=value`), into what a shell keeps (keep_set)."""
+    name, _, value = word.partition("=")
+    name = name.rstrip("+")
+    if UNSETTLED.search(name):
+        kept.add("?")
+        return
+    read = VARIABLE_READ.fullmatch(value)
+    if not SHELL_SETS.fullmatch(name):
+        kept -= {each for each in kept if each.startswith(f"={name}:")}
+        if read and SHELL_SETS.fullmatch(read[1]) and read[1] not in kept:
+            kept.add(f"={name}:{read[1]}")  # (What it was, to set back later.)
+        return
+    home = str(Path.home())
+    at_home = value.replace("$HOME", "~").replace("${HOME}", "~") if "HOME" not in kept else value
+    usual = {"HOME": {"~", home}, "XDG_CONFIG_HOME": {"", "~/.config", f"{home}/.config"},
+             "GH_CONFIG_DIR": {"", "~/.config/gh", f"{home}/.config/gh"}}  # fmt: skip
+    if name.startswith("GIT_CONFIG_KEY") or name == "GIT_CONFIG_PARAMETERS":
+        back = not (UNSETTLED.search(value) or SHELL_KEYS.search(value))
+    elif name.startswith(("GIT_CONFIG_COUNT", "GIT_CONFIG_VALUE", "GIT_CONFIG_NOSYSTEM")):
+        back = True  # (Which keys they are for says it.)
+        if name == "GIT_CONFIG_COUNT" and value == "0":
+            kept -= {each for each in kept if each.startswith("GIT_CONFIG_KEY")}
+    elif name in {"GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM"}:
+        back = value in {"", "/dev/null"}
+    else:
+        back = (at_home if name != "HOME" else value) in usual.get(name, {""})
+    back = back or bool(read and f"={read[1]}:{name}" in kept)
+    kept -= {name}
+    kept |= set() if back else {name}
 
 
 EVAL_MADE = re.compile(r"\beval\s+(?:--\s+)?[\"']?\$\(([^()`]*)\)[\"']?\s*(?=$|[;&|\n])")
@@ -10130,7 +10182,7 @@ EVAL_WORD = re.compile(r"\beval\b")
 def evals_setup(command: str) -> bool:
     """Whether every `eval` of a line runs only what a setup generator prints
     (SETUP_GENERATORS: `eval "$(ssh-agent -s)"`), or words an `echo` prints that leave nothing set
-    (shell_moved)."""
+    (shell_keeps)."""
     bodies = EVAL_MADE.findall(command)
     if len(bodies) < len(EVAL_WORD.findall(command)):
         return False
@@ -10138,7 +10190,7 @@ def evals_setup(command: str) -> bool:
         made = body_printed(body)
         if made is None or program_of(body.split()[0] if body.split() else "") == "cat":
             return False
-        if made and shell_moved(made):
+        if made and shell_moved(shell_keeps(made)):
             return False
     return True
 
@@ -12058,9 +12110,10 @@ def pr_edited(label: str, words: bool = False, where: str = "") -> str | None:
     if label and not HOST_ELSEWHERE.get():
         if label in mine or label.partition("#")[0] in OWN_REPOS.get():
             return None
-        if words and GH_PLAIN.get() and label in OWNERS_PRS.get():
+        words_told = words and GH_PLAIN.get() and not SHELL_MOVED.get()
+        if words_told and label in OWNERS_PRS.get():
             return None
-        if words and GH_PLAIN.get() and (wanted := PRS_WANTED.get()) is not None:
+        if words_told and (wanted := PRS_WANTED.get()) is not None:
             wanted.add(label)
     return gated(
         unconfirmed(label, PR_EDITED.format(label=label or "a PR it doesn't name plainly")),
@@ -18487,7 +18540,7 @@ def floor_denial(
     unverified: Iterable[str] = (),
     elsewhere: bool = False,
     repo_elsewhere: bool = False,
-    moved: str = "",
+    moved: bool = False,
     comments: Iterable[str] = (),
     owners_prs: Iterable[str] = (),
     oks: Iterable[tuple[str, str]] = (),
@@ -18505,8 +18558,8 @@ def floor_denial(
     they created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted);
     `elsewhere`: an earlier line of its shell sent gh to another host (other_host);
     `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo); `moved`: one may have pointed git
-    or gh elsewhere otherwise (shell_moved), so that no repository of a folder is known ("set")
-    and nothing is read as covered for the task; `comments`: those its tasks posted
+    or gh elsewhere otherwise (shell_keeps), so that nothing is read as covered for the task, nor
+    as the owner's own PR reworded, and the rest as ever; `comments`: those its tasks posted
     (OWN_COMMENTS), which it may delete at once; `owners_prs`: PRs the owner opened in repositories
     of their own, whose title and description any task may edit (OWNERS_PRS); `oks`: what the
     owner allowed for the task (TASK_OKS), those the reading leaned on put in `used`."""
@@ -20937,8 +20990,8 @@ def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
     be told (one of several, a URL git may rewrite otherwise, another repository's folder)."""
     if push.remote is None or push.redirected or push.alias or push.anonymous:
         return ""
-    if push.submodules == "yes" or SHELL_MOVED.get() == "set":
-        return ""  # (Its submodules' own remotes too; another folder's by GIT_DIR, say.)
+    if push.submodules == "yes":
+        return ""  # (Its submodules' own remotes too.)
     if UNSETTLED.search(push.remote) or UNSETTLED.search(push.folder or "$"):
         return ""
     seen = remotes_of(push.folder)
@@ -21255,7 +21308,7 @@ def gh_env_repointed(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
 def gh_line_repointed() -> bool:
     """Whether the line whose gh's repository the floor reads may re-point it (gh_repoint)."""
     line = GH_LINE.get()
-    return SHELL_MOVED.get() == "set" or (line is not None and gh_repoint(*line) == "")
+    return line is not None and gh_repoint(*line) == ""
 
 
 def here_repo() -> str:
@@ -21265,7 +21318,7 @@ def here_repo() -> str:
     if (named := GH_REPO_NAMED.get()) is not None:
         return named  # (GH_REPO's, as gh takes it over the folder's.)
     folder = GH_HERE.get()
-    if not folder or SHELL_MOVED.get() == "set":
+    if not folder:
         return ""  # (Not known, nor what a set-default there named: `env -C …`, QA's G-1.)
     if (line := GH_LINE.get()) is not None and (chosen := gh_repoint(*line)) is not None:
         if not chosen.startswith(EITHER):

@@ -886,13 +886,13 @@ LEFT_SET = [
             "read -r GIT_COMMON_DIR < where; export GIT_COMMON_DIR",
             "export HOME=$PWD/home",
             "export XDG_CONFIG_HOME=/x",
-            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x GIT_CONFIG_VALUE_0=y",
+            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.x.insteadOf GIT_CONFIG_VALUE_0=y",
             "set -a && . ./env.sh",
             'eval "$(cat env.sh)"',
             "export $(cat .env)",
             "export CDPATH=/x",
-            'git() { command git -C ../web "$@"; }; gh() { command gh -R acme/web "$@"; }',
-            "alias git='git -C ../web' gh='gh -R acme/web'",
+            'git() { command git -C ../web "$@"; }',
+            "alias git='git -C ../web'",
         )
     ),
     (PUSH, "export GIT_SSH_COMMAND='ssh -F ./hosts'"),
@@ -908,6 +908,7 @@ async def test_a_shell_pointed_elsewhere_before_is_not_covered(tmp_path, line, e
     await allowed(harness, runtime, worker, line)
     ran(harness, worker, "c1", earlier, "")
     await settle(runtime)
+    assert runtime.approvals.task_oks(harness.store.session(worker)), "allowed still"
     refused = await asked(runtime, worker, line)
     assert refused and WAITING in refused, earlier
     [card] = cards(harness, worker)
@@ -917,10 +918,19 @@ async def test_a_shell_pointed_elsewhere_before_is_not_covered(tmp_path, line, e
 LEFT_ALONE = [
     "GIT_DIR=../web/.git git status", "HOME=$PWD/home npm test", "export GIT_EDITOR=true",
     "export GIT_AUTHOR_NAME=Ann GIT_PAGER=cat GIT_SHA=$(git rev-parse HEAD)",
-    "export ENV=production",
-    "source .venv/bin/activate && pytest", '. "$HOME/.nvm/nvm.sh"', 'eval "$(ssh-agent -s)"',
-    'export PATH="$HOME/bin:$PATH"', "echo 'export GIT_DIR=x' >> notes.md", "command -v git",
+    "export ENV=production", "source .venv/bin/activate && pytest", '. "$HOME/.nvm/nvm.sh"',
+    'eval "$(ssh-agent -s)"', 'export PATH="$HOME/bin:$PATH"',
+    "echo 'export GIT_DIR=x' >> notes.md", "command -v git",
     "cat > x.py <<'EOF'\ndef git():\n    pass\nEOF",
+    # (Set where it can't outlive the line.)
+    "(export HOME=$(mktemp -d); npm test)", "cd app && (export GIT_DIR=x; (git log)) && ls",
+    "bash -c 'export HOME=/x; npm test'", "env HOME=/x GIT_DIR=/y npm test",
+    "HOME=$(mktemp -d) GIT_CONFIG_GLOBAL=/x npm test", "x=$(export GIT_DIR=/y; git log)",
+    "export HOME=/x | cat", "time HOME=/x npm test",
+    # (And what moves no repository.)
+    "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all",
+    "export XDG_CONFIG_HOME=$HOME/.config",
 ]  # fmt: skip
 
 
@@ -930,24 +940,87 @@ async def test_what_changes_nothing_for_the_next_line_ends_nothing(tmp_path):
     await allowed(harness, runtime, worker, PUSH)
     await allowed(harness, runtime, worker, STAGE)
     for at, earlier in enumerate(LEFT_ALONE):
+        assert not policy.shell_moved(policy.shell_keeps(earlier)), earlier
         ran(harness, worker, f"c{at}", earlier, "")
     await settle(runtime)
     assert await asked(runtime, worker, PUSH) is None
     assert await asked(runtime, worker, STAGE) is None
 
 
-@pytest.mark.parametrize(
-    ("earlier", "waits"), [("export GIT_DIR=../web/.git", True), ("export GIT_EDITOR=vi", False)]
-)
-def test_an_earlier_line_hides_whose_repository_it_is(earlier, waits, beside):
-    """Nor is the folder's a repository of the task's own then, where a push to main runs."""
-    row = {"role": "worker", "slack": 0, "cwd": str(beside)}
-    for line in ("git push origin HEAD:main", "gh release create v1 --notes x", "git push"):
-        request = SimpleNamespace(kind="shell", full_command_text=line)
-        found = policy.floor_denial(row, request, ("chief/x",), repos=("acme/app",),
-                                    facts={"acme/app": {"private": True}},
-                                    moved=policy.shell_moved(earlier))  # fmt: skip
-        assert (found is not None) is waits, line
+CLEARED = [
+    ["export GIT_DIR=../web/.git", "unset GIT_DIR"],
+    ["export HOME=/x GIT_WORK_TREE=/y", "unset -v HOME GIT_WORK_TREE"],
+    ["export GIT_DIR=../web/.git && git log && unset GIT_DIR"],
+    ["export OLD_HOME=$HOME; export HOME=$(mktemp -d)", "npm test", 'export HOME="$OLD_HOME"'],
+    ["export HOME=/x", "export HOME=~"],
+    ["export GIT_CONFIG_GLOBAL=./cfg", "export GIT_CONFIG_GLOBAL=/dev/null"],
+    ["export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.x.insteadOf", "unset GIT_CONFIG_COUNT"],
+    ["export CDPATH=/x", "export -n CDPATH"],
+    ["git() { command git -C ../web; }", "unset -f git"],
+    ["alias git='git -C ../web'", "unalias git"],
+]
+STILL_SET = [
+    ["export OLD_HOME=$HOME", "export HOME=/x", "OLD_HOME=/y", "export HOME=$OLD_HOME"],
+    ["export GIT_DIR=x GIT_WORK_TREE=y", "unset GIT_DIR"],
+    ["export GIT_DIR=x", "(unset GIT_DIR)", "GIT_DIR= git log", "bash -c 'unset GIT_DIR'"],
+    ["export HOME=/x", "export HOME=$HOME/y"],
+]
+
+
+@pytest.mark.parametrize("lines", CLEARED + STILL_SET)
+async def test_set_back_or_unset_it_covers_again(tmp_path, lines):
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await allowed(harness, runtime, worker, PUSH)
+    for at, line in enumerate(lines):
+        ran(harness, worker, f"c{at}", line, "")
+    await settle(runtime)
+    assert (await asked(runtime, worker, PUSH) is None) is (lines in CLEARED), lines
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+async def test_an_agent_whose_commands_share_no_shell_keeps_nothing(tmp_path, agent):
+    """Codex starts a shell for each command, and so does Claude Code."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    harness.store.set(f"agent:{worker}", agent)
+    await allowed(harness, runtime, worker, PUSH)
+    ran(harness, worker, "c1", "export GIT_DIR=../web/.git HOME=/x", "")
+    await settle(runtime)
+    assert await asked(runtime, worker, PUSH) is None
+
+
+# What v0.1.82 runs with no card, and runs so whatever an earlier line exported: a push of the
+# worker's own branch, forced too, and of the repository its task created; an edit and a close of
+# a PR its task opened; ordinary work.
+RUNS_AS_EVER = [
+    "git push", "git push origin HEAD", "git push -u origin HEAD", "git push --force-with-lease",
+    "git push -f origin HEAD", "git add -A && git commit -m x && git push",
+    "git fetch origin && git rebase origin/main && git push --force-with-lease",
+    "git push new HEAD:main", "gh pr create --title x --body y", "gh pr view", "gh run list",
+    "gh pr edit 5 -R acme/app --add-label x", "gh pr edit 5 --title x",
+    "gh pr close 5 -R acme/app", "gh pr merge 5 --squash", "gh release create v1 -R me/new",
+    "gh api -X PATCH 'repos/{owner}/{repo}/pulls/5' -f title=x", "gh issue create -t a -b b",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("earlier", [None, "export HOME=$(mktemp -d)", "export GIT_DIR=x",
+                                     ". ./env.sh", "git() { command git; }"])  # fmt: skip
+async def test_an_earlier_export_cards_nothing_that_ran_without_one(tmp_path, earlier):
+    """One `export HOME=…` carded every later push of the worker's own branch for the session."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    git(info, "remote", "add", "new", "https://github.com/me/new.git")
+    actions = runtime.task_actions
+    actions.worker_prs = lambda *_: {"acme/app#5"}
+    actions.repo_claims = lambda *_: ({"me/new": True}, {})
+    if earlier:
+        ran(harness, worker, "c1", earlier, "")
+        await settle(runtime)
+        assert runtime.events.moved_before(worker)
+    for line in RUNS_AS_EVER:
+        assert await asked(runtime, worker, line) is None, line
+    assert not cards(harness, worker)
 
 
 async def test_an_address_rewritten_since_is_not_the_repository_allowed(tmp_path):

@@ -64,6 +64,7 @@ from .policy import (
     reworded,
     sets_gh_repo,
     settings_write,
+    shell_keeps,
     shell_moved,
     vouched_labels,
     write_paths,
@@ -486,8 +487,8 @@ class Events:
         self.hosts_seen: dict[str, tuple[int, bool]] = {}
         # The same for GH_REPO (repo_elsewhere): whether one may have set it.
         self.repos_seen: dict[str, tuple[int, bool]] = {}
-        # And for what else may point git or gh elsewhere (moved_before): GIT_DIR, HOME, a function.
-        self.moves_seen: dict[str, tuple[int, str]] = {}
+        # And what else of it its shell keeps (moved_before): GIT_DIR, HOME, a function.
+        self.moves_seen: dict[str, tuple[int, frozenset[str]]] = {}
         # The events Chief of Staff acts on; Copilot sends many more.
         self.handlers: dict[str, Callable[[dict, Any], None]] = {
             "user.message": self.user_message,
@@ -1982,7 +1983,10 @@ class Events:
             prs = self.runtime.task_actions.worker_prs(row["id"])
             # (The owner's own PRs reworded through GitHub's API or its MCP server, as the floor
             # lets them be: 0.1.83.)
-            edits = await self.owners_prs(await asyncio.to_thread(reworded, row, request))
+            moved = getattr(request, "kind", "") == "shell" and self.moved_before(row["id"])
+            edits: set[str] = set()
+            if not moved:
+                edits = await self.owners_prs(await asyncio.to_thread(reworded, row, request))
             own = OwnWork(
                 prs=frozenset(prs),
                 repos=frozenset(repos),
@@ -1991,9 +1995,7 @@ class Events:
                 used=set() if used is None else used,
                 astray=mcp_elsewhere(request, self.store.settings().mcp_servers)
                 if getattr(request, "kind", "") == "mcp"
-                else self.host_elsewhere(row["id"])
-                or self.repo_elsewhere(row["id"])
-                or bool(self.moved_before(row["id"])),
+                else self.host_elsewhere(row["id"]) or self.repo_elsewhere(row["id"]) or moved,
             )
         if getattr(request, "kind", "") == "shell":
             return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
@@ -2251,26 +2253,30 @@ class Events:
         self.repos_seen[session_id] = (ran[-1]["id"] if ran else seen, set_before)
         return set_before
 
-    def moved_before(self, session_id: str) -> str:
-        """Whether a line of a worker's shell pointed git or gh elsewhere for the lines after it
-        (policy.shell_moved: `export GIT_DIR=…`, a file it sourced: "set", or "maybe"): each of
-        its commands read once, and kept, as host_elsewhere."""
-        seen, moved = self.moves_seen.get(session_id, (0, ""))
+    def moved_before(self, session_id: str) -> bool:
+        """Whether a worker's shell keeps what an earlier line of it set that may point git or gh
+        elsewhere (policy.shell_keeps: `export GIT_DIR=…`, a file it sourced), not cleared since:
+        each of its commands read once, in order, and kept, as host_elsewhere. Copilot's alone:
+        Codex starts a shell for each command and lets nothing be typed into one (unified exec
+        with no tty: backend_codex), and Claude Code's commands "don't share a shell process"
+        (its docs: an `export` isn't there for the next)."""
+        if not self.runtime.on_copilot(session_id):
+            return False
+        seen, kept = self.moves_seen.get(session_id, (0, frozenset()))
         ran = self.store.all(
             "SELECT id, command FROM commands WHERE session_id=? AND id>? ORDER BY id",
             (session_id, seen),
         )
         for command in ran:
             try:
-                now_moved = "" if moved == "set" else shell_moved(command["command"] or "")
+                kept = shell_keeps(command["command"] or "", kept)
             except Exception:  # (Not read: taken to.)
                 logger.warning(
                     "Could not read %s's command for GIT_DIR.", session_id, exc_info=True
                 )
-                now_moved = "maybe"
-            moved = "set" if "set" in {moved, now_moved} else moved or now_moved
-        self.moves_seen[session_id] = (ran[-1]["id"] if ran else seen, moved)
-        return moved
+                kept |= {"?"}
+        self.moves_seen[session_id] = (ran[-1]["id"] if ran else seen, kept)
+        return shell_moved(kept)
 
     async def unverified_heads(
         self, labels: Iterable[str], own: list[str], folders: list[str]
