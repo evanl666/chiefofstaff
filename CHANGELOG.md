@@ -128,8 +128,10 @@
   `printf -v C 'gh auth token'; $C`, `C='npm publish'; $C` and the like ran with no card, a known
   limit. The name is now worked out from the line's own words, for bash, zsh and sh: a variable
   however the line sets it (`+=`, an array, `${X:-…}`, `${C#x}`, `${!N}`, `declare -n`, a
-  loop), a positional word (`"$@"`), a program looked up (`$(which npm) publish`) and what `echo`,
-  `printf` or a heredoc prints; and the command it makes is read as if it were written so. Ordinary
+  loop), a positional word (`"$@"`), a program looked up (`$(which npm) publish`), what `read` takes
+  from the line's own text (`while read C; do $C publish; done <<< npm`) and what `echo`, `printf`
+  or a heredoc prints; and the command it makes is read as if it were written so. A name it can't
+  work out waits for your OK where it is given your home folder to delete (`$C -rf ~`). Ordinary
   uses run as before (`PY=$(which python3); $PY -m pytest`, `CC=${CC:-clang}; $CC x.c`), and some
   that were refused run (`$(npm bin)/eslint .`, `for f in scripts/*.sh; do "$f"; done`). A name from
   an earlier line or the environment is still a known limit, among others.

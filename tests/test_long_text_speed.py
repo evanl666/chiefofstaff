@@ -1173,6 +1173,12 @@ LINE_SHAPES = {
     "an unread line that decodes": lambda n: (
         "echo " + "Z2ggYXV0aCB0b2tlbg== " * ((n - 22) // 21) + "| base64 -d | sh"
     ),
+    "a read loop's many lines, each run": lambda n: (
+        "while read C; do $C a; done <<E\n" + "ls b c\n" * ((n - 36) // 7) + "E"
+    ),
+    "a read loop's many tools, each run": lambda n: (
+        "while read C; do $C a; done <<E\n" + "git log git\n" * ((n - 36) // 12) + "E"
+    ),
     "folders made, then an rm of each": lambda n: 'T=$(mktemp -d); rm -rf "$T"; ' * (n // 29),
     "shifts in arithmetic": lambda n: "((1<<2)); " * (n // 10),
     "arithmetic, one in another": lambda n: "((1<2+ " * (n // 10) + "1" + " ))" * (n // 10),

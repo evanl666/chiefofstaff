@@ -9232,7 +9232,8 @@ ASKS_NAMED = re.compile(r"(?<![\w-])(?:api|merge|close|review|comment|edit|delet
 
 def asks_unread(command: str, cwd: str) -> list[str]:
     """What Ask first holds of the gh a line runs by a name the floor can't read, or makes
-    (`$G pr merge 3`, a copy of gh: unread_held's reading), a merge first. The floor refused such
+    (`$G pr merge 3`, a copy of gh: unread_held's reading), or with words it makes (`V=merge; gh pr
+    $V 3`), a merge first. The floor refused such
     a line until 0.1.83. A close the worker's own by its plain name (OwnWork) asks so."""
     if not ASKS_NAMED.search(squashed(command)):
         return []
@@ -9243,7 +9244,12 @@ def asks_unread(command: str, cwd: str) -> list[str]:
         if gh_copied(commands, squashed(command), cwd):
             noted[GH_COPIED] = None
         renamed_or_unfound(commands, cwd, OWN_BRANCHES.get())
-        if not noted and not any(made_names(words) for words, _ in commands):
+        made_words = any(
+            made_names(words)
+            or (rest and program_of(rest[0]) == "gh" and UNSETTLED.search("\n".join(rest)))
+            for words, rest in commands
+        )
+        if not noted and not made_words:
             return []
         made = making(command)
         texts = made.texts(bool(noted))
@@ -13241,7 +13247,7 @@ WORD_LOOPS = frozenset({"for", "foreach", "select"})
 DECLARERS = frozenset({"export", "declare", "typeset", "readonly", "local", "integer", "float",
                        "private", "nameref"})  # fmt: skip
 # Builtins that set a variable their words name to what the floor doesn't follow (zsh's too).
-NAMED_SETTERS = frozenset({"getopts", "wait", "vared", "sysread", "zstat", "stat", "strftime",
+NAMED_SETTERS = frozenset({"wait", "vared", "sysread", "zstat", "stat", "strftime",
                            "zformat", "zparseopts", "zstyle", "getln", "pcre_match", "ztcp",
                            "zsocket", "zcurses"})  # fmt: skip
 # Variables the shell itself sets from the line (its last word, its text, what matched).
@@ -13412,6 +13418,7 @@ class Making:
         self.cut: list[str] = []  # (Code nested too deep to read.)
         self.over = False  # (It may run git or gh in more ways than are read: ways.)
         self.written_out: dict[str, str] = {}  # (Each command of texts, quoted: ways.)
+        self.inputs: Made | None = None  # (What a `read` may take of the line's own text: taken.)
         self.shifts = False
         self.any = False  # (Something sets a variable whose name can't be read.)
         self.read = 0
@@ -13644,12 +13651,19 @@ class Making:
         elif program in INPUT_READERS:
             names = read_into(rest)
             self.any = self.any or names is None
-            for name in names or ():
-                self.event(name, [], "unread")
+            if names is None:  # (`read -ra C`, `mapfile -tn1 C`; `-aC`: what its words may name.)
+                said = (re.sub(r"^-[A-Za-z]*a", "", word).partition("[")[0] for word in given)
+                names = {name for name in said if PLAIN_NAME_WORD.fullmatch(name)}
+                names.add(INPUT_READERS[program])
+            for name in sorted(names):
+                self.event(name, [], "read")
         elif program in NAMED_SETTERS:
             for word in given:
                 if PLAIN_NAME_WORD.fullmatch(word):
-                    self.event(word, [], "unread")
+                    self.event(word, [], "read")
+        elif program == "getopts":  # (An option's letter, and its value: of the words given.)
+            self.event("OPTARG", given[2:] or ["$@"], "each")
+            self.event("".join(given[1:2]), list("".join(given[:1])), "each")
         elif program == "alias":
             for word in given:
                 name, equals, value = word.partition("=")
@@ -13785,8 +13799,8 @@ class Making:
             holding = {name: before}
             if how == "each":
                 holds = self.each(words, holding)
-            elif how == "unread":
-                holds = unread_made()
+            elif how == "read":
+                holds = self.taken()
             elif how == "operand":  # (`${C:='npm publish'}`: its quotes not read yet.)
                 holds = self.operand(words[0], holding)
             elif how == "printf":
@@ -13839,14 +13853,62 @@ class Making:
                 parts += [Made((" ",)), each]
         return self.held(together(parts[1:]))
 
+    def taken(self) -> Made:
+        """What a `read` or a `mapfile` may take of what the line itself gives its commands to read
+        (a here-string, a heredoc, what it prints into a pipe or a file): a line of it, or a word
+        of one, as IFS parts them, a tool the floor holds something of first; or what can't be
+        read, of another program's output or a file."""
+        if self.inputs is not None:
+            return self.inputs
+        self.inputs = unread_made()  # (A variable one of them names, `read` too: of the others.)
+        given: list[str] = []
+        for piece in list(self.pieces):
+            for at, words in list(piece.fresh()):
+                if at in piece.aside:
+                    continue
+                plain = redirection_free(words)
+                rest, _ = unwrapped(plain)
+                if at in piece.given or herestring(words) is not None:
+                    given += self.input(piece, at).texts
+                elif rest and program_of(rest[0]) in {"echo", "printf", "print"}:
+                    given += self.command(plain, piece, at).texts
+        ends = self.parts_at()
+        held: dict[str, None] = {}
+        others: dict[str, None] = {}
+        lines = (
+            line.split()
+            for text in dict.fromkeys(given)
+            for line in dict.fromkeys(text.replace(WORD_ENDS, " ").translate(ends).split("\n"))
+        )
+        room = MOST_MADE_TEXT  # (Places a tool is named at, read at most.)
+        for words in lines:
+            if len(others) < MOST_MADE:
+                others[" ".join(words[:MOST_NAMED_WORDS])] = None
+            for at, word in enumerate(words):
+                if program_of(word) in HELD_ANY:
+                    held |= dict.fromkeys((word, " ".join(words[at : at + MOST_NAMED_WORDS])))
+                    room -= 1
+                elif MADE_UP not in word and len(others) < MOST_MADE:
+                    others[word] = None
+                if len(held) >= MOST_MADE or not room:
+                    break
+            if len(held) >= MOST_MADE or not room:
+                self.over = True  # (More than are read: held as what may be any.)
+                break
+        self.inputs = Made((*[*held, *others][: MOST_MADE - 1], MADE_UP), ("",))
+        return self.inputs
+
     def each(self, words: Sequence[str], holding: dict[str, Made] | None = None) -> Made:
         """One of a loop's words, each split as the shell splits what it makes."""
+        ends = self.parts_at()
         made = [self.word(word, holding) for word in words]
         split = [
             Made((part,), each.unread if MADE_UP in part else ())
             for word, each in zip(words, made, strict=True)
             for text in each.texts
-            for part in ([text] if text == word else re.split(rf"[\s{WORD_ENDS}]+", text))
+            for part in (
+                [text] if text == word else re.split(rf"[\s{WORD_ENDS}]+", text.translate(ends))
+            )
         ]
         return either(*made, *split) if split else Made()
 
@@ -13873,6 +13935,14 @@ class Making:
                 if name.isdigit():
                     if 0 < int(name) <= len(given):
                         found.append(self.word(given[int(name) - 1]))
+                    for word in given[: int(name)]:  # (`set -- $C; $2`: a part of what $C holds.)
+                        if isinstance(word, Splitting):
+                            found += [
+                                Made((part,))
+                                for text in self.word(word).texts
+                                for part in self.split(text, word)
+                                if MADE_UP not in part
+                            ]
                     continue
                 words = [part for word in given for part in (Made((WORD_ENDS,)), self.word(word))]
                 found.append(together(words[1:]) if words else Made())
@@ -14052,6 +14122,12 @@ class Making:
             return self.in_turn(self.formatted(given[1:] if given[:1] == ["--"] else given))
         if program == "cat" and not any(word != "-" for word in plain):
             return self.input(piece, at)
+        if (
+            program in PASSES_ON
+            and (at in piece.given or herestring(piece.commands[at][1]) is not None)
+            and not any(PASSES_ON[program].match(word) for word in given)
+        ):
+            return self.input(piece, at)  # (`head -1 <<< 'npm'`.)
         if program == "pwd":
             return self.went
         if program in {"dirname", "basename"} and plain:
@@ -14208,6 +14284,13 @@ class Making:
                 places = made_names(plain)
                 named = [(place, self.names(plain[place], unread)) for place in places]
                 named += [(at, self.given(plain[at])) for at in given_names(plain, places)]
+                for index, place in enumerate(places):
+                    if self.unchosen(plain[place]):  # (`$C -rf ~`: the home folder's, whatever $C.)
+                        most = place + 1 + MOST_NAMED_WORDS if index else len(plain)
+                        given = plain[place + 1 : most]
+                        given = list(itertools.takewhile(lambda word: word != ";", given))
+                        for tool in deletes_as(given):
+                            lines += self.ways_said([tool], given)
                 for place, ways in named:
                     for way in ways:
                         lines += self.ways_said([*plain[:place], *way], plain[place + 1 :])
@@ -14217,6 +14300,11 @@ class Making:
                 said += [line for line in dict.fromkeys(lines) if line not in fresh]
                 fresh.update(lines)
         return (said if made else []), unread
+
+    def unchosen(self, word: str) -> bool:
+        """Whether a name may be one the line doesn't say: a variable of an earlier line's or the
+        environment's, what a program prints or a `read` took."""
+        return any(MADE_UP in text or text[:1] == "$" for text in self.word(word).texts)
 
     def stands_for(self, name: str) -> list[str]:
         """What a command's name stands for as an alias: what `alias` gives it, or its place in the
@@ -14663,6 +14751,16 @@ def given_names(words: Sequence[str], places: Sequence[int]) -> list[int]:
         for at in range(len(words) - len(rest) + 1, len(words))
         if at not in named and UNSETTLED.search(words[at])
     ]
+
+
+def deletes_as(given: Sequence[str]) -> list[str]:
+    """What a program of no name known may be by the words it is given: `rm` where they delete all
+    of a folder and ask nothing (`-rf`), `find` where they say `-delete`."""
+    options = list(itertools.takewhile(lambda word: word != "--", given))
+    letters = {letter for word in options if re.fullmatch(r"-[A-Za-z]+", word) for letter in word}
+    recursive = bool(letters & {"r", "R"}) or "--recursive" in options
+    found = ["rm"] if recursive and ("f" in letters or "--force" in options) else []
+    return [*found, "find"] if "-delete" in options else found
 
 
 def made_refusal(
@@ -16834,10 +16932,8 @@ def home_deleted(command: str, cwd: str, printed: bool = False) -> str | None:
     (home_or_above), as its card says (HOME_DELETED), or None; however the line names it
     (path_reached; Walk: PLACE_NAMED, owners_home, its variables, HOME_MADE). `printed`: what
     its substitutions print is put in already (printed_in): one left may be the home folder."""
-    if not HOME_DELETES.search(command) and (
-        command.isascii() or not HOME_DELETES.search(folded(command))
-    ):
-        return None  # (Named so as the file system finds it too: `ﬁnd ~ -delete`, folded.)
+    if not HOME_DELETES.search(command) and not HOME_DELETES.search(folded(squashed(command))):
+        return None  # (Named so as the file system finds it too: `ﬁnd ~ -delete`; `r''m -rf ~`.)
     text = HOME_SPELLED.sub("$HOME", command) if "${HOME" in command else command
     if "${" in text:
         text = NAME_BRACED.sub(r"$\1", HOME_MADE.sub("$HOME/..", text))
@@ -20658,6 +20754,7 @@ HELD_NAMES = frozenset({
 HELD_STARTS = frozenset({"np", "nx", "ko", "rake", "rush", "env", "set", "export", "declare",
                          "typeset", "ps", *RELEASE_TOOLS, *(n for n, *_ in PUBLISH_PAIRS),
                          *(n for n, _ in PUBLISH_SWITCHED)}) - HELD_NAMES  # fmt: skip
+HELD_ANY = HELD_NAMES | HELD_STARTS
 HELD_TOOLS = re.compile(
     r"(?<![\w.$-])(?:[\w.~$-]*/)*(?:" + "|".join(sorted(HELD_NAMES, key=len, reverse=True))
     + r")(?:\.(?:exe|cmd|bat|com))?(?=\s|$)",

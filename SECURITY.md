@@ -375,13 +375,14 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
 - Since 0.1.83 the floor reads a command named by what its line makes as the command it makes, as
   far as the line's own words say it: a variable however the line sets it (`C='npm publish'; $C`,
   `printf -v`, `+=`, an array, `${X:-…}`, `${C#x}`, `${!N}`, `declare -n`, a loop's), a positional
-  word (`"$@"` in a function or after `set --`), and what a substitution prints where that is `echo`,
-  `printf`, a heredoc or a lookup such as `which` or `command -v`
-  (`C=$(echo gh auth token); $C`). A name it can't work out (another program's output, what `read`
-  read, a file's content) is a line it can't read, judged as above. A name from outside the line may
-  run with no card whatever it is, such as one an earlier line or the environment set
-  (`$NPM publish`), or a command given to a launcher the floor doesn't read past, written plainly
-  too (`watch npm publish`).
+  word (`"$@"` in a function or after `set --`), what `read` and the like take from the line's own
+  text (`while read C; do $C publish; done <<< npm`), and what a substitution prints where that is
+  `echo`, `printf`, a heredoc or a lookup such as `which` or `command -v`
+  (`C=$(echo gh auth token); $C`). A name it can't work out (another program's output, a file's
+  content) is a line it can't read, judged as above. A name from outside the line may run with no
+  card whatever it is, such as one an earlier line or the environment set (`$NPM publish`), but one
+  given the home folder to delete waits for your OK whatever it is (`$C -rf ~`). So may a command
+  given to a launcher the floor doesn't read past, written plainly too (`watch npm publish`).
 - Deleting your home folder waits on the floor's card by the names the shell and macOS find it by
   (since 0.1.82): `~USER` in any case, a relative name (`~/../<you>`, `"$HOME/../<you>"`, a `cd`
   then a relative name), `$PWD`, `$(pwd)` or `$OLDPWD`, the directory stack (`~+`, `~-`, `~1`; an

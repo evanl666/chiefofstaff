@@ -4005,6 +4005,62 @@ def test_the_floor_holds_a_command_named_by_what_its_line_makes(spelling, featur
             assert isinstance(held, policy.Gated) is (name != "token"), (line, held)
 
 
+# A name the line gets by `read` or its like, its input on the line (a here-string, a heredoc, what
+# it prints into a pipe, a substitution or a file), a loop, `getopts` or IFS: read as what it may
+# be. 0.1.82 refused the first two as code it can't read; 0.1.83's first draft let them run.
+READ_NAMES = [
+    "while read C; do $C {B}; done <<< {A}", "while IFS= read -r C; do \"$C\" {B}; done <<< {A}",
+    "while read x C; do $C {B}; done <<< 'x {A}'", "read C <<< {A}; $C {B}",
+    "read -r C < <(echo {A}); $C {B}", "echo {A} | while read C; do $C {B}; done",
+    "printf 'ls\\n{A}\\n' | while read -r C; do $C {B}; done", "echo {A} | (read C; $C {B})",
+    "while read C; do $C {B}; done <<'E'\nls\n{A}\nE", "read C <<E\n{A}\nE\n$C {B}",
+    "cat <<E | while read C; do $C {B}; done\n{A}\nE", "{ read C; $C {B}; } <<< {A}",
+    "f() { read C; $C {B}; }; f <<< {A}", "echo {A} > f; while read C; do $C {B}; done < f",
+    "exec 3<<< {A}; read -u 3 C; $C {B}", "while read; do $REPLY {B}; done <<< {A}",
+    "read -ra C <<< '{A} x'; \"${C[0]}\" {B}", "IFS=: read -r x C <<< 'x:{A}'; $C {B}",
+    "mapfile -t C <<< {A}; ${C[0]} {B}", "readarray -t C < <(echo {A}); ${C[0]} {B}",
+    "mapfile -t C <<E\nls\n{A}\nE\nfor c in \"${C[@]}\"; do $c {B}; done",
+    "select C in ls {A}; do $C {B}; done", "for C in $(cat <<< {A}); do $C {B}; done",
+    "set -- -c {A}; while getopts c: o; do $OPTARG {B}; done", "getopts c: o -c {A}; $OPTARG {B}",
+    "f() { while getopts c: o; do $OPTARG {B}; done; }; f -c {A}",
+    "IFS=,; C='x,{A}'; set -- $C; $2 {B}", "L='ls,{A}'; IFS=,; for C in $L; do $C {B}; done",
+    "C=$(head -1 <<< {A}); $C {B}", "read C <<< {A}; D=$C; $D {B}",
+    "bash -c 'read C; $C {B}' <<< {A}",
+    "while read C; do eval \"$C {B}\"; done <<< {A}", "read C <<< {A}\n$C {B}",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("spelling", READ_NAMES)
+def test_the_floor_holds_a_command_named_by_what_the_line_reads(spelling, feature):
+    for name, payload in MADE_HELD.items():
+        line = spelled(spelling, payload)
+        held = floor(line, feature)
+        assert held is not None, line
+        assert isinstance(held, policy.Gated) is (name != "token"), (line, held)
+
+
+@pytest.mark.parametrize("command", [
+    "$C -rf ~", "\"$C\" -fr ~/", "$RM -r -f $HOME", "$C --recursive --force -- ~", "$C -rf ~/*",
+    "cd ~ && $C -rf .", "C=$(./pick.sh); $C -rf ~", "while read C; do $C -rf ~; done",
+    "$F ~ -delete", "r''m -rf ~", "'r'm -rf ~",
+])  # fmt: skip
+def test_a_name_not_known_given_the_home_folder_to_delete_waits(command, feature):
+    held = floor(command, feature)
+    assert isinstance(held, policy.Gated), command
+    assert policy.card_kind(held.base) == policy.card_kind(floor("rm -rf ~", feature).base)
+
+
+@pytest.mark.parametrize("command", [
+    "while read -r t; do $t --version; done <<E\ngit\ngh\nnpm\nE", "$C -rf build", "$LS -R ~",
+    "while read p; do npm view $p; done <<< left-pad", "read -r a b <<< 'make test'; $a $b",
+    "while read l; do echo \"$l\"; done <<E\nnpm publish is next\nE", "$RG -r x ~/notes",
+    "while getopts ab: o; do case $o in a) A=1;; b) B=$OPTARG;; esac; done; make $B",
+    "git branch | while read b; do git log -1 $b; done", "$F build -name '*.o' -delete",
+])  # fmt: skip
+def test_an_ordinary_line_that_reads_a_name_runs(command, feature):
+    assert floor(command, feature) is None, command
+
+
 # Ordinary lines that name a command so, each as before (none is held on 0.1.82's base but where a
 # line below says so): the value the line gives is read, an unread one names nothing held.
 ORDINARY_MADE = [
@@ -4170,8 +4226,21 @@ def test_ask_first_holds_ghs_work_by_a_name_the_floor_cant_read(line, words, bas
         assert asked.base == base, asked
 
 
+@pytest.mark.parametrize(("command", "base"), [
+    ("V=merge; gh pr $V 3", policy.MERGING_ASKS), ("for v in close; do gh issue $v 3; done", None),
+    ("id='1 -X DELETE'; gh api repos/acme/api/actions/runs/$id", None),
+    ("read id <<< '1 -X DELETE'; gh api repos/acme/api/actions/runs/$id", None),
+])  # fmt: skip
+def test_ask_first_holds_ghs_work_by_words_the_line_makes(command, base, feature):
+    row, request = worker_request(command, feature)
+    assert policy.floor_denial(row, request) is None
+    asked = permission_denial(row, request)
+    assert asked is not None and base in (None, asked.base), asked
+
+
 @pytest.mark.parametrize("command", [
     "G=$(command -v gh); $G pr view 3", "$K delete pod/web", "$PY -m tool merge a b",
+    'n=3; gh pr view "$n" --json state', "gh api repos/acme/api/pulls/$n/comments",
 ])  # fmt: skip
 def test_ask_first_asks_nothing_of_a_made_name_that_names_nothing_it_holds(command, feature):
     row, request = worker_request(command, feature)

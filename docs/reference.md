@@ -2446,10 +2446,12 @@ looks for names nothing. A git setting that runs a command in your own configura
 your OK on a card showing the line. A command named by what the line makes is read as the command it
 makes, as far as the line's own words say it (since 0.1.83): a variable however the line sets it
 (`C='npm publish'; $C`, `printf -v`, `+=`, an array, `${X:-…}`, a loop's), a positional word
-(`"$@"`), and what a substitution prints where that is `echo`, `printf`, a heredoc or a lookup
+(`"$@"`), what `read` takes from the line's own text (`read C <<< npm; $C publish`), and what a
+substitution prints where that is `echo`, `printf`, a heredoc or a lookup
 (`PY=$(which python3); $PY -m pytest` as `python3 -m pytest`; `C=$(echo gh auth token); $C` as
 `gh auth token`). A name from outside the line, such as one an earlier line or the environment set
-(`$PKG install`, `$NPM publish`), runs. Since 0.1.82 the floor finds code fed to a shell in the
+(`$PKG install`, `$NPM publish`), runs, unless it is given the home folder to delete
+(`$C -rf ~`: your OK on a card). Since 0.1.82 the floor finds code fed to a shell in the
 forms *Ask first* reads (below: a shell given its input by `eval`, `-c`, a trap or a substitution,
 in a group or a function, after `exec`, through a descriptor's path spelled otherwise, `| eval sh`,
 `{ exec < <(…); sh; }`, `bash < /DEV/fd/3`), and takes code `eval`, a trap or a shell's `-c` runs
