@@ -1133,3 +1133,49 @@ async def test_what_is_too_long_is_measured_before_it_is_read(harness, monkeypat
     assert max(read, default=0) < followups.MOST_READ
     [card] = cards(harness)
     assert followups.TOO_LONG in card["why"]
+
+
+TOLD_ANEW = {
+    "its goal": "UPDATE tasks SET goal='Rebuild the store, then wipe the old one' WHERE id=?",
+    "its done-when": "UPDATE tasks SET acceptance='The old store is gone' WHERE id=?",
+    "its title": "UPDATE tasks SET title='Wipe the old store' WHERE id=?",
+}
+
+
+@pytest.mark.parametrize("what", list(TOLD_ANEW))
+@pytest.mark.parametrize("when", ["held", "stored"])
+async def test_a_task_told_anew_gets_no_follow_up_on_what_it_was(harness, monkeypatch, what, when):
+    """R-12, found by listing what decides a follow-up: the judge read the task's title, goal and
+    done-when, and the message names its goal; changed while it waited, they were not read again."""
+    full = None
+    if when == "held":
+        runtime, made, _ = await queued(harness, monkeypatch)
+    else:
+        runtime, made, full = await stored(harness, monkeypatch)
+    harness.store.execute(TOLD_ANEW[what], (made["task_id"],))
+    if full:
+        full["is"] = False
+        await runtime.workers.pump()
+    else:
+        monkeypatch.undo()
+        await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert autopilots(harness, made["session_id"]) == []
+    [withdrawn] = entries(runtime, "withdrawn")
+    assert withdrawn["why"]["reason"] == followups.TOLD_ANEW
+
+
+async def test_a_step_the_owner_ruled_out_meanwhile_isnt_given(harness, monkeypatch):
+    """R-12: "then open a PR", learned from them, and a habit of theirs since: no PRs."""
+    runtime, made = await started(harness)
+    await worker(runtime, harness.router_id, title="Other work")
+    given = [{"step": "pr", "say": "open a PR", "basis": {"id": "message:1", "quote": "Open a PR"}}]
+    monkeypatch.setattr(runtime.autopilot, "next_steps", lambda *_: list(given))
+    await idle(harness, made)
+    with monkeypatch.context() as held:
+        slot_wanted(runtime, held)
+        await check(harness, 11)
+    given.clear()
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert autopilots(harness, made["session_id"]) == []

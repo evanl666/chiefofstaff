@@ -29,6 +29,7 @@ an entry in its record (`followed-up`), a line marked Autopilot in the worker's 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -72,6 +73,7 @@ ASKING = "It asked you something before it went out"
 MOVED = "Its worker went on before it went out"
 NOT_NOW = "You opened it in a terminal, or it isn't one Autopilot follows up any more"
 WAITS = "Its worker waits on {} now"
+TOLD_ANEW = "What its task asks, or what you usually ask next, changed before it went out"
 UNREAD = "Autopilot couldn't check it again before it went out"
 # Why a worker isn't told to go on: it waits for the owner.
 TOO_MANY = f"Autopilot followed up {MOST_PER_TASK} times and it isn't done"
@@ -563,6 +565,7 @@ class FollowUps:
             self.book.queue(ticket[0], entry["id"], "worker", {
                 "session_id": row["id"], "task_id": task["id"], "text": text,
                 "display": display, "followup": True, "nudge": nudge, "mark": reading.mark,
+                "about": about(task, given),
             }, ticket[1])  # fmt: skip
         self.runtime.publish_state()
         return True
@@ -631,6 +634,7 @@ class FollowUps:
                 "display": f"Autopilot followed up: {answer.lower()}, its task isn't done"
                            + (f"; then {then}, as you usually ask." if then else "."),
                 "go_on": True, "answer": answer, "followup": True, "mark": reading.mark,
+                "about": about(task, given),
                 "question": {"id": question["id"], "at": question.get("at", ""), "text": text,
                              "task_id": question.get("task_id") or ""},
                 # As it stood, for the owner should its answer never go out (unsend).
@@ -706,7 +710,8 @@ class FollowUps:
         sent to it, all that decided it read again: none while
         today's credits are used, once the owner wrote to it since it was queued, unless its task
         still goes on (running; waiting, for the answer to its question), once it asks the owner
-        something (else), once anything was said or told since what was judged, or to a worker
+        something (else), once anything was said or told since what was judged, its task says
+        something else (about) or what the owner usually asks next does, or to a worker
         that isn't its to tell now (reachable, waits_on). Raises Withdrawn."""
         payload = item.get("payload") or {}
         if not payload.get("followup"):
@@ -729,6 +734,10 @@ class FollowUps:
             why = ASKING
         elif "mark" in payload and self.last_message(row) != payload["mark"]:
             why = MOVED
+        elif task and "about" in payload and payload["about"] != about(
+            task, self.next_steps(row, task)
+        ):  # fmt: skip
+            why = TOLD_ANEW
         elif not task or not self.reachable(
             row, task, resting=not (asked or message), answered=bool(asked)
         ):
@@ -816,6 +825,14 @@ class FollowUps:
             ):  # fmt: skip
                 self.runtime.update_session(session_id, status="idle", activity="")
         self.runtime.publish_state()
+
+
+def about(task: dict, given: Sequence[dict]) -> str:
+    """What a follow-up says to do, as it stood: its task's title, goal and done-when (the judge
+    read them, and it names the goal), and the next steps it adds."""
+    parts = [str(task.get(part) or "") for part in ("title", "goal", "acceptance")]
+    said = json.dumps([*parts, *(step["step"] for step in given)], ensure_ascii=False)
+    return hashlib.sha256(said.encode()).hexdigest()[:16]
 
 
 def why_followed(trigger: str, given: list[dict]) -> dict:
