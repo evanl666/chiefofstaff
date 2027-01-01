@@ -1144,6 +1144,38 @@ LINE_SHAPES = {
     "one read of many names, then one named by the last": lambda n: (
         "read " + "a " * ((n - 12) // 2) + "; $a"
     ),
+    # (0.1.83, r82-floor-made-commands: a command named by what its line makes, each name worked out
+    # from all the line gives it; what a line the floor can't read names, each place it names a
+    # tool the floor holds something of read from there on; arithmetic's words, by its parentheses.)
+    "names made and run, each set before": lambda n: "C=$(echo ls); $C a; " * (n // 20),
+    "a name looked up, run again and again": lambda n: (
+        "C=$(which python3); " + "$C -m pytest; " * ((n - 20) // 14)
+    ),
+    "a variable added to itself, then run": lambda n: 'C="$C a"; ' * ((n - 2) // 10) + "$C",
+    "a loop's words, each run": lambda n: "for c in " + repeated("a b ", n - 23) + "; do $c; done",
+    "expansions, one in another, run": lambda n: (
+        "C=" + "${a:-" * ((n - 7) // 6) + "x" + "}" * ((n - 7) // 6) + "; $C"
+    ),
+    "a function's calls of what it is given": lambda n: (
+        'f() { "$@"; }; ' + "f ls a; " * ((n - 15) // 8)
+    ),
+    "aliases, each used": lambda n: "alias a='ls b'; a c; " * (n // 21),
+    "an alias table's places, each used": lambda n: "BASH_ALIASES+=([a]='ls b'); a c; " * (n // 34),
+    "an unread line of commands, each its own": lambda n: (
+        "./x | sh; " + "".join(f"ls a{i}; " for i in range((n - 10) // 11))
+    ),
+    "an unread line that names a publish": lambda n: (
+        "$X; echo '" + "npm publish " * ((n - 15) // 12) + "' | sh"
+    ),
+    "an unread line of names of gh's": lambda n: (
+        "$X; echo '" + "".join(f"gh pr view {i}; " for i in range((n - 15) // 18)) + "' | sh"
+    ),
+    "an unread line that decodes": lambda n: (
+        "echo " + "Z2ggYXV0aCB0b2tlbg== " * ((n - 22) // 21) + "| base64 -d | sh"
+    ),
+    "folders made, then an rm of each": lambda n: 'T=$(mktemp -d); rm -rf "$T"; ' * (n // 29),
+    "shifts in arithmetic": lambda n: "((1<<2)); " * (n // 10),
+    "arithmetic, one in another": lambda n: "((1<2+ " * (n // 10) + "1" + " ))" * (n // 10),
 }
 WORKER_ROW = {"role": "worker", "slack": 0, "cwd": ""}
 KEPT = str(Path(__file__).resolve().parent)
@@ -1185,8 +1217,9 @@ LINE_SCANS = {
         )
     ),
     "the command's kind": receipts.kind,
-    # (0.1.77: what a line too long to read must not name, read past MOST_LINE: QA's I6-1.)
-    "what an unread line names": policy.owner_words,
+    # (0.1.77: what a line too long to read names, read past MOST_LINE: QA's I6-1; what any line
+    # the floor can't read names, 0.1.83.)
+    "what an unread line names": anew(lambda line: policy.unread_held(line, lambda _: None)),
     # (A worker given the owner's checkout to read: what its line would write there, run in the
     # checkout, and from a folder of its own, where each folder a command runs in is looked up on
     # disk to tell whether it's in the checkout: 0.1.73 Round 9.)
@@ -1249,7 +1282,7 @@ def line_reads(shape: str, tier: Tier) -> tuple[dict, dict]:
     return grew, costly
 
 
-# 0.1.77 (QA's I6-1): what a line too long to read must not name (policy.owner_words) is read
+# 0.1.77 (QA's I6-1): what a line too long to read names (policy.unread_held) is read
 # past MOST_LINE, before any reader of the floor: in time linear in the line, whatever it repeats
 # (a separator, a new line, the start of a word it looks for).
 UNREAD_UNITS = [";", "\n", "|", "`", " \n", ";a/", "ps ", "npx ", "export ", "env\t"]
@@ -1261,11 +1294,11 @@ def test_what_an_unread_line_names_is_read_in_time(unit):
     times = QUICK.size // QUICK.small
     least = math.inf
     for _ in range(5):
-        took = cpu_time(lambda: policy.owner_words(large))
+        took = cpu_time(lambda: policy.unread_held(large, lambda _: None))
         assert took <= QUICK.scan_ceiling, (unit, round(took, 3))
         if took <= QUICK.scan_floor:
             return
-        many = cpu_time(lambda: [policy.owner_words(small) for _ in range(times)])
+        many = cpu_time(lambda: [policy.unread_held(small, lambda _: None) for _ in range(times)])
         least = min(least, took * times / max(many, 1e-6))
         if least <= RATIO:
             return

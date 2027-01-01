@@ -1286,7 +1286,7 @@ and the sidebar *Autopilot until 6:00 PM*.
   the ways [Known limits](../SECURITY.md#known-limits) lists); and what Chief of Staff can't read.
   So does a command whose line holds one of them anywhere, a card from before Autopilot could read
   it, and every card once today's credits are used. What the floor refuses outright (your
-  credentials printed, a line it can't read) stays refused.
+  credentials printed) stays refused.
 - **A result is accepted only after its own run of the task's checks**: at the exact commit, in a
   private copy, offline (no network, credentials or keychain), with only the dependencies already
   there (workers' shared caches, filled from yours), the tree checked before and after.
@@ -2429,43 +2429,46 @@ worker's gh gets that account's token the way Chief of Staff tells it
 (`GH_TOKEN=$(gh auth token --user <account>) gh …`), for gh's own commands only, and for git only in
 a repository the same line clones.
 
-**A line the check can't read is refused as it is written** (a command name the shell makes as it
-runs, given git's push or gh's words that write, code piped into a shell in a line that names gh, a
-push, git's configuration or a credential, or that decodes it first, git configuration that runs a
-command, gh or git copied or renamed): the worker writes it plainly, and then it is read as any
-other. A push whose branch the command doesn't say plainly (`git push origin "$BRANCH"`) and a
-GraphQL query read from a file, a variable or `--input` wait for your OK on a card showing the line
-instead, and a package manager's command under a name the line doesn't set (`$PKG install`,
-`$PM run build`) runs (since 0.1.77). Other code a shell is fed (an installer, `curl … | sh`;
-`source <(npm completion)`) runs, as a script does (since 0.1.77); so does a line too long to read
-in time (over 500,000 characters: a big heredoc writing a file), unless its text names gh, a push,
-git's configuration, the environment printed (`env` alone or by its path, `env -0`, `ps eww`), a
-credential or a file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.npmrc`…), a publish by
-its plain words (`publish`, `upload`, `semantic-release`, `goreleaser`, `np`), or a deletion naming
-the home folder (`rm`, `find … -delete` or `rmtree` with `~`, `$HOME` or its path): then it is
-refused, to be split into shorter commands. The publishing and home-deletion cards' other forms
-(`mvn deploy`, `npm unpublish`, `docker build --push`, `rm -rf /*`) aren't read in such a line, as
-in a script. A line nested too deep to read is refused, whatever it names. Since 0.1.82 the floor
-finds code fed to a shell in the forms *Ask first* reads (below: a shell given its input by `eval`,
-`-c`, a trap or a substitution, in a group or a function, after `exec`, through a descriptor's path
-spelled otherwise, `| eval sh`, `{ exec < <(…); sh; }`, `bash < /DEV/fd/3`), and takes code `eval`,
-a trap or a shell's `-c` runs whose command a substitution or a variable makes for code it can't
-read, but for what one `echo` or `printf` prints, read as that code, and a setup generator's
-(`eval "$(ssh-agent -s)"`, `eval "$(brew shellenv)"`) or a plain file's output, run as a script's; a
-shell fed code it can't read in a line that decodes it or holds a hex, octal or Unicode escape or
-printf's format is refused whatever the line names. Code fed to a shell in a way the floor doesn't
-see may still run whatever the line names, a known limit, such as a script a shell runs from a file
-the line writes, what xargs, an interpreter or a launcher it doesn't know runs (`xargs sh -c`,
-`python3 -c`), or a shell on another machine (`ssh localhost`). The floor reads command lines, not
-scripts or the files they write (into `.git`, a hooks folder or git's global configuration too): the
-OS sandbox is what contains those. A function's body and an alias's value the line defines are read
-as the commands they run, by every tier (`f() { … }`, `function f { … }`, zsh's
-`function f g { … }`, `function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and zsh's
-`aliases` and `functions` set to code); one it can't read whole is refused. An alias that names gh
-is refused as it is written, made by `alias` or by setting bash's `BASH_ALIASES`
-(`BASH_ALIASES[g]='gh auth'`, then `g token`). Quoted shell words and heredocs don't exempt a
-command from inspection; for literal examples in documentation, the agent's file edit tool in a
-writable checkout is used instead.
+**A line the check can't read runs where it names nothing the floor holds, and waits on a card where
+it does** (since 0.1.83; refused before, to be written plainly): a command's name the line makes
+that it can't work out, code fed to a shell, git configuration that runs a command, gh or git copied
+or renamed or under a name it can't be sure of, a line too long to read in time (over 500,000
+characters) or nested too deep, and the like. That is where it names the action itself, such as
+`gh repo delete`, `npm publish`, a push to `main` or `rm -rf ~`, wherever it stands as code or as
+text a shell may run: what `echo`, `printf` or a heredoc gives, a variable's value, a program's
+code, the line's values put in and its escapes and base64 read as far as it can. The card shows the
+line and counts as the strictest of what it names, so Autopilot allows it only where it may allow
+all of that. A line that names printing your credentials (`gh auth token`) is refused, with no card.
+A bare word such as push, token or gh, a file's name, a commit's or a PR's message, or what a search
+looks for names nothing. A git setting that runs a command in your own configuration
+(`git config --global`) waits for your OK. A push whose branch the command doesn't say plainly
+(`git push origin "$BRANCH"`) and a GraphQL query read from a file, a variable or `--input` wait for
+your OK on a card showing the line. A command named by what the line makes is read as the command it
+makes, as far as the line's own words say it (since 0.1.83): a variable however the line sets it
+(`C='npm publish'; $C`, `printf -v`, `+=`, an array, `${X:-…}`, a loop's), a positional word
+(`"$@"`), and what a substitution prints where that is `echo`, `printf`, a heredoc or a lookup
+(`PY=$(which python3); $PY -m pytest` as `python3 -m pytest`; `C=$(echo gh auth token); $C` as
+`gh auth token`). A name from outside the line, such as one an earlier line or the environment set
+(`$PKG install`, `$NPM publish`), runs. Since 0.1.82 the floor finds code fed to a shell in the
+forms *Ask first* reads (below: a shell given its input by `eval`, `-c`, a trap or a substitution,
+in a group or a function, after `exec`, through a descriptor's path spelled otherwise, `| eval sh`,
+`{ exec < <(…); sh; }`, `bash < /DEV/fd/3`), and takes code `eval`, a trap or a shell's `-c` runs
+whose command a substitution or a variable makes for code it can't read, but for what one `echo` or
+`printf` prints, read as that code, and a setup generator's (`eval "$(ssh-agent -s)"`,
+`eval "$(brew shellenv)"`) or a plain file's output, run as a script's; a line that feeds a shell
+code it can't read is judged by what it names, as above. Code fed to a shell in a way the floor
+doesn't see may still run whatever the line names, a known limit, such as a script a shell runs from
+a file the line writes, what xargs, an interpreter or a launcher it doesn't know runs
+(`xargs sh -c`, `python3 -c`), or a shell on another machine (`ssh localhost`). The floor reads
+command lines, not scripts or the files they write (into `.git`, a hooks folder or git's global
+configuration too): the OS sandbox is what contains those. A function's body and an alias's value
+the line defines are read as the commands they run, by every tier (`f() { … }`, `function f { … }`,
+zsh's `function f g { … }`, `function { … }` and `f(){gh …; }`, `alias x='…'`, `BASH_ALIASES` and
+zsh's `aliases` and `functions` set to code); one it can't read whole is a line it can't read. An
+alias is read as what it stands for, made by `alias` or by setting bash's `BASH_ALIASES`
+(`BASH_ALIASES[g]='gh auth'`, then `g token`: refused, as `gh auth token`). Quoted shell words and
+heredocs don't exempt a command from inspection; for literal examples in documentation, the agent's
+file edit tool in a writable checkout is used instead.
 
 **Merging** is ordinary work since 0.1.73: a worker merges any PR its task needs merged, and the
 Router may ask one to. GitHub's protection of the branch still decides: a PR whose rules require a
@@ -2537,34 +2540,37 @@ a launcher it knows (`| caffeinate sh`), a shell by a versioned name (`| ksh93`)
 a device, a command named by what the line read (`| while read c; do $c; done`), an escape other
 than a hex, octal or Unicode one that `echo` or `printf` would make (`\e`), and code given to a
 shell's `-c` or to `eval` whose command the line makes (`sh -c "$(…)"`, `eval "$CMD"`,
-`eval "$(ssh-agent -s)"`); `… | base64 -d | sh`, and a hex, octal or Unicode escape or printf's
-format fed so (`printf '\x73udo ls' | sh`), the floor refuses outright. Other ways a line may run
-these commands or feed a shell code are known limits, an open class, and may run with no card: what
-a launcher or runner it doesn't know starts, now, later or elsewhere (`script -c`, `tmux`, `watch`,
+`eval "$(ssh-agent -s)"`); and so does code the line decodes or puts together for a shell
+(`… | base64 -d | sh`, `printf '\x73udo ls' | sh`) and a line it can't read at all, such as one too
+complex (refused outright before 0.1.83), where the floor didn't hold it already. gh run by a name
+the line makes, or one it can't be sure of (`$G pr merge 3`, a copy of gh), is asked for as gh is, a
+merge yours to make. Other ways a line may run these
+commands or feed a shell code are known limits, an open class, and may run with no card: what a
+launcher or runner it doesn't know starts, now, later or elsewhere (`script -c`, `tmux`, `watch`,
 `flock -c`, `npx`, `at -f`, `ssh localhost`), a script a shell runs from a file (`sh s.sh`,
 `bash -s < s.sh`, one the line writes first), xargs given a file or code (`xargs sh -c`), a shell it
 doesn't know by any name (`pwsh`), what an interpreter does (`python3 -c`), code the line makes as
 it runs outside what a shell is fed, and other programs that run commands as root (`runuser`,
-`gosu`) ([Known limits](../SECURITY.md#known-limits)).
-A worker's own work runs as the floor lets it (since 0.1.77): a force push of its own branch, a
-push to the default branch of a repository its tasks created, and closing a PR its tasks opened,
-or a PR or an issue of a repository they created, named plainly (its URL, its number with
-`--repo`, or its number alone in the line's folder; one run through another program,
-`uv run gh …`, `sh -c '…'`, asks, as before 0.1.77). Writes outside its folders wait for your OK on
-the same card too (since 0.1.77; refused before, and your yes in chat couldn't allow them), a file
-tool's move from there too, which deletes what it moves: the card shows what it writes where, and
-*Allow once* lets that very write run, once (the worker can add a repository of yours with
-`add_repo` instead). Workers that read Slack can't fetch URLs with their agent's own tool, and on
-Copilot and Claude a command of theirs that may reach the network waits for your OK on the same
-card, unless all it does is read and send nothing (since 0.1.80, with Autopilot on or off). A
-command may reach the network when it names an address, or runs `curl`, `wget`, `nc`, `ssh`,
-`dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, `open`, `osascript` or `xdg-open`
-(which hand an address to your browser, outside the worker's sandbox), a command whose name a
-variable or a command's output makes (`$N`, `$(…)`), git with a remote given by a variable, an
-address, `ext::`, its own `-c` or `git config` (`remote.….url`, `url.….insteadOf`), `git
-submodule add` or `git lfs` given an address, git's mail commands, `sendmail`, `mail`, `dns-sd`
-or another network program it lists, or a bash socket (`/dev/tcp`), whether or not its agent
-reports an address. It reads the commands the line runs, and since 0.1.81 what they launch:
+`gosu`)
+([Known limits](../SECURITY.md#known-limits)). A worker's own work runs as the floor lets it (since
+0.1.77): a force push of its own branch, a push to the default branch of a repository its tasks
+created, and closing a PR its tasks opened, or a PR or an issue of a repository they created, named
+plainly (its URL, its number with `--repo`, or its number alone in the line's folder; one run
+through another program, `uv run gh …`, `sh -c '…'`, asks, as before 0.1.77). Writes outside its
+folders wait for your OK on the same card too (since 0.1.77; refused before, and your yes in chat
+couldn't allow them), a file tool's move from there too, which deletes what it moves: the card shows
+what it writes where, and *Allow once* lets that very write run, once (the worker can add a
+repository of yours with `add_repo` instead). Workers that read Slack can't fetch URLs with their
+agent's own tool, and on Copilot and Claude a command of theirs that may reach the network waits for
+your OK on the same card, unless all it does is read and send nothing (since 0.1.80, with Autopilot
+on or off). A command may reach the network when it names an address, or runs `curl`, `wget`, `nc`,
+`ssh`, `dig`, `ping`, `host` or `nslookup`, `scp` or `rsync` to a host, `open`, `osascript` or
+`xdg-open` (which hand an address to your browser, outside the worker's sandbox), a command whose
+name a variable or a command's output makes (`$N`, `$(…)`), git with a remote given by a variable,
+an address, `ext::`, its own `-c` or `git config` (`remote.….url`, `url.….insteadOf`),
+`git submodule add` or `git lfs` given an address, git's mail commands, `sendmail`, `mail`, `dns-sd`
+or another network program it lists, or a bash socket (`/dev/tcp`), whether or not its agent reports
+an address. It reads the commands the line runs, and since 0.1.81 what they launch:
 - past launchers and their options (`env`, `command`, `exec`, `nice`, `nohup`, `time`,
   `timeout`, `stdbuf`, `busybox`, `sudo`, `doas`, `xargs`, `caffeinate`, `script`, `arch`,
   `taskpolicy`, `sandbox-exec`, `ssh-agent`, `chronic`, `unbuffer`, `flock`, `setsid`, `coproc`;
@@ -3156,19 +3162,19 @@ the model.
   (env's `-C`, find's `-execdir`, sudo's `-D`, parallel's `--wd`, a runner's: `uv run --directory`,
   `pnpm -C`). Reading them (`git remote get-url`, `git config --get`) or setting another key
   (`git config user.email`) changes nothing, and a variable set for another command is its own. Only
-  the line's own text is read so, its `eval`, `sh -c`, a trap's code (`trap '…' EXIT`, wherever
-  the shell may be as it exits) and substitutions too: a file it sources
-  (`source .venv/bin/activate`), as a script it runs, is not. Quotes and backslashes in a command's
-  name are read through, and names as macOS finds them, in any case and with the letters its file
-  system folds (it runs `GIT` as git and `ſh` as sh; since 0.1.81 for the letters), so too the
-  program git runs for a command not its own (`git SUBTREE push` runs git-subtree) and your home
-  folder named by its path (`/USERS/…`). On Codex, ChatGPT's apps are off and GitHub's MCP servers
-  are made to ask. Its tiers (at once, one OK, never) are in
-  [What runs without asking](#what-runs-without-asking). It reads commands as text: a line it can't
-  read is refused as it is written where it names gh, a push, git's configuration or a credential
-  (others run, as a script does), but it is a best effort, not a sandbox, and an agent determined to
-  evade it can. What a command does through another program (`curl` to GitHub's API with a token, a
-  script), or a Codex rule of yours that lets a command run unasked, is not read.
+  the line's own text is read so, its `eval`, `sh -c`, a trap's code (`trap '…' EXIT`, wherever the
+  shell may be as it exits) and substitutions too: a file it sources (`source .venv/bin/activate`),
+  as a script it runs, is not. Quotes and backslashes in a command's name are read through, and
+  names as macOS finds them, in any case and with the letters its file system folds (it runs `GIT`
+  as git and `ſh` as sh; since 0.1.81 for the letters), so too the program git runs for a command
+  not its own (`git SUBTREE push` runs git-subtree) and your home folder named by its path
+  (`/USERS/…`). On Codex, ChatGPT's apps are off and GitHub's MCP servers are made to ask. Its tiers
+  (at once, one OK, never) are in [What runs without asking](#what-runs-without-asking). It reads
+  commands as text: a line it can't read runs where it names nothing the floor holds, waits for your
+  OK where it does and is refused where it names printing your credentials (since 0.1.83), but it is
+  a best effort, not a sandbox, and an agent determined to evade it can. What a command does through
+  another program (`curl` to GitHub's API with a token, a script), or a Codex rule of yours that
+  lets a command run unasked, is not read.
 - **One OK, once.** A command that waits for your OK is held by the floor's check on that worker's
   next request for it: *Allow once* (or a bare yes in its chat while it is the only one waiting)
   records a grant for that exact command (runs of spaces aside; a no-break space or any other
@@ -3228,14 +3234,14 @@ the model.
   the ways [Known limits](../SECURITY.md#known-limits) lists (`sh -c 'sudo …'`, `/usr/bin/sudo`,
   `SUDO`, `echo 'sudo …' | sh`, `doas`, `su`, `pkexec`; and code fed to a shell that it can't read,
   in the forms listed there, which may run `sudo`: `cat s.sh | sh`, `sh -c "$(…)"`, `| sh -c sh`,
-  `{ exec < s.sh; sh; }`, `bash < /DEV/fd/3`; `… | base64 -d | sh`, and a hex, octal or Unicode
-  escape or printf's format fed so, the floor refuses outright; other ways, an open class, such as
-  what a launcher or runner it doesn't know starts, a script a shell runs from a file, xargs given
-  code, or a shell it doesn't know, may run with no card), a download a shell runs (`curl | sh`,
-  `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes but closing its own PRs and issues for
-  your OK on a card, file edits outside a worker's folders through its agent's edit tool too (that
-  very write, once: Chief of Staff's check, plus Copilot's own, a best effort). Yolo has been on by
-  default since 0.1.18, as your own agent sessions usually run.
+  `{ exec < s.sh; sh; }`, `bash < /DEV/fd/3`; `… | base64 -d | sh`; and a line it can't read at all;
+  other ways, an open class, such as what a launcher or runner it doesn't know starts, a script a
+  shell runs from a file, xargs given code, or a shell it doesn't know, may run with no card), a
+  download a shell runs (`curl | sh`, `bash <(curl …)`, `sh -c "$(curl …)"`), and GitHub writes but
+  closing its own PRs and issues for your OK on a card, file edits outside a worker's folders
+  through its agent's edit tool too (that very write, once: Chief of Staff's check, plus Copilot's
+  own, a best effort). Yolo has been on by default since 0.1.18, as your own agent sessions usually
+  run.
 - **Whatever the mode**: the floor holds, a worker stays out of a checkout of yours given to read
   and out of Chief of Staff's private files (as far as a command line can be read), a *Prepared for
   you* step reaches no GitHub, and the Router never asks a worker to skip your card (a deletion or

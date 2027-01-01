@@ -1038,6 +1038,7 @@ FED = {
     "owner_cards": "published, home_deleted",
     "permission_denial": "shell_denial",
     "repo_edit": "effects_said (EFFECTS)",
+    "unread_held": "the card of each action the line names (the strictest's own reason)",
 }
 # The effects a repository's write may have, which effects_said joins on one card (HC26-L1).
 EFFECTS = ("VISIBILITY", "ARCHIVING", "UNARCHIVING", "RENAMING", "REPO_SETTINGS", "DEFAULT_BRANCH")
@@ -1074,6 +1075,7 @@ def reasons_in(node: ast.AST, defined: dict[str, ast.FunctionDef]) -> tuple[set[
     written in place there."""
     names: set[str] = set()
     written: list[str] = []
+    sources: set[str] = set()  # (Each read once: home_deleted returns its own of another text.)
 
     def walk(item: ast.AST):
         if isinstance(item, ast.Name):
@@ -1094,7 +1096,8 @@ def reasons_in(node: ast.AST, defined: dict[str, ast.FunctionDef]) -> tuple[set[
         elif isinstance(item, ast.Call) and isinstance(item.func, ast.Name):
             if item.func.id in WRAPPERS:
                 walk(item.args[-1])
-            elif item.func.id in SOURCES:
+            elif item.func.id in SOURCES and item.func.id not in sources:
+                sources.add(item.func.id)
                 for found in ast.walk(defined[item.func.id]):
                     if isinstance(found, ast.Return) and found.value is not None:
                         walk(found.value)
@@ -1158,7 +1161,7 @@ def test_the_reasons_a_local_is_given_are_classified():
         named = set().union(*(reasons_in(value, defined)[0] for value in returned))
         assert named and all(classified(getattr(policy, name)) for name in named), source
     # Ask first's: each of its checks (but a line it refuses as written), and what else it says.
-    asks = [reason for _, reason in policy.DANGEROUS if reason not in policy.ASK_FIRST_PLAIN]
+    asks = [reason for _, reason in policy.DANGEROUS if reason not in policy.ASK_FIRST_UNREAD]
     for reason in asks:
         assert classified(reason), reason
     for found in ast.walk(defined["shell_denial"]):
@@ -1168,7 +1171,7 @@ def test_the_reasons_a_local_is_given_are_classified():
                 assert classified(text), f"shell_denial: “{text}”"
             for name in names:
                 value = getattr(policy, name)
-                assert value in policy.ASK_FIRST_PLAIN or classified(value), name
+                assert value in policy.ASK_FIRST_UNREAD or classified(value), name
 
 
 def test_every_family_of_reasons_is_classified():

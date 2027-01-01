@@ -4,7 +4,8 @@ copy of chiefofstaff.policy with these in place of its own). Only for that test.
 the policy's own since RC4-1 changed what it names (read here by these readers), and fed_scripts
 since 0.1.82 reads code fed to a shell however the line gives it its input (QA's E-4r2 on 0.1.81:
 a line it can't read so is refused or asked as one it can't read, whatever these readers make of
-it). Since 0.1.83 they read no redirection in arithmetic (arithmetic_read)."""
+it). Since 0.1.83 they note what they can't read, as the policy's do (cant_read), and read no
+redirection in arithmetic (arithmetic_read)."""
 
 import re
 from collections.abc import Iterable
@@ -82,6 +83,7 @@ from chiefofstaff.policy import (
     assigned,
     brace_forms,
     branches_made,
+    cant_read,
     code_of,
     command_name,
     credential_place,
@@ -416,13 +418,13 @@ def gh_refusal(
     expansion: `R=o/r; gh api repos/$R`) is read as that value (`known`: those set before)."""
     known = dict(known or {})
     if depth > MOST_NESTED:
-        return TOO_COMPLEX
+        return cant_read(TOO_COMPLEX)
     try:
         parsed = shell_commands(command)
     except TooComplexError:
-        return TOO_COMPLEX
+        return cant_read(TOO_COMPLEX)
     if parsed is None:
-        return GH_UNCHECKED
+        return cant_read(GH_UNCHECKED)
     commands, inside = parsed
     unquoted = squashed(command)
     said = None
@@ -455,7 +457,8 @@ def gh_refusal(
             if reason:
                 return reason
         elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:
-            return GH_UNCHECKED  # (`$G repo delete`, `$(echo gh) repo delete`.)
+            if reason := cant_read(GH_UNCHECKED):
+                return reason  # (`$G repo delete`, `$(echo gh) repo delete`.)
         elif name == "git" and (reason := gh_inside(["git", *git_code_words(rest)], own)):
             return reason  # (`git rebase -x 'gh …'`, `git -c core.pager='gh …' log`.)
         elif name not in GH_TEXT and (reason := gh_inside(rest, own)):
@@ -470,7 +473,7 @@ def gh_refusal(
     if depth == 0 and (
         ALIASING.search(unquoted) or ALIASING.search(command) or feeds_shell(command)
     ):
-        return GH_UNCHECKED  # (An alias it makes, a script it feeds a shell: not read here.)
+        return cant_read(GH_UNCHECKED)  # (An alias it makes, a script it feeds a shell.)
     return None
 
 
@@ -715,7 +718,7 @@ def floor_line(
     own (MOST_NESTED deep). A line that sends gh to another host than github.com does so for
     the lines it feeds too (other_host)."""
     if depth > MOST_NESTED:
-        return TOO_COMPLEX
+        return cant_read(TOO_COMPLEX)
     elsewhere = HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or other_host(command))
     try:
         command = token_for_gh(command, cwd)
@@ -798,7 +801,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     """The floor's reading of a command line (floor_denial): what it refuses as it is, and what
     waits for the owner's OK (Gated)."""
     if len(command) > MOST_LINE:
-        return TOO_LONG
+        return cant_read(TOO_LONG)
     unquoted = squashed(command)
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     branches = OWN_BRANCHES.set(own)

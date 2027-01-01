@@ -8,6 +8,7 @@ worker with a shell can still reach anything its user account can unless OS sand
 """
 
 import ast
+import base64
 import bisect
 import collections
 import contextlib
@@ -21,6 +22,7 @@ import re
 import shlex
 import shutil
 import stat
+import string
 import subprocess
 import sys
 import tempfile
@@ -28,7 +30,7 @@ import threading
 import time
 import unicodedata
 import warnings
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,6 +140,7 @@ TOO_COMPLEX = "a command line too complex to check (split it into shorter comman
 UNREADABLE_PUSH = "can't tell which branch this push updates (name the branch itself)"
 SUDO_REFUSED = "sudo is not allowed"
 NOT_CHECKED = "this command line could not be checked"
+FAILED_TO_CHECK = NOT_CHECKED + " ({error})"
 # Where a command substitution (`$(…)`) stood in a word: what it makes is not known here.
 MADE_UP = "\x00"
 # What a substitution that asks git for the checkout's branch makes, as `HEAD` names it (only
@@ -824,6 +827,19 @@ def without_substitutions(text: str, quoted: bool = False) -> tuple[str, list[st
     return "".join(kept), bodies
 
 
+def run_inside(bodies: Iterable[str]) -> list[str]:
+    """The code of a line's substitutions, arithmetic's (`$((…))`) the substitutions in it alone:
+    it runs no command itself (0.1.83: `$(( $(date +%s) - s ))` was read as one whose name the
+    line makes, `$(…)-s`, in a line with a pipe as one it fed a shell)."""
+    found: list[str] = []
+    for body in bodies:
+        if ARITHMETIC.fullmatch(body):
+            found += run_inside(without_substitutions(body[1:-1])[1])
+        else:
+            found.append(body)
+    return found
+
+
 def redirection_free(words: list[str]) -> list[str]:
     """A simple command's words without its redirections (`> log`, `2>/dev/null`, `<<EOF`,
     `main>/dev/null`: the word before the operator stays; a quoted `>` is text: Redirecting):
@@ -1198,10 +1214,11 @@ def words_read(text: str) -> list[str]:
     return words
 
 
-def marked(text: str) -> str:
+def marked(text: str, kept: list[str] | None = None) -> str:
     """A line with each `${…}` and `$'…'` outside quotes put as one piece of a word (`${\x02}`,
     `$\x02`: a variable's, as made_up reads it): what is in them (a `|`, a quote) splits
-    nothing, as in bash (shell_words reads as shlex, which knows neither)."""
+    nothing, as in bash (shell_words reads as shlex, which knows neither). `kept`: each one's
+    text put there, and its number after its mark (number_mark; Making reads it back)."""
     if "${" not in text and "$'" not in text:
         return text
     out: list[str] = []
@@ -1224,6 +1241,9 @@ def marked(text: str) -> str:
                 out.append(text[at:])
                 break
             out.append("${\x02}" if text[at + 1] == "{" else "$\x02")
+            if kept is not None and text[at:end] != "${\x02}":  # (One marked already: as it is.)
+                out.append(number_mark(len(kept)))
+                kept.append(text[at:end])
             at = end
         else:
             out.append(char)
@@ -1295,10 +1315,6 @@ def commands_parsed(
         tokens = shell_words(plain)
     except ValueError:
         return None
-    commands: list[tuple[str, list[str]]] = []
-    current: list[str] = []
-    joiner = ""
-    index = 0
     before: list[Any] = [None, None]  # (A command's words, and them without redirections.)
 
     def free(words: list[str]) -> list[str]:
@@ -1307,6 +1323,20 @@ def commands_parsed(
             before[:] = words, redirection_free(words)
         return before[1]
 
+    commands = [(joiner, words if whole else free(words)) for joiner, words in commands_of(tokens)]
+    if not whole and commands and not commands[-1][1] and isinstance(tokens[-1], Separator):
+        commands.pop()
+    return tuple((joiner, tuple(words)) for joiner, words in commands), tuple(inside)
+
+
+def commands_of(tokens: Sequence[str]) -> list[tuple[str, list[str]]]:
+    """The simple commands a line's words (shell_words) make, each with what joined it to the one
+    before and its words, its redirections among them; a separator that ends the line as a command
+    of no words."""
+    commands: list[tuple[str, list[str]]] = []
+    current: list[str] = []
+    joiner = ""
+    index = 0
     while index < len(tokens):
         word = tokens[index]
         index += 1
@@ -1325,14 +1355,12 @@ def commands_parsed(
             index += 1
             continue
         if current:
-            commands.append((joiner, current if whole else free(current)))
+            commands.append((joiner, current))
             current, joiner = [], ""
         joiner += word
-    if current:
-        commands.append((joiner, current if whole else free(current)))
-    elif whole and joiner:
-        commands.append((joiner, []))
-    return tuple((joiner, tuple(words)) for joiner, words in commands), tuple(inside)
+    if current or joiner:
+        commands.append((joiner, current))
+    return commands
 
 
 # What a worker that is only planning (Claude's plan mode) may run: programs that read and
@@ -4119,90 +4147,24 @@ def piped_download(command: str, cwd: str = "") -> bool:
 
 # 0.1.77 (the friction review, R2): what a shell is fed that the floor can't read runs, as a
 # script does (`curl … | sh` installers, a completion's setup), unless the line names what the
-# floor holds for the owner (owner_words) or decodes what the shell runs (DECODES: that only
-# hides it). With Ask first a download a shell runs waits for the owner's OK on a card: piped
-# (piped_download), or given as a file or `-c` code (`bash <(curl …)`, `sh -c "$(curl …)"`:
-# download_run).
+# floor holds for the owner (unread_held). With Ask first a download a shell runs waits for the
+# owner's OK on a card: piped (piped_download), or given as a file or `-c` code (`bash <(curl …)`,
+# `sh -c "$(curl …)"`: download_run).
 DOWNLOAD_RUN = re.compile(
     r"\b(?:sh|bash|zsh|dash|ksh|source)\b[^;&|\n]*(?:<\(|\$\()\s*(?:sudo\s+)?(?:curl|wget)\b",
     re.IGNORECASE,
 )
 SHELL_RUNS = re.compile(r"\b(?:sh|bash|zsh|dash|ksh|source)\b", re.IGNORECASE)
-DECODES = re.compile(
-    r"(?<![\w.-])(?:base64|base32|basenc|xxd|openssl|gpg|gunzip|gzip|zcat|bzcat|bzip2|xz|unxz|"
-    r"xzcat|zstd|unzstd|uudecode|rev|tr)(?![\w.-])"
+# The home folder as code names it (names_home), by its other names too (0.1.82, QA's H-1:
+# `/Users` without its `/`, the boot volume's other names, the directory stack and the folder
+# before, where a bare `cd`, `cd -`, `pushd` or `popd` takes a shell).
+HOME_SAID = re.compile(
+    r"~|\$\{?(?:home|oldpwd)\b|/users\b|/home/|/root\b|/volumes/|/system/volumes/data\b"
+    r"|expanduser|path\.home"
+    r"|(?:^|[;&|(){}\s])(?:cd|pushd|popd)[ \t]*(?:-[ \t]*)?(?:$|[;&|)}\n])"
 )
-# What a line the floor can't read must not name to run (0.1.77, R2 and R6: owner_words), in
-# their plain spellings (QA's early pass on 1898f890, I6-1): gh; a push (git's, a registry's), a
-# package published or uploaded, a release tool (semantic-release, release-it, goreleaser, np);
-# git's configuration and remotes; a credential, a token, a secret, a password, the keychain, a
-# file that keeps one (`.ssh/`, `.docker/config`, `.aws/`, `.kube/config`, `.npmrc`, `.pypirc`);
-# the environment printed (`env` alone or by its path, `env -0`, `ps eww`, `printenv`, `export
-# -p`); the home folder deleted (`rm`, `find … -delete`, `rmtree`). A coarse scan of the text as
-# written and unquoted, linear in it: what a script or an obfuscated name does (`$'\x67\x68'`, a
-# printf, `eval` of base64, `$x$y`, a glob) is not read, as everywhere.
-OWNER_WORDS = re.compile(
-    r"(?<![\w.-])gh(?![\w.-])|(?<![\w-])(?:push|send-pack|subtree|publish|upload)(?![\w-])"
-    r"|semantic-release|release-it|goreleaser|(?:(?:^|[;&|(\n`])[ \t]*|npx[ \t]+)np(?![\w./-])"
-    r"|credential|token|secret|passw|netrc|hosts\.ya?ml|auth\.json|keychain|environ|git_trace"
-    r"|\.ssh/|\.docker/config|\.aws/|\.kube/config|\.npmrc|\.pypirc|\.gnupg|id_(?:rsa|ed25519|ecdsa)"
-    r"|(?<![\w-])(?:printenv|launchctl)(?![\w-])|(?<![\w-])(?:export|declare|typeset)\s+-\w*p"
-    r"|(?:^|[;&|(\n`])[ \t]*(?:[^\s;&|()`]*/)?(?:env|set)[ \t]*(?:$|[;&|)\n`])"
-    r"|(?<![\w.-])env[ \t]+-"
-    r"|(?<![\w.-])ps\s+-?[a-z]*e"
-)
-OWNER_GIT = (
-    re.compile(r"(?<![\w.-])git(?![\w.-])"),
-    re.compile(r"(?<![\w.-])(?:config|remote|alias|insteadof|pushurl)(?![\w-])|\s-c\s"),
-)
-# (The home folder by its other names too, 0.1.82, QA's H-1: `/Users` without its `/`, the boot
-# volume's other names, the directory stack and the folder before, where a bare `cd`, `cd -`,
-# `pushd` or `popd` takes a shell.)
-OWNER_HOME = (
-    re.compile(r"(?<![\w.-])(?:rm|unlink)(?![\w.-])|rmtree|(?<![\w-])-delete(?![\w-])"),
-    re.compile(
-        r"~|\$\{?(?:home|oldpwd)\b|/users\b|/home/|/root\b|/volumes/|/system/volumes/data\b"
-        r"|expanduser|path\.home"
-        r"|(?:^|[;&|(){}\s])(?:cd|pushd|popd)[ \t]*(?:-[ \t]*)?(?:$|[;&|)}\n])"
-    ),
-)
-# What hides the code a shell is fed as much as DECODES' programs do (hides, 0.1.82): an escape
-# printf, echo or `$'…'` makes of it (`\x72`, `\0162`, `\u…`), printf's format that puts it
-# together (`printf '%s%s' r m`; `%%` prints `%`), in its stretch of the line.
+# An escape printf, echo or `$'…'` makes a letter of (`\x72`, `\0162`, `\u…`: decoded).
 ESCAPE_MADE = re.compile(r"\\(?:[xuU][0-9A-Fa-f]|[0-7])")
-PRINTF_WORD = re.compile(r"(?<![\w.-])printf(?![\w.-])")
-FORMAT_MADE = re.compile(r"%[^%\s]")
-
-
-def hides(command: str) -> bool:
-    """Whether a line makes text an escape or printf's format hides (ESCAPE_MADE, FORMAT_MADE):
-    read once, each stretch of it (FLOOR_ENDS) once."""
-    if "\\" in command and ESCAPE_MADE.search(command):
-        return True
-    if "printf" not in command or "%" not in command:
-        return False
-    return any(
-        PRINTF_WORD.search(stretch) and FORMAT_MADE.search(stretch)
-        for stretch in FLOOR_ENDS.split(command)
-    )
-
-
-# A line the floor can't read whole (0.1.77, R6): too long to read in time. It runs, as a script
-# does, unless its text names what the floor holds for the owner. One nested too deep is refused
-# as before (QA's I6-1: seven `$(…)` make one in 70 characters, to hide what follows).
-UNREAD_LINES = frozenset({TOO_LONG})
-
-
-def owner_words(command: str) -> bool:
-    """Whether a line's text, as written or unquoted (in lower case), names what the floor holds
-    for the owner (OWNER_WORDS, OWNER_GIT, OWNER_HOME)."""
-    for text in (command.lower(), squashed(command)):
-        if OWNER_WORDS.search(text):
-            return True
-        for rules in (OWNER_GIT, OWNER_HOME):
-            if all(rule.search(text) for rule in rules):
-                return True
-    return False
 
 
 def fed_unread(command: str, cwd: str = "") -> bool:
@@ -4648,7 +4610,9 @@ def shell_fed(command: str, depth: int, given: bool) -> bool:
         for text in [*([] if script is None else [script]), *inner_scripts(words)]:
             if feeds_shell(text, depth + 1, given):
                 return True
-    return (readers and given) or any(feeds_shell(body, depth + 1, given) for body in inside)
+    return (readers and given) or any(
+        feeds_shell(body, depth + 1, given) for body in run_inside(inside)
+    )
 
 
 def fed_script(command: str, cwd: str = "") -> bool:
@@ -5540,7 +5504,8 @@ def pushes_unknown(command: str, cwd: str = "") -> bool:
         branches, unknown, several = bare_reading(push, checked, command, cwd)
         if unknown or (several and branches is not None and branches & DEFAULT_BRANCHES):
             return True
-    return anonymous and not fed_script(command, cwd)
+    # (Read by the floor, a made-up name is one it can't read: judged by what the line names.)
+    return anonymous and not fed_script(command, cwd) and cant_read(MADE_UNREAD) is not None
 
 
 def fed_alias(command: str, cwd: str) -> bool:
@@ -7365,17 +7330,14 @@ def permission_denial(
         command = getattr(request, "full_command_text", "") or ""
         try:
             reason = shell_denial(command, run_folder(row, request), reads_slack, request, own)
-        except Exception as exc:  # Any failure to check refuses, saying so.
-            reason = f"{NOT_CHECKED} ({type(exc).__name__})"
-        if reason == PR_WRITES and merges_pr(command):
+        except Exception as exc:  # Any failure to check asks, saying so.
+            reason = FAILED_TO_CHECK.format(error=type(exc).__name__)
+        if reason == MERGING_ASKS or (reason == PR_WRITES and merges_pr(command)):
             # (Its reason the owner's, as Autopilot reads it: CARD_KINDS.)
             refused = f"Denied: {MERGING_ASKS}. {ASK_FIRST_MERGE}"
             return None if lifted else worded(refused, MERGING_ASKS)
-        if reason and (reason in ASK_FIRST_PLAIN or reason.startswith(NOT_CHECKED)):
-            return plain_said(reason)
-        if reason:
-            card = elevated_words(command) if reason == SUDO_REFUSED else ""
-            return None if lifted else asked_first(reason, card)
+        card = elevated_words(command) if reason == SUDO_REFUSED else ""
+        return None if lifted or not reason else asked_first(reason, card)
     return None
 
 
@@ -7507,9 +7469,9 @@ OUTSIDE_WRITE = (
 # Its card's words, the owner's (Page QA's P77-2 on 2bddfd73: "your working directory" and
 # add_repo were the worker's): the card shows where it writes and what.
 OUTSIDE_WRITE_CARD = "writing outside its folders"
-# What Ask first refuses as it is written (the worker writes it plainly; no OK is for a line
-# the check can't read); the rest it asks the owner first, on a card.
-ASK_FIRST_PLAIN = frozenset({TOO_LONG, TOO_COMPLEX, FED_SCRIPT})
+# A line Ask first can't read (or that it failed to: NOT_CHECKED), asked as the rest since 0.1.83
+# (the owner's decision: a card, not a refusal that leaves the worker stuck).
+ASK_FIRST_UNREAD = frozenset({TOO_LONG, TOO_COMPLEX, FED_SCRIPT})
 
 
 def asked_first(reason: str, card: str = "") -> str | None:
@@ -8938,7 +8900,7 @@ def shell_reads_input(text: str, depth: int = 0) -> bool:
         codes = [*([] if script is None else [script]), *inner_scripts(plain)]
         if any(shell_reads_input(code, depth + 1) for code in codes):
             return True
-    return any(shell_reads_input(body, depth + 1) for body in inside)
+    return any(shell_reads_input(body, depth + 1) for body in run_inside(inside))
 
 
 @functools.lru_cache(maxsize=64)
@@ -9158,7 +9120,7 @@ def codes_fed(command: str) -> Fed | None:
     # (A substitution runs with the input of the command it is in: `… | echo "$(sh)"`. A
     # descriptor opened on code the line makes, where something runs code: `bash <
     # "/dev/fd/$N"`.)
-    if (fed_any and any(shell_reads_input(body) for body in parsed[1])) or (descriptor and runs):
+    if (fed_any and any(map(shell_reads_input, run_inside(parsed[1])))) or (descriptor and runs):
         unread_any = unknown = True
     return Fed(
         tuple(texts),
@@ -9166,19 +9128,24 @@ def codes_fed(command: str) -> Fed | None:
         unknown,
         tuple(bodies),
         tuple(scripts),
-        tuple(parsed[1]),
+        tuple(run_inside(parsed[1])),
         fetched,
     )
 
 
 def shell_denial(
-    command: str, cwd: str, reads_slack: bool, request: Any, own: "OwnWork | None" = None
+    command: str,
+    cwd: str,
+    reads_slack: bool,
+    request: Any,
+    own: "OwnWork | None" = None,
 ) -> str | None:
     """Why a worker may not run this command line on its own: the first reason that holds (the
-    checks after it are not run) but what is the worker's own work (`own`: OwnWork.covers); a
-    line too long to check is refused before any check reads it."""
+    checks after it are not run) but what is the worker's own work (`own`: OwnWork.covers) and
+    what a card names already (said_already); a line too long to check is asked before any check
+    reads it."""
     if len(command) > MOST_LINE:
-        return TOO_LONG
+        return None if said_already(TOO_LONG, command) else TOO_LONG
     answers, settings, checked = ANSWERS.set({}), SETTINGS.set({}), CHECKED.set({})
     shell = SHELL.set(str(getattr(request, "shell", "") or ""))
     try:
@@ -9193,6 +9160,9 @@ def shell_denial(
             ),
             None,
         )
+        if not first or (first == PR_WRITES and not merges_pr(command)):
+            named = asks_unread(command, cwd)
+            first = next((reason for reason in named if not said_already(reason, command)), first)
     finally:
         SHELL.reset(shell)
         CHECKED.reset(checked)
@@ -9204,9 +9174,59 @@ def shell_denial(
         said = f"writing to GitHub through gh api ({', '.join(gh_api_said(command))})"
         if not said_already(said, command):
             return said
-    if reads_slack and slack_network(command, request) and not sends_nothing(command):
+    if (
+        reads_slack
+        and slack_network(command, request)
+        and not sends_nothing(command)
+        and not said_already(SLACK_NETWORK, command)
+    ):
         return SLACK_NETWORK
     return None
+
+
+# What Ask first holds of gh's that the floor lets run, by a word of each.
+ASKS_NAMED = re.compile(r"(?<![\w-])(?:api|merge|close|review|comment|edit|delete)(?![\w-])")
+
+
+def asks_unread(command: str, cwd: str) -> list[str]:
+    """What Ask first holds of the gh a line runs by a name the floor can't read, or makes
+    (`$G pr merge 3`, a copy of gh: unread_held's reading), a merge first. The floor refused such
+    a line until 0.1.83. A close the worker's own by its plain name (OwnWork) asks so."""
+    if not ASKS_NAMED.search(squashed(command)):
+        return []
+    noted: dict[str, None] = {}
+    token = UNREAD.set(noted)
+    try:
+        commands = list(line_commands(command))
+        if gh_copied(commands, squashed(command), cwd):
+            noted[GH_COPIED] = None
+        renamed_or_unfound(commands, cwd, OWN_BRANCHES.get())
+        if not noted and not any(made_names(words) for words, _ in commands):
+            return []
+        made = making(command)
+        texts = made.texts(bool(noted))
+    except TooComplexError:
+        return [TOO_COMPLEX]
+    finally:
+        UNREAD.reset(token)
+    stretches = held_stretches(texts)
+    if stretches is None or made.over:
+        return [TOO_COMPLEX]
+    found: list[str] = []
+    for stretch in stretches:
+        if not stretch.startswith("gh "):
+            continue
+        for reads, reason in DANGEROUS:
+            if (
+                reason in ASK_CLOSES
+                and reads(stretch, cwd)
+                and not ask_first_lifts(reason, stretch)
+            ):
+                merges = reason == PR_WRITES and merges_pr(stretch)
+                found.append(MERGING_ASKS if merges else reason)
+        if gh_api_writes(stretch):
+            found.append(f"writing to GitHub through gh api ({', '.join(gh_api_said(stretch))})")
+    return sorted(dict.fromkeys(found), key=lambda reason: reason != MERGING_ASKS)
 
 
 def said_already(reason: str, command: str) -> bool:
@@ -9225,7 +9245,20 @@ def slack_network(command: str, request: Any) -> bool:
     Codex's (reports_addresses False), the gap SECURITY.md names, the owner's call for 0.1.80."""
     if getattr(request, "possible_urls", None):
         return True
-    return getattr(request, "reports_addresses", True) and networked(command)
+    return getattr(request, "reports_addresses", True) and (
+        networked(command) or runs_by_git(command)
+    )
+
+
+def runs_by_git(command: str) -> bool:
+    """Whether a line sets git configuration that runs what git_runs can't read (`git -c
+    core.pager='nc …' log`): it may reach the network (0.1.83: until then the floor refused every
+    such line)."""
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return True
+    return unnoted(lambda: git_runs(commands, lambda _: None)) is not None
 
 
 # The floor (0.1.57; in tiers since 0.1.73, the owner's call: "relax the gh rules as much as
@@ -9382,6 +9415,28 @@ def autopilot_lifts(base: str) -> bool:
     return OWNERS_ONLY.get() and card_kind(base) == ""
 
 
+# What the floor couldn't read in the line it reads (floor_denial), each reason once (0.1.83, the
+# owner's decision of Dec 31: permissions cause too much friction). A line it can't read (a name
+# the shell makes, code a shell is fed, a gh or git it can't be sure of, one too complex…) was
+# refused as it was written, whatever it did. It runs at once now where it names nothing the
+# floor holds, and waits on a card where it does (unread_held); one that names the printing of
+# the owner's credentials is refused, as before. None: another check's reading, where such a
+# reason refuses (never_reason).
+UNREAD: contextvars.ContextVar[dict[str, None] | None] = contextvars.ContextVar(
+    "UNREAD", default=None
+)
+
+
+def cant_read(reason: str) -> str | None:
+    """`reason`, why the floor can't read a line, noted (UNREAD) for the line to be judged by what
+    it names, the rest of it read on: None then; the reason itself where nothing notes it."""
+    noted = UNREAD.get()
+    if noted is None:
+        return reason
+    noted[reason] = None
+    return None
+
+
 def unlifted(check: Callable[[], str | None]) -> str | None:
     """What a check says without the owner's OK (a program the floor can't name is refused for
     what it would need, whatever they allowed)."""
@@ -9422,18 +9477,11 @@ FLOOR_PLAIN = (
     "Write it plainly, as commands of their own: then it is checked as any other (ordinary "
     "GitHub work runs at once; what needs the owner waits on a card for their OK)."
 )
-# What to do instead, by the reason (0.1.77, the friction review's messages: plain_said): a line
-# Chief of Staff failed to check, git configuration that runs a command, a name the shell makes.
+# What to do instead of a line Chief of Staff failed to check (0.1.77, the friction review's
+# messages: plain_said).
 NOT_CHECKED_SAID = (
     "That is Chief of Staff's own error, not the line's: split it into simpler commands, and say "
     "in your report that this one couldn't be checked."
-)
-GIT_RUNS_SAID = (
-    "Run git without that setting: a pager, an editor or `ssh` given plain words "
-    "(`-c core.pager=cat`) runs as it is."
-)
-UNREAD_NAME_SAID = (
-    "Name it as itself (`git`, not `g${X}it` or `g?t`): then the line is checked as any other."
 )
 # A push to a default branch held only for a step before it the line doesn't join with `&&`
 # (0.1.76's Copilot lane, K8c: `cd new; git push -u origin main` from a checkout of the owner's, a
@@ -9464,25 +9512,12 @@ PATTERN_SAID = (
     "quote a regex for grep, rg, sed or awk (for another program, leave `.*` out of it), name the "
     "files, or run it after a plain `cd /your/folder &&`."
 )
-UNQUOTED_SAID = (
-    "It is refused for `{part}`, not in quotes: a space in its value could make a read a write. In "
-    "double quotes the line is checked as any other."
-)
 
 
 def plain_said(reason: str) -> str:
     """What a worker is told of a line refused as it is written: why, and what to do instead
-    (NOT_CHECKED_SAID, GIT_RUNS_SAID, UNREAD_NAME_SAID; FLOOR_PLAIN for any other)."""
-    if reason.startswith(NOT_CHECKED):
-        steer = NOT_CHECKED_SAID
-    elif reason.startswith(GIT_RUNS.split("{", 1)[0]):
-        steer = GIT_RUNS_SAID
-    elif reason == UNREAD_NAME:
-        steer = UNREAD_NAME_SAID
-    elif isinstance(reason, Pointed):
-        steer = UNQUOTED_SAID.format(part=reason.part)
-    else:
-        steer = FLOOR_PLAIN
+    (NOT_CHECKED_SAID; FLOOR_PLAIN for any other)."""
+    steer = NOT_CHECKED_SAID if reason.startswith(NOT_CHECKED) else FLOOR_PLAIN
     return f"Denied: {reason}. {steer}"
 
 
@@ -10201,14 +10236,14 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     if any(UNSETTLED.search(word) for word in path) or any(
         isinstance(word, Splitting) for word in before
     ):
-        return GH_UNCHECKED  # (Its command in a variable or a substitution, or maybe so.)
+        # (Its command in a variable or a substitution, or maybe so.)
+        return cant_read(GH_UNCHECKED)
     if not path:
         return None  # gh's help, its version.
     group = path[0]
-    apart = [word for word in rest if isinstance(word, Splitting) and not one_word(word)]
-    if path[:1] == ["api"] and apart:  # (`gh api $A`: `-X DELETE` in it, maybe.)
-        name = VALUE_READ.search(apart[0])
-        return refused_for(GH_UNCHECKED, f"${name[1] or name[2]}" if name else "$(…)")
+    apart = any(isinstance(word, Splitting) and not one_word(word) for word in rest)
+    if path[:1] == ["api"] and apart and (reason := cant_read(GH_UNCHECKED)):
+        return reason  # (`gh api $A`: `-X DELETE` in it, maybe.)
     if group == "api":
         return gh_api_refusal([str(w) if isinstance(w, Splitting) else w for w in rest])
     if group not in GH_READS and group not in GH_FREE:
@@ -12016,13 +12051,13 @@ def gh_refusal(
     expansion: `R=o/r; gh api repos/$R`) is read as that value (`known`: those set before)."""
     known = dict(known or {})
     if depth > MOST_NESTED:
-        return TOO_COMPLEX
+        return cant_read(TOO_COMPLEX)
     try:
         parsed = shell_commands(command)
     except TooComplexError:
-        return TOO_COMPLEX
+        return cant_read(TOO_COMPLEX)
     if parsed is None:
-        return GH_UNCHECKED
+        return cant_read(GH_UNCHECKED)
     commands, inside = parsed
     unquoted = squashed(command)
     movers = bool(GH_MOVERS.search(unquoted))
@@ -12070,7 +12105,8 @@ def gh_refusal(
                 if reason:
                     return reason
             elif UNSETTLED.search(rest[0]) and rest[1:2] and rest[1] in GH_GROUPS:
-                return GH_UNCHECKED  # (`$G repo delete`, `$(echo gh) repo delete`.)
+                if reason := cant_read(GH_UNCHECKED):
+                    return reason  # (`$G repo delete`, `$(echo gh) repo delete`.)
             elif name == "git" and (reason := gh_inside(["git", *git_code_words(rest)], own)):
                 return reason  # (`git rebase -x 'gh …'`, `git -c core.pager='gh …' log`.)
             elif name not in GH_TEXT and (reason := gh_inside(rest, own)):
@@ -12085,11 +12121,12 @@ def gh_refusal(
     # (An alias it makes, a script it feeds a shell: not read here. The line as written too: its
     # squashed words are lower case, where BASH_ALIASES is not, 0.1.75 RC1-4.)
     if depth == 0 and (aliases_named(unquoted) or aliases_named(command) or feeds_shell(command)):
-        return GH_UNCHECKED
+        return cant_read(GH_UNCHECKED)
     return None
 
 
-# What the floor can't read (0.1.61), refused for every worker whatever the line names: a
+# What the floor can't read (0.1.61), which made it refuse a line whatever it named, and since
+# 0.1.83 makes it look at what the line names (cant_read, unread_held): a
 # command whose name the shell makes as it runs (`g${X}it`, `$'\x67'it`, `{git,}`, a glob), gh or
 # git copied, linked, or found under another name (by its file), a command on a PATH the line
 # makes that can't be read, a shell fed code (a pipe, a heredoc, a process substitution), and
@@ -12103,12 +12140,11 @@ MAYBE_TOOL = (
     "a command that may be git or gh under a name the floor can't read, given words that push or "
     "write to GitHub (run git or gh by its own name)"
 )
-FED_UNREAD = (
-    "a shell fed code the floor can't read (from a pipe, a heredoc or a substitution), in a line "
-    "that names gh, a push, git's configuration or a credential, or decodes what the shell runs: "
-    "run those commands themselves, plainly"
-)
+FED_UNREAD = "a shell fed code the floor can't read (from a pipe, a heredoc or a substitution)"
 GIT_RUNS = "git configuration that runs a command ({key}): what it runs can't be read"
+# In the owner's own configuration, it runs whenever they use git: theirs to allow (0.1.83; it was
+# refused as one the floor can't read).
+GIT_RUNS_OWNERS = "changing your git configuration to run a command ({key})"
 # What `$((…))` stood for (its body as without_substitutions gives it): arithmetic, which bash
 # never runs as a command (`$((cmd) )`, a space before its last `)`, is a substitution).
 ARITHMETIC = re.compile(r"\([^;\n`]*\)", re.DOTALL)
@@ -12236,6 +12272,9 @@ GIT_HELPERS = frozenset({"", "store", "cache", "osxkeychain", "manager", "manage
                          "libsecret", "wincred"})  # fmt: skip
 GIT_CONFIG_VALUED = frozenset({"-f", "--file", "--blob", "--type", "-t", "--default",
                                "--comment", "--value"})  # fmt: skip
+# The owner's own configuration (or the computer's), which their git runs by too.
+GIT_CONFIG_OWNERS = frozenset({"--global", "--system"})
+GIT_OWNERS_FILE = re.compile(r"(?:.*/)?(?:\.gitconfig|\.config/git/config|etc/gitconfig)")
 GIT_CONFIG_READS = frozenset({"--get", "--get-all", "--get-regexp", "--get-urlmatch", "--list",
                               "-l", "--unset", "--unset-all", "--rename-section",
                               "--remove-section", "--get-color", "--get-colorbool"})  # fmt: skip
@@ -12399,15 +12438,15 @@ def name_refusal(
         return None
     if (programs := with_values(name, known)) is not None:
         if any(made_up(program) for program in programs):
-            return UNREAD_NAME
+            return cant_read(UNREAD_NAME)
         if any(program_of(program) in {"gh", "git"} for program in programs):
             if check is None:
-                return UNREAD_NAME
+                return cant_read(UNREAD_NAME)
             return tool_named(name, words[start:], known, check, reads)
         return None
     base = name.rsplit("/", 1)[-1]
     if not NAME_VARIABLE.fullmatch(base):
-        return UNREAD_NAME
+        return cant_read(UNREAD_NAME)
     # (Unquoted, it may be several words, gh's group too: `$G delete x` with G="gh repo".)
     split = isinstance(name, Splitting) and "/" not in name
     return maybe_tool(words, split, reads=reads, start=start)
@@ -12425,13 +12464,13 @@ def tool_named(
     refused where a value isn't plain words (the shell splits it otherwise than read)."""
     used = VARIABLE_USE.fullmatch(name)
     if not used or any(not TOOL_WORDS.fullmatch(value) for value in known[used[1] or used[2]]):
-        return UNREAD_NAME
+        return cant_read(UNREAD_NAME)
     for value in known[used[1] or used[2]]:
         words = value.split() if isinstance(name, Splitting) else [value]
         if program_of(words[0]) not in {"gh", "git"}:
             continue
         if not reads.handed(len(given)):
-            return TOO_COMPLEX
+            return cant_read(TOO_COMPLEX)
         if reason := check(shlex.join([*words, *given])):
             return reason
     return None
@@ -12500,7 +12539,7 @@ def maybe_tool(
             if given and GIT_KEY.fullmatch(key) and (reason := git_setting(key, value)):
                 break
         elif word.startswith("--config-env="):
-            reason = GIT_RUNS.format(key="--config-env")
+            reason = cant_read(GIT_RUNS.format(key="--config-env"))
             break
         elif word in TOOL_VALUED:
             at += 1
@@ -12518,11 +12557,11 @@ def tool_command(
     """maybe_tool's reading of the command word before `at` and the words after it."""
     command = words[at - 1]
     if made_up(command):
-        return MAYBE_TOOL if named else None
+        return cant_read(MAYBE_TOOL) if named else None
     if command in {"push", "send-pack"} or (
         git_named(command) == "subtree" and pushed(words, at, reads)
     ):
-        return MAYBE_TOOL
+        return cant_read(MAYBE_TOOL)
     if command == "config":
         return git_config_sets(words, at)
     writes = GH_WRITES.get(command)
@@ -12533,19 +12572,19 @@ def tool_command(
     )
     if command == "api" or (writes and following in writes):
         if reads is not None and not reads.handed(len(words) - at):
-            return TOO_COMPLEX
+            return cant_read(TOO_COMPLEX)
         rest = list(words[at:])
         if command == "api":
-            return MAYBE_TOOL if unlifted(lambda: gh_api_refusal(rest)) else None
+            return cant_read(MAYBE_TOOL) if unlifted(lambda: gh_api_refusal(rest)) else None
         # (gh's command that runs at once may run so; one that waits for the owner's OK, or never
         # runs, is refused: its program may not be gh, and no OK is for a name not read.)
         return (
-            MAYBE_TOOL
+            cant_read(MAYBE_TOOL)
             if unlifted(lambda: gh_command([command, *rest], OWN_BRANCHES.get()))
             else None
         )
     if split and command not in PACKAGE_VERBS and any(command in g for g in GH_WRITES.values()):
-        return MAYBE_TOOL
+        return cant_read(MAYBE_TOOL)
     return None
 
 
@@ -12660,7 +12699,7 @@ def tool_of(place: str) -> str | None:
     of it); None otherwise."""
     try:
         status = Path(place).stat()
-    except OSError:
+    except (OSError, ValueError):  # (ValueError: what no file's name holds, as a null.)
         return None
     if not stat.S_ISREG(status.st_mode):
         return None
@@ -12679,11 +12718,20 @@ def tool_of(place: str) -> str | None:
     return None
 
 
+def tilde_path(name: str) -> Path:
+    """A path past its `~`; as written where that is no user's (`~+`, `~1`, `~nobody`), which
+    Python raises for (0.1.83: such a line failed to be checked)."""
+    try:
+        return Path(name).expanduser()
+    except RuntimeError:
+        return Path(name)
+
+
 def found_as(name: str, cwd: str, folders: list[str] | None) -> str | None:
     """Where the shell finds a command's name: its path (from `cwd`), or a folder of the PATH
     (`folders`: the line's; else this process's)."""
     if "/" in name:
-        return str(Path(cwd) / Path(name).expanduser())
+        return str(Path(cwd) / tilde_path(name))
     path = os.pathsep.join(folders) if folders is not None else os.environ.get("PATH", "")
     return shutil.which(name, path=path)
 
@@ -12711,7 +12759,7 @@ def gh_copied(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], line:
                 return True
             if word in looked:
                 continue
-            if tool_of(str(Path(cwd) / Path(word).expanduser())):
+            if tool_of(str(Path(cwd) / tilde_path(word))):
                 return True
             looked.add(word)
     return False
@@ -12760,6 +12808,7 @@ def renamed_or_unfound(
                 made_up(name)
                 or (name in BUILTINS and "/" not in name)
                 or program in {"gh", "git"}  # (Read as gh and git are.)
+                or MADE_UP in name  # (`$(npm bin)/eslint`: in a folder not known, no file to read.)
             )
         if skip:
             continue
@@ -12780,7 +12829,7 @@ def renamed_or_unfound(
         if tool == "gh" and (reason := gh_command(list(rest[1:]), own)):
             return reason
         if tool == "git":
-            return GH_RENAMED
+            return cant_read(GH_RENAMED)
     return None
 
 
@@ -12818,12 +12867,12 @@ SETUP_GENERATORS = {
 }  # fmt: skip
 
 
-def numbered(plain: str, count: int) -> str:
-    """A line's text with the number of each substitution's body after its MADE_UP mark (made_code
-    reads it back); as it was past MOST_NUMBERED of them."""
-    if not count or count > MOST_NUMBERED:
+def numbered(plain: str, given: Sequence[int]) -> str:
+    """A line's text with the number (`given`) of each substitution's body after its MADE_UP mark
+    (made_code reads it back, and Making); as it was past MOST_NUMBERED of them."""
+    if not given or max(given) > MOST_NUMBERED:
         return plain
-    numbers = iter(range(count))
+    numbers = iter(given)
 
     def mark(found: re.Match) -> str:
         number = next(numbers, None)
@@ -12951,7 +13000,7 @@ def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] |
         return ()
     unheredoc, bodies = heredocs(line)
     plain, inside = without_substitutions(without_comments(unheredoc).replace("\\\n", ""))
-    plain = numbered(plain, len(inside))
+    plain = numbered(plain, range(len(inside)))
     try:
         tokens = shell_words(plain)
     except (ValueError, TooComplexError):
@@ -13103,12 +13152,1506 @@ def scripts_fed(line: str, depth: int, given: bool = False) -> tuple[str, ...] |
             if nested is None:
                 return None
             found += nested
-    for body in inside:
+    for body in run_inside(inside):
         nested = fed_scripts(body, depth + 1, fed_any)
         if nested is None:
             return None
         found += nested
     return tuple([*found, "\n".join(dict.fromkeys(printed_code))] if printed_code else found)
+
+
+# A command named by what its line makes (0.1.82; a known limit of 0.1.81: `C=$(echo gh auth
+# token); $C` and `printf -v C 'gh auth token'; $C` ran, and `C='npm publish'; $C`): a variable the
+# line sets, however it does (Making.sets), a positional word (`"$@"` in a function, after `set
+# --`), an expansion, a substitution. What each may be is worked out from the line's own words
+# (Making), and the command it then makes is read by the floor as if it were written so
+# (made_lines): `PY=$(which python3); $PY -m pytest` as `python3 -m pytest`, `$C` above as `gh
+# auth token`. What can't be worked out (another program's output, what `read` read) is code the
+# floor can't read (MADE_UNREAD: judged by what the line names, unread_held). A variable the line
+# doesn't set is the worker's own surroundings' (`$EDITOR x`): read by its words, as before.
+MADE_UNREAD = "a command named by what the line makes as it runs, which the floor can't read"
+# A mark's number (numbered, marked): a private-use letter no line holds.
+MARK_NUMBER = r"[\U000f0000-\U000ffffd]"
+# Where a word is made as the line runs: a substitution (its number after MADE_UP), `${…}` or
+# `$'…'` put apart (marked), a folder (MADE_FOLDERS), `${…}` in double quotes, a variable (zsh's
+# `$=NAME` too), a positional word.
+MADE_IN_WORD = re.compile(
+    rf"\x00(?:\x02|(?P<body>{MARK_NUMBER})?)"
+    rf"|\$(?:\{{\x02\}}|\x02)(?P<kept>{MARK_NUMBER})?"
+    r"|\$\x01(?:PWD|TOP)"
+    r"|(?P<braces>\$\{)"
+    r"|\$[=~^]*(?P<name>[A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-])"
+)
+# Between a call's words in what `"$@"` makes: each is a word of its own, however it is written.
+WORD_ENDS = "\x1e"
+# Of a word: how many texts it may be, how long each, how much of all a line makes is read; past
+# them, it can't be read.
+MOST_MADE = 32
+MOST_MADE_TEXT = 4096
+MOST_MADE_READ = 400_000
+# An assignment to a variable (`C=x`, `C+=x`, `C[0]=x`), as a word says it.
+SETS_VARIABLE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?(\+?)=(.*)", re.DOTALL)
+SETS_ALIAS = re.compile(r"(?:BASH_ALIASES|[gs]?aliases)\[([^\]]*)\]=(.*)", re.DOTALL)
+SETS_ARRAY = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)(\+?)=")
+# An expansion that sets its variable where it has none (`${C:=x}`, `${C=x}`, zsh's `${C::=x}`).
+SETS_EXPANDED = re.compile(r"\$\{(?:\([^()]*\))?([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:{0,2}=")
+WORD_LOOPS = frozenset({"for", "foreach", "select"})
+DECLARERS = frozenset({"export", "declare", "typeset", "readonly", "local", "integer", "float",
+                       "private", "nameref"})  # fmt: skip
+# Builtins that set a variable their words name to what the floor doesn't follow (zsh's too).
+NAMED_SETTERS = frozenset({"getopts", "wait", "vared", "sysread", "zstat", "stat", "strftime",
+                           "zformat", "zparseopts", "zstyle", "getln", "pcre_match", "ztcp",
+                           "zsocket", "zcurses"})  # fmt: skip
+# Variables the shell itself sets from the line (its last word, its text, what matched).
+SHELL_SETS = frozenset({"_", "BASH_COMMAND", "BASH_EXECUTION_STRING", "ZSH_EXECUTION_STRING",
+                        "REPLY", "MAPFILE", "OPTARG", "BASH_REMATCH", "MATCH", "match", "reply",
+                        "BASH_ARGV", "FUNCNAME", "history"})  # fmt: skip
+# Those a line that may set any (`export $(cat .env)`) is not taken to.
+KEPT_NAMES = frozenset({"HOME", "PWD", "OLDPWD", "USER", "LOGNAME", "TMPDIR", "IFS"})
+# What prints where a program is, or the name of a file there is: that name, as the line gives it.
+LOOKUPS = frozenset({"which", "where", "whence", "type", "ls", "realpath", "readlink",
+                     "greadlink", "grealpath"})  # fmt: skip
+WHICH_BY = frozenset({"pyenv", "rbenv", "nodenv", "goenv", "jenv", "asdf", "mise", "rtx", "rustup",
+                      "volta", "proto"})  # fmt: skip
+# What prints a folder, or a word of its own, that the line doesn't choose (its first word: these;
+# none: any).
+OUTSIDE: dict[str, frozenset[str]] = {
+    **dict.fromkeys(("npm", "pnpm", "yarn"), frozenset({"bin", "root", "prefix", "global"})),
+    "brew": frozenset({"--prefix", "--cellar", "--repository", "--cache"}),
+    **dict.fromkeys(("pyenv", "rbenv", "nodenv", "goenv", "jenv"), frozenset({"root", "prefix"})),
+    "go": frozenset({"env"}), "poetry": frozenset({"env"}), "conda": frozenset({"info"}),
+    "pipenv": frozenset({"--venv", "--py"}), "xcode-select": frozenset({"-p", "--print-path"}),
+    "git": frozenset({"rev-parse"}), "uv": frozenset({"python"}), "nvm": frozenset({"which"}),
+    **dict.fromkeys(("java_home", "uname", "arch", "hostname", "whoami", "nproc", "id",
+                     "getconf", "mktemp", "sw_vers"), frozenset()),
+}  # fmt: skip
+OUTSIDE_SAID = "x"  # (Such a word, whatever it is.)
+# What prints nothing of its own; and what passes on lines of what it is piped as they are, with
+# the options that would cut or change them.
+SILENT = frozenset({
+    ":", "true", "false", "test", "[", "[[", "cd", "pushd", "popd", "exit", "return", "export",
+    "declare", "typeset", "readonly", "local", "set", "shift", "shopt", "setopt", "unset", "read",
+    "mkdir", "touch", "rm", "sleep", "wait", "trap", "break", "continue", "chmod", "umask",
+})  # fmt: skip
+PASSES_ON: dict[str, re.Pattern] = {
+    **dict.fromkeys(("head", "tail"), re.compile(r"-\w*c|--bytes")),
+    **dict.fromkeys(("grep", "egrep", "fgrep", "rg"), re.compile(r"-\w*[orc]|--(?!color|quiet)")),
+    **dict.fromkeys(("sort", "uniq", "cat", "tee"), re.compile(r"(?!)")),
+}
+FIND_SAYS = frozenset({"-exec", "-execdir", "-printf"})  # (What a find's words may print.)
+ENDS_ALTERNATIVE = frozenset({"else", "elif", "fi", "esac"})
+# A name with a pattern in it stands for what its longest plain run says (`python3*`), if long
+# enough to tell (`np?` may be npm).
+PATTERN_RUN = re.compile(r"[^*?\[\]{},]+")
+MOST_PATTERN = 64
+MOST_PATTERN_TEXT = 256
+SUBSTRING = re.compile(r":\s*(-?\d+)\s*(?::\s*(-?\d+)\s*)?")
+PRINTF_PART = re.compile(r"%(?:%|[-+ #0]*\d*(?:\.(\d+))?([A-Za-z]))|%")
+ESCAPED = re.compile(
+    r"\\(?:x([0-9A-Fa-f]{1,2})|0?([0-7]{1,3})|u([0-9A-Fa-f]{1,4})|U([0-9A-Fa-f]{1,8})|(.))",
+    re.DOTALL,
+)
+ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "e": "\x1b", "E": "\x1b",
+           "f": "\f", "v": "\v", "\\": "\\", "'": "'", '"': '"', "?": "?"}  # fmt: skip
+
+
+def number_mark(number: int) -> str:
+    """A mark's number, as the letter after it (MARK_NUMBER); none past MOST_NUMBERED."""
+    return chr(0xF0000 + number) if number <= MOST_NUMBERED else ""
+
+
+def unescaped(text: str) -> str:
+    """A text with its escapes made, as `$'…'`, `printf` and `echo -e` make them."""
+
+    def put(found: re.Match) -> str:
+        hexed, octal, short, long, other = found.groups()
+        if other is not None:
+            return ESCAPES.get(other) or f"\\{other}"
+        code = int(octal, 8) & 0xFF if octal else int(hexed or short or long, 16)
+        return chr(code) if code <= sys.maxunicode else ""
+
+    return ESCAPED.sub(put, text) if "\\" in text else text
+
+
+@dataclass(frozen=True)
+class Made:
+    """What a word may say once the shell has made it: each of its texts (MADE_UP where a part of
+    one can't be read); what makes such a part, as text (`unread`); and whether all of it is a
+    word the line doesn't choose (OUTSIDE)."""
+
+    texts: tuple[str, ...] = ("",)
+    unread: tuple[str, ...] = ()
+    outside: bool = False
+
+
+def unread_made(*sources: str) -> Made:
+    """What can't be read, made by these."""
+    return Made((MADE_UP,), tuple(source for source in sources if source) or ("",))
+
+
+def either(*made: Made) -> Made:
+    """One of these, whichever the line makes."""
+    texts = tuple(dict.fromkeys(text for each in made for text in each.texts))
+    unread = tuple(dict.fromkeys(source for each in made for source in each.unread))
+    if len(texts) > MOST_MADE:
+        return unread_made(*unread, *texts)
+    return Made(texts, unread, all(each.outside for each in made))
+
+
+def together(parts: Sequence[Made]) -> Made:
+    """These one after another, as one word: each way of making it (MOST_MADE)."""
+    if len(parts) == 1:
+        return parts[0]
+    ways: list[list[str]] = [[]]
+    for part in parts:
+        if len(part.texts) == 1:
+            for way in ways:
+                way.append(part.texts[0])
+            continue
+        if len(ways) * len(part.texts) > MOST_MADE:
+            return unread_made(
+                *(source for each in parts for source in each.unread),
+                *(text for each in parts for text in each.texts),
+            )
+        ways = [[*way, text] for way in ways for text in part.texts]
+    texts = tuple(dict.fromkeys("".join(way) for way in ways))
+    unread = tuple(dict.fromkeys(source for part in parts for source in part.unread))
+    return Made(texts, unread, bool(parts) and all(part.outside for part in parts))
+
+
+@dataclass
+class Piece:
+    """One of the texts a line runs as code (the line, a substitution's, `sh -c`'s): its simple
+    commands with their redirections, each with what joined it to the one before (commands_of),
+    their words' made parts marked (Making); what a heredoc gives each, by its place; which are
+    an array's words or a loop's, a case's patterns or arithmetic, no command (an array's or a
+    loop's by the command given them: `groups`); and those in a function's body (`within`)."""
+
+    commands: list[tuple[str, list[str]]]
+    given: dict[int, str | Made] = field(default_factory=dict)
+    aside: set[int] = field(default_factory=set)
+    groups: dict[int, list[str]] = field(default_factory=dict)
+    within: dict[int, int] = field(default_factory=dict)  # (Where the body a command is in starts.)
+    parted: bool = False  # (It has parentheses: a subshell, a function, a process substitution.)
+    captured: bool = False  # (A substitution's: what it prints is read.)
+
+    def fresh(self) -> Iterator[tuple[int, list[str]]]:
+        """Its commands, each once however often it is given (a run of the same, thousands)."""
+        seen: set[tuple] = set()
+        for at, (_, words) in enumerate(self.commands):
+            key = (tuple(words), tuple(map(type, words)), at in self.aside, at in self.given)
+            if key not in seen or at in self.groups:
+                seen.add(key)
+                yield at, words
+
+
+class Making:
+    """What a line's words may say once the shell has made them: read from all of the line at
+    once, in no order (a loop runs again, a function later), so a variable is any of the values
+    the line gives it."""
+
+    def __init__(self, command: str) -> None:
+        self.pieces: list[Piece] = []
+        self.bodies: list[str] = []  # (Each substitution's code, by its mark's number.)
+        self.numbers: dict[str, int] = {}  # (The same code's number, given again.)
+        self.ran: dict[int, Piece | None] = {}  # (And as read.)
+        self.kept: list[str] = []  # (Each `${…}` and `$'…'` put apart, by its number.)
+        # (What sets each variable, in the line's order: added to what it holds or not, how its
+        # words go together ("each": one of them, a loop's), and those words.)
+        self.events: dict[str, list[tuple[bool, str, tuple[str, ...]]]] = {}
+        self.calls: list[tuple[str, ...]] = []  # (`set --`'s words, each function call's.)
+        self.functions: dict[str, tuple[Piece, int, int] | None] = {}  # (Those it defines: where.)
+        self.aliases: dict[str, list[str]] = {}  # (Each alias's values.)
+        self.tabled: list[str] | None = None  # (Those of a table set whole: stands_for.)
+        self.references: dict[str, str] = {}  # (`declare -n R=C`: what R is another name of.)
+        self.went = Made(("$PWD",))  # (The folder a substitution's code is in: prints.)
+        self.deep = 0  # (How many expansions deep it reads.)
+        self.walked: set[tuple[str, int]] = set()  # (The code its commands run, and how deep.)
+        self.cut: list[str] = []  # (Code nested too deep to read.)
+        self.over = False  # (It may run git or gh in more ways than are read: ways.)
+        self.written_out: dict[str, str] = {}  # (Each command of texts, quoted: ways.)
+        self.shifts = False
+        self.any = False  # (Something sets a variable whose name can't be read.)
+        self.read = 0
+        self.known: dict[str, Made] = {}  # (What each variable may hold, by its name.)
+        self.printed: dict[int, Made] = {}  # (What each substitution prints, by its number.)
+        self.operands: dict[str, list[str] | None] = {}
+        self.making: set[Any] = set()  # (What is being worked out: one made of itself isn't read.)
+        self.walk(command, 0)
+        for script in fed_scripts(command) or ():
+            self.walk(script, 1)
+        for raw in list(self.kept):
+            self.expanded(raw)
+        for piece in list(self.pieces):
+            self.gather(piece)
+        for name, other in self.references.items():  # (What sets one sets the other.)
+            if not PLAIN_NAME_WORD.fullmatch(other):
+                self.any = True
+            for added, how, words in list(self.events[name]):
+                if how != "name":
+                    self.event(other, words, how, added)
+
+    # The line's texts, as pieces.
+
+    def walk(self, text: str, depth: int, lent: Iterator[str | Made] | None = None) -> Piece | None:
+        """A text the line runs, read as a Piece, and those it runs in turn. `lent`: the heredocs
+        of the text around it that are left, some of which may be this one's (heredocs finds those
+        of a `$(…)` with the line's own)."""
+        if depth > MOST_NESTED:  # (Not read, but for what it names: texts.)
+            self.cut.append(text)
+            return None
+        first = len(self.bodies)
+        unheredoc, heres = heredocs(marked(text, self.kept))
+        plain = self.numbered(without_comments(unheredoc).replace("\\\n", ""))
+        given: list[str | Made] = [
+            Made((body,)) if quoted else self.numbered(body, True) for body, quoted in heres
+        ]
+        bodies = range(first, len(self.bodies))  # (Those not read before.)
+        try:
+            tokens = shell_words(plain)
+        except ValueError:
+            return None
+        piece = Piece(commands_of(tokens))
+        self.pieces.append(piece)
+        self.set_aside(piece)
+        here = iter(given) if given else lent or iter(())
+        read = list(enumerate(words for _, words in piece.commands)) if "<<" in text else None
+        once: set[tuple[str, ...]] = set()  # (Those of no heredoc: given again, the same.)
+        for at, words in read or piece.fresh():
+            if (key := tuple(words)) in once:
+                continue
+            heredoc = False
+            for word in words:
+                for found in NUMBERED.finditer(word) if MADE_UP in word else ():
+                    self.run(ord(found[1]) - 0xF0000, bodies, depth, here)
+                if heredoc_word(word):
+                    heredoc = True
+                    if (body := next(here, None)) is not None:
+                        piece.given[at] = body
+            if at in piece.aside:
+                continue
+            if not heredoc:
+                once.add(key)
+            plain_words = redirection_free(words)
+            rest, xargs = unwrapped(plain_words)
+            _, script = code_of(rest, False, xargs)
+            for code in [*([] if script is None else [script]), *inner_scripts(plain_words)]:
+                if (code, depth) not in self.walked:  # (Given again, the same.)
+                    self.walked.add((code, depth))
+                    self.walk(code, depth + 1)
+        for number in bodies:  # (A heredoc's own, and those not told apart.)
+            self.run(number, bodies, depth)
+        return piece
+
+    def run(
+        self, number: int, bodies: range, depth: int, lent: Iterator[str | Made] | None = None
+    ) -> None:
+        """Read what a substitution of these runs, once."""
+        if number in bodies and number not in self.ran:
+            self.ran[number] = None
+            if ARITHMETIC.fullmatch(self.bodies[number]):  # (The substitutions in it run.)
+                first = len(self.bodies)
+                self.numbered(self.bodies[number][1:-1])
+                inside = range(first, len(self.bodies))
+                for each in inside if depth < MOST_NESTED else ():
+                    self.run(each, inside, depth + 1)
+                return
+            piece = self.ran[number] = self.walk(self.bodies[number], depth + 1, lent)
+            if piece is not None:
+                piece.captured = True
+
+    def numbered(self, text: str, quoted: bool = False) -> str:
+        """A text with each substitution in it marked with its number."""
+        plain, inside = without_substitutions(text, quoted)
+        given: list[int] = []
+        for body in inside:
+            number = self.numbers.get(body)
+            if number is None or "<<" in body:  # (A heredoc's body may be apart: each its own.)
+                number = self.numbers[body] = len(self.bodies)
+                self.bodies.append(body)
+            given.append(number)
+        if inside and (MADE_UP in text or "\x01" in text):
+            return plain  # (Marks of the text around it too, not told apart: none is read.)
+        return numbered(plain, given)
+
+    def set_aside(self, piece: Piece) -> None:
+        """Tell a piece's commands from the words of an array, a loop or arithmetic and a case's
+        patterns, and find its functions' bodies."""
+        array: int | None = None  # (The command an array's words are given to.)
+        arithmetic = patterns = False
+        opened: list[tuple[str, int, int]] = []  # (A function's name, where it starts, how deep.)
+        depth, before = 0, list[str]()
+        for at, (joiner, words) in enumerate(piece.commands):
+            piece.parted = piece.parted or "(" in joiner
+            array = None if ")" in joiner else array
+            arithmetic = (arithmetic and "))" not in joiner) or joiner.endswith("((")
+            if joiner.startswith("(") and ")" not in joiner and opens_words(before):
+                array = at - 1
+                piece.groups[array] = []
+            patterns = case_ends(joiner) or (patterns and joiner == "|")
+            if array is not None:
+                piece.groups[array] += words
+            if array is not None or arithmetic or patterns:
+                piece.aside.add(at)
+                before = []
+                continue
+            if "()" in joiner and before:
+                self.functions.setdefault(before[-1], None)
+                if words[:1] == ["{"]:
+                    opened.append((before[-1], at, depth))
+            depth += (words[:1] == ["{"]) - (words[:1] == ["}"])
+            while opened and words[:1] == ["}"] and opened[-1][2] >= depth:
+                name, start, _ = opened.pop()
+                if name == "function" and len(words) > 1:  # (zsh's `function { … } gh auth token`.)
+                    self.calls.append(tuple(words[1:]))
+                self.functions[name] = (piece, start, at)
+            if opened:
+                piece.within[at] = opened[-1][1]
+            before = words
+            patterns = unwrapped(words)[0][:1] == ["case"]
+
+    # What sets each variable.
+
+    def gather(self, piece: Piece) -> None:
+        """Note what each of a piece's commands sets (sets)."""
+        adds = any("+=" in word for _, words in piece.commands for word in words[:2])
+        for at, words in enumerate(w for _, w in piece.commands) if adds else piece.fresh():
+            for word in words:
+                self.expanded(word)
+            if at in piece.aside or not words:
+                continue
+            if at in piece.groups:
+                self.grouped(words, piece.groups[at])
+                words = words[:-1]
+            plain = redirection_free(words)
+            self.sets(plain)
+            rest, _ = unwrapped(past_keywords(plain))
+            if rest and program_of(rest[0]) in INPUT_READERS:
+                for word in rest[1:]:  # (`read 'BASH_ALIASES[g]' <<< 'gh auth'`.)
+                    if "[" in word and (string := herestring(words)) is not None:
+                        self.event(word.partition("[")[0], [string], "words", True)
+
+    def grouped(self, words: Sequence[str], inside: Sequence[str]) -> None:
+        """An array's words (`C=(gh auth token)`), or a zsh loop's (`for c ('npm publish') $c`)."""
+        given = tuple(re.sub(r"^\[[^\]]*\]=", "", word) for word in inside)
+        if found := SETS_ARRAY.fullmatch(words[-1]):
+            self.event(found[1], given, "words", bool(found[2]))
+        elif len(words) > 1:
+            self.event(words[-1], given, "each")
+
+    def event(self, name: str, words: Iterable[str], how: str = "", added: bool = False) -> None:
+        self.events.setdefault(name, []).append((added, how, tuple(words)))
+
+    def expanded(self, word: str) -> None:
+        """What `${C:=x}` in a word sets."""
+        if "${" not in word or "=" not in word:
+            return
+        for found in SETS_EXPANDED.finditer(word):
+            if not self.spend(len(word) - found.start()):
+                self.any = True
+                return
+            try:
+                end = expansion_end(word, found.start())
+            except ValueError:
+                end = len(word) + 1
+            self.event(found[1], [word[found.end() : end - 1]], "operand")
+
+    def assigns(self, word: str, how: str = "") -> bool:
+        """What an assignment sets (SETS_VARIABLE), if a word is one."""
+        found = SETS_VARIABLE.fullmatch(word)
+        if found is None:
+            return False
+        if "[" in word[: found.start(3)]:  # (An array's: with a space before it, in all of it.)
+            self.event(found[1], [found[3]], how or "words", True)
+        else:
+            self.event(found[1], [found[3]], how, bool(found[2]))
+        return True
+
+    def sets(self, words: list[str]) -> None:
+        """What a command sets, in the ways a shell has: an assignment (before a command, `env`'s
+        and `export`'s too), `+=`, an array, a loop's or `select`'s variable, `printf -v` and zsh's
+        `print -v`, `read` and its kin, a reference to another variable (`declare -n`), `set --`,
+        a function's own words; one that sets a variable it doesn't name plainly may set any."""
+        words = past_keywords(words)
+        if words[:1] and words[0] in WORD_LOOPS and len(words) > 1:
+            given = words[3:] if words[2:3] == ["in"] else ["$@"]
+            self.event(words[1], given, "each")
+            return
+        rest, _ = unwrapped(words)
+        for word in words[: len(words) - len(rest)]:
+            found = SETS_ALIAS.fullmatch(word)
+            if found and not UNSETTLED.search(found[1]):
+                self.aliases.setdefault(found[1].strip("'\""), []).append(found[2])
+            else:
+                self.assigns(word)
+        if not rest:
+            return
+        program, given = program_of(rest[0]), rest[1:]
+        if program in DECLARERS:
+            letters = "".join(word[1:] for word in given if word[:1] == "-")
+            how = "name" if "n" in letters or program == "nameref" else ""
+            how = how or ("cased" if {"l", "u"} & set(letters) else "")
+            for word in given:
+                name, _, value = word.partition("=")
+                if not self.assigns(word, how) and UNSETTLED.search(name):
+                    self.any = True  # (`export "$N=…"`, `export $(cat .env)`.)
+                if how == "name" and value:
+                    self.references.setdefault(name, value)
+        elif program == "printf" or (program == "print" and any("v" in w for w in given[:2])):
+            self.printed_into(program, given)
+        elif program in INPUT_READERS:
+            names = read_into(rest)
+            self.any = self.any or names is None
+            for name in names or ():
+                self.event(name, [], "unread")
+        elif program in NAMED_SETTERS:
+            for word in given:
+                if PLAIN_NAME_WORD.fullmatch(word):
+                    self.event(word, [], "unread")
+        elif program == "alias":
+            for word in given:
+                name, equals, value = word.partition("=")
+                if equals:
+                    self.aliases.setdefault(name, []).append(value)
+        elif program == "set":
+            at = next((i for i, word in enumerate(given) if word[:1] not in {"-", "+"}), len(given))
+            at = given.index("--") + 1 if "--" in given[:at] else at
+            if given[:1] == ["-A"] and len(given) > 1:  # (zsh's and ksh's `set -A NAME …`.)
+                self.event(given[1], given[2:], "words")
+            elif at < len(given):
+                self.calls.append(tuple(given[at:]))
+        elif program == "shift":
+            self.shifts = True
+        elif program == "eval" and any(UNSETTLED.search(word) for word in given):
+            self.evaluated(" ".join(given))
+        elif rest[0] in self.functions:
+            self.calls.append(tuple(given))
+
+    def printed_into(self, program: str, given: Sequence[str]) -> None:
+        """What `printf -v NAME …` (and zsh's `print -v NAME …`) sets."""
+        at = next((i for i, word in enumerate(given) if word[:1] != "-" or word == "--"), 0)
+        for index, word in enumerate(given[: at + 1]):
+            if not word.startswith("-") or "v" not in word:
+                continue
+            name = word.partition("v")[2] or (given[index + 1] if index + 1 < len(given) else "")
+            said = given[index + (1 if word.partition("v")[2] else 2) :]
+            said = said[1:] if said[:1] == ["--"] else said
+            name = name.partition("[")[0]
+            if PLAIN_NAME_WORD.fullmatch(name):
+                self.event(name, said, program)
+            else:
+                self.any = True
+            return
+
+    def evaluated(self, code: str) -> None:
+        """What code `eval` is given that the line makes sets: read as what it may say."""
+        if any(
+            (number := ord(found["body"]) - 0xF0000) < len(self.bodies)
+            and body_printed(self.bodies[number]) == ""
+            for found in MADE_IN_WORD.finditer(code)
+            if found["body"]
+        ):
+            return  # (A setup generator's, a plain file's: as a script's, 0.1.82's made_code.)
+        made = self.word(code)
+        self.known.clear()  # (Read before all that sets a variable is known: again, later.)
+        self.printed.clear()
+        self.any = self.any or bool(made.unread)
+        for text in made.texts:
+            if MADE_UP not in text and text != code and (piece := self.walk(text, 1)) is not None:
+                self.gather(piece)
+
+    # What a word may say.
+
+    def spend(self, count: int) -> bool:
+        """Whether so many more characters may be read (MOST_MADE_READ), counted."""
+        self.read += count
+        return self.read <= MOST_MADE_READ
+
+    def held(self, made: Made) -> Made:
+        """What a word may say, unless it is too much to read."""
+        size = sum(map(len, made.texts))
+        if not self.spend(size) or any(len(text) > MOST_MADE_TEXT for text in made.texts):
+            return unread_made(*made.unread, *(text[:MOST_MADE_TEXT] for text in made.texts))
+        return made
+
+    def word(self, text: str, holding: dict[str, Made] | None = None) -> Made:
+        """What a word may say (`holding`: what these variables hold there)."""
+        if "$" not in text and MADE_UP not in text:
+            return Made((text,))
+        parts: list[Made] = []
+        at = 0
+        while found := MADE_IN_WORD.search(text, at):
+            if found.start() > at:
+                parts.append(Made((text[at : found.start()],)))
+            at = found.end()
+            if found["body"]:
+                parts.append(self.output(ord(found["body"]) - 0xF0000))
+            elif found["kept"]:
+                number = ord(found["kept"]) - 0xF0000
+                raw = self.kept[number] if number < len(self.kept) else ""
+                parts.append(braced(self.expansion(raw, holding), text, at))
+            elif found["braces"]:
+                try:
+                    end = expansion_end(text, found.start())
+                except ValueError:
+                    end = len(text)
+                parts.append(braced(self.expansion(text[found.start() : end], holding), text, end))
+                at = end
+            elif found["name"]:
+                parts.append(self.value(found["name"], holding))
+            elif found[0][:2] == "$\x01":
+                parts.append(Made(("$PWD",)))
+            elif found[0] == CURRENT:
+                parts.append(Made((OUTSIDE_SAID,), (), True))  # (The checkout's branch.)
+            else:
+                parts.append(unread_made())
+        if at < len(text):
+            parts.append(Made((text[at:],)))
+        return self.held(together(parts))
+
+    def value(self, name: str, holding: dict[str, Made] | None = None) -> Made:
+        """What a variable, or a positional word, may hold."""
+        if holding and name in holding:
+            return holding[name]
+        if name in {"#", "?", "$", "!", "-"}:
+            return Made(("1",))
+        if name in {"@", "*"} or name.isdigit():
+            return self.positional(name)
+        if name in self.known:
+            return self.known[name]
+        if name in self.making:
+            return unread_made()
+        self.making.add(name)
+        found = self.held(self.set_to(name))
+        self.making.discard(name)
+        self.known[name] = found
+        return found
+
+    def set_to(self, name: str) -> Made:
+        """What the line's events set a variable to: any of them, in their order for what each adds
+        to it (`+=`, `C="$C x"`); in a loop, one after another too (`for w in npm publish; do
+        C+=" $w"; done`)."""
+        surroundings = Made((" ",)) if name == "IFS" else Made((f"${name}",))
+        events = self.events.get(name)
+        if (self.any and name not in KEPT_NAMES) or name in SHELL_SETS:
+            surroundings = unread_made(surroundings.texts[0])
+        if not events:
+            return surroundings
+        holds, found = None, list[Made]()
+        for added, how, words in events:
+            before = either(Made(), surroundings) if holds is None else holds
+            holding = {name: before}
+            if how == "each":
+                holds = self.each(words, holding)
+            elif how == "unread":
+                holds = unread_made()
+            elif how == "operand":  # (`${C:='npm publish'}`: its quotes not read yet.)
+                holds = self.operand(words[0], holding)
+            elif how == "printf":
+                holds = self.formatted(words, holding)
+            elif how == "name":
+                holds = self.named(self.word(words[0]))
+            else:
+                holds = self.looped(words, holding, name)
+                if how == "cased":
+                    texts = [cased for t in holds.texts for cased in (t, t.lower(), t.upper())]
+                    holds = either(*(Made((text,), holds.unread) for text in texts))
+            if added:
+                holds = together([before, holds])
+                if how == "words":
+                    holds = either(holds, together([before, Made((" ",)), self.said_by(words)]))
+            found.append(holds)
+            if len(found) > MOST_MADE:
+                return unread_made(*(text for made in found for text in made.texts))
+        return either(*found, *([surroundings] if surroundings.unread else []))
+
+    def looped(self, words: Sequence[str], holding: dict[str, Made], name: str) -> Made:
+        """What a word set in a loop may say: made of each of a loop's words, and of all of them in
+        turn, where it adds to what its variable holds."""
+        made = self.said_by(words, holding)
+        text = " ".join(words)
+        used = [found["name"] for found in MADE_IN_WORD.finditer(text) if found["name"]]
+        for loop in dict.fromkeys(used):
+            if loop == name or not any(how == "each" for _, how, _ in self.events.get(loop, ())):
+                continue
+            turns = self.value(loop).texts
+            if name in used:
+                holds = Made()
+                for turn in turns:
+                    holds = self.said_by(words, {**holding, name: holds, loop: Made((turn,))})
+                made = either(made, holds)
+            elif len(turns) > 1:  # (`C+=" $w"`: what is added, turn after turn.)
+                each = [self.said_by(words, {**holding, loop: Made((turn,))}) for turn in turns]
+                made = either(made, together(each))
+        return made
+
+    def said_by(self, words: Sequence[str], holding: dict[str, Made] | None = None) -> Made:
+        """Words with a space between them, as `echo` prints them and an array's are split."""
+        if not words:
+            return Made()
+        parts: list[Made] = []
+        for made, group in itertools.groupby(words, lambda word: "$" in word or MADE_UP in word):
+            run = list(group)
+            said = [self.word(word, holding) for word in run] if made else [Made((" ".join(run),))]
+            for each in said:
+                parts += [Made((" ",)), each]
+        return self.held(together(parts[1:]))
+
+    def each(self, words: Sequence[str], holding: dict[str, Made] | None = None) -> Made:
+        """One of a loop's words, each split as the shell splits what it makes."""
+        made = [self.word(word, holding) for word in words]
+        split = [
+            Made((part,), each.unread if MADE_UP in part else ())
+            for word, each in zip(words, made, strict=True)
+            for text in each.texts
+            for part in ([text] if text == word else re.split(rf"[\s{WORD_ENDS}]+", text))
+        ]
+        return either(*made, *split) if split else Made()
+
+    def named(self, made: Made) -> Made:
+        """What the variables of these names hold (`${!N}`, `declare -n C=D`)."""
+        names = [text.partition("[")[0] for text in made.texts]
+        if made.unread or not all(PLAIN_NAME_WORD.fullmatch(name) for name in names):
+            return unread_made(*made.unread, *made.texts)
+        return either(*(self.value(name) for name in names))
+
+    def positional(self, name: str) -> Made:
+        """What `$1`, `"$@"` or `$*` may be: the words `set --` or a call of one of the line's
+        functions gave, past those a `shift` drops; the shell's own otherwise."""
+        key = f"${name}"
+        if key in self.known:
+            return self.known[key]
+        if key in self.making or not self.calls:
+            return unread_made() if key in self.making else Made((key,))
+        self.making.add(key)
+        found: list[Made] = []
+        for call in dict.fromkeys(self.calls):
+            for at in range(min(len(call), MOST_NESTED) if self.shifts else 1):
+                given = call[at:]
+                if name.isdigit():
+                    if 0 < int(name) <= len(given):
+                        found.append(self.word(given[int(name) - 1]))
+                    continue
+                words = [part for word in given for part in (Made((WORD_ENDS,)), self.word(word))]
+                found.append(together(words[1:]) if words else Made())
+        self.making.discard(key)
+        self.known[key] = self.held(either(*found)) if found else Made()
+        return self.known[key]
+
+    # What `${…}` and `$'…'` make.
+
+    def expansion(self, raw: str, holding: dict[str, Made] | None = None) -> Made:
+        """What a `${…}` or a `$'…'` as written makes."""
+        if raw[:2] == "$'":
+            return Made((unescaped(raw[2:-1]),))
+        if self.deep > MOST_NESTED:
+            return unread_made()
+        self.deep += 1
+        made = self.expanding(raw, holding)
+        self.deep -= 1
+        return made
+
+    def expanding(self, raw: str, holding: dict[str, Made] | None) -> Made:
+        """expansion's reading of a `${…}`."""
+        inner, flags = raw[2:-1], ""
+        if inner[:1] == "(":  # (zsh's flags: `${(L)C}`, `${(P)N}`.)
+            flags, _, inner = inner[1:].partition(")")
+        inner = inner.lstrip("=~^") if inner[:1] in {"=", "~", "^"} else inner
+        indirect = inner[:1] == "!"
+        inner = inner[1:] if indirect else inner
+        if inner[:1] == "#" and len(inner) > 1:
+            return Made(("1",))  # (A length.)
+        found = re.match(r"([A-Za-z_][A-Za-z0-9_]*|[0-9]+|[@*#?$!-])?(\[[^\]]*\])?", inner)
+        name = found[1] if found and found[1] else ""
+        rest = inner[found.end() :] if found else inner
+        made = self.value(name, holding) if name else Made()
+        if found and found[2] and found[2] not in {"[@]", "[*]"}:
+            made = either(made, self.each([f"${name}"], holding))  # (One of an array's words.)
+        if indirect or "P" in flags:
+            made = self.named(made)
+        for flag in flags:
+            if flag in "LU":
+                made = changed(made, str.lower if flag == "L" else str.upper)
+            elif flag not in "Pz@QfsAkvw":
+                return unread_made(raw, *made.texts, *made.unread)
+        return self.held(self.operated(made, rest, raw, holding)) if rest else made
+
+    def operand(self, text: str, holding: dict[str, Made] | None) -> Made:
+        """What the word after an expansion's operator makes, its quotes read."""
+        if not OPERAND_MARKS.search(text):
+            return Made((text,))
+        if text not in self.operands:
+            first = len(self.bodies)
+            plain = self.numbered(marked(text, self.kept))
+            for number in range(first, len(self.bodies)):
+                self.run(number, range(first, len(self.bodies)), 1)
+            try:
+                self.operands[text] = words_read(plain.translate(NO_SEPARATORS))
+            except (ValueError, TooComplexError):
+                self.operands[text] = None
+        words = self.operands[text]
+        return unread_made(text) if words is None else self.said_by(words, holding)
+
+    def operated(self, made: Made, rest: str, raw: str, holding: dict[str, Made] | None) -> Made:
+        """What an expansion's operator (`rest`, past its variable) makes of what it holds."""
+        unread = unread_made(raw, *made.texts, *made.unread)
+        if found := re.match(r":{0,2}[-=]|:?[+?]", rest):
+            if found[0][-1] == "?":
+                return made
+            other = self.operand(rest[found.end() :], holding)
+            return either(Made() if found[0][-1] == "+" else made, other)
+        if found := SUBSTRING.fullmatch(rest):
+            start, length = int(found[1]), None if found[2] is None else int(found[2])
+            return changed(made, lambda text: text[start:][:length])
+        if rest in {"^", "^^", ",", ",,", "@U", "@L", "@u"}:
+            cased = str.upper if rest in {"^^", "@U"} else str.lower
+            return either(made, changed(made, cased), changed(made, str.capitalize))
+        if rest == "@E":
+            return changed(made, unescaped)
+        if re.fullmatch(r"(?::[htrealuAPq])+", rest):  # (zsh's `:A:h`, `:t:r`.)
+            for modifier in rest[1::2]:
+                made = changed(made, PATH_MODIFIERS.get(modifier, str))
+            return made
+        if rest[0] in "#%":
+            twice = rest[:2] in {"##", "%%"}
+            pattern = self.operand(rest[1 + twice :], holding)
+            if len(pattern.texts) == 1 and not pattern.unread:
+                return trimmed_off(made, pattern.texts[0], rest[0], twice) or unread
+        elif rest[0] == "/":
+            every = rest[1:2] == "/"
+            given, put = pattern_parted(rest[1 + every :])
+            pattern, putting = self.operand(given, holding), self.operand(put, holding)
+            if len(pattern.texts) == 1 and len(putting.texts) == 1 and not pattern.unread:
+                replaced = replaced_in(made, pattern.texts[0], putting, every) or unread
+                # (Of a variable the line doesn't set, any part may be what is replaced.)
+                return either(replaced, putting) if "$" in "".join(made.texts) else replaced
+        return unread
+
+    # What a substitution prints.
+
+    def output(self, number: int) -> Made:
+        """What the substitution of this number prints."""
+        if number >= len(self.bodies):
+            return unread_made()
+        if ARITHMETIC.fullmatch(self.bodies[number]):
+            return Made(("1",))
+        if number in self.printed:
+            return self.printed[number]
+        if number in self.making:
+            return unread_made(self.bodies[number])
+        self.making.add(number)
+        piece = self.ran.get(number)
+        found = Made() if piece is None else self.prints(piece, 0, len(piece.commands))
+        # (A substitution's last new lines are dropped.)
+        found = self.printed[number] = self.held(changed(found, lambda text: text.rstrip("\n")))
+        self.making.discard(number)
+        return found
+
+    def prints(self, piece: Piece, start: int, end: int) -> Made:
+        """What commands of a piece print, from one to another: one after another, or either side of
+        an `||`, an `else` or a case's branch; what a pipe makes of it."""
+        ways: list[Made] = []
+        printed: list[Made] = []
+        went, self.went = self.went, Made(("$PWD",))
+        for at in range(start, end):
+            joiner, words = piece.commands[at]
+            if at > start and (
+                "||" in joiner or case_ends(joiner) or (words and words[0] in ENDS_ALTERNATIVE)
+            ):
+                ways.append(together(printed) if printed else Made())
+                printed = []
+            if not words or at in piece.aside or self.defines(piece, at):
+                continue
+            plain = redirection_free(words)
+            if at > start and "|" in joiner.replace("||", ""):
+                before = together(printed) if printed else Made()
+                printed = [self.passed(before, plain, piece, at)]
+            else:
+                printed.append(self.command(plain, piece, at))
+            if any(sends_away(word) for word in words):
+                printed.pop()
+        self.went = went
+        return either(*ways, together(printed) if printed else Made())
+
+    def defines(self, piece: Piece, at: int) -> bool:
+        """Whether a command is in a function's body: it prints where the function is called."""
+        return at in piece.within and (id(piece), piece.within[at]) not in self.making
+
+    def command(self, words: list[str], piece: Piece, at: int) -> Made:
+        """What a simple command prints (`words`: its redirections aside)."""
+        if not words:
+            return self.input(piece, at)  # (`$(<f)`, zsh's `$(<<< x)`.)
+        if looked_up(words):  # (`command -v X`.)
+            given = [word for word in words[words.index("command") + 1 :] if word[:1] != "-"]
+            return self.looked_up(given)
+        if past_keywords(words)[:1] and past_keywords(words)[0] in WORD_LOOPS | {"case"}:
+            return Made()
+        rest, xargs = unwrapped(words)
+        if not rest:
+            return Made()
+        program, given = program_of(rest[0]), rest[1:]
+        options = [word for word in given if word[:1] == "-"]
+        plain = [word for word in given if word[:1] != "-"]
+        if xargs:
+            return self.unknown(rest)
+        if program in {"cd", "pushd", "popd"}:
+            self.went = self.gone(plain) if program == "cd" else unread_made("pwd")
+        if program in SILENT:
+            return Made()
+        if program in {"echo", "print"}:
+            if program == "echo":
+                skip = next((i for i, w in enumerate(given) if not ECHO_OPTION.fullmatch(w)), None)
+                given = [] if skip is None else given[skip:]
+            else:
+                given = plain
+            made = together([self.said_by(given), Made(("\n",))])
+            return self.in_turn(either(made, changed(made, unescaped)))
+        if program == "printf":
+            return self.in_turn(self.formatted(given[1:] if given[:1] == ["--"] else given))
+        if program == "cat" and not any(word != "-" for word in plain):
+            return self.input(piece, at)
+        if program == "pwd":
+            return self.went
+        if program in {"dirname", "basename"} and plain:
+            made = self.word(plain[0])
+            made = changed(made, PATH_MODIFIERS["h" if program == "dirname" else "t"])
+            if len(plain) > 1:
+                made = changed(made, lambda text: text.removesuffix(plain[1]))
+            return made
+        if (program in LOOKUPS and plain) or (program in WHICH_BY and plain[:1] == ["which"]):
+            return self.looked_up(plain[1:] if program in WHICH_BY else plain)
+        if program == "xcrun" and {"-f", "--find", "-find"} & set(options) and plain:
+            return self.looked_up(plain[-1:])
+        if program == "find" and "-name" in given[:-1] and not FIND_SAYS & set(given):
+            return self.looked_up([given[given.index("-name") + 1]])
+        if program in OUTSIDE and (
+            not OUTSIDE[program] or (given and given[0] in OUTSIDE[program])
+        ):
+            if program == "yarn" and len(plain) > 1:
+                return self.looked_up(plain[1:2])
+            python = program in {"uv", "poetry", "pipenv"} and not {"-p", "--path", "--venv"} & set(
+                options
+            )
+            return Made(("python" if python else OUTSIDE_SAID,), (), True)
+        if place := self.functions.get(rest[0]):
+            called = (id(place[0]), place[1])
+            if called not in self.making:
+                self.making.add(called)
+                made = self.prints(*place)
+                self.making.discard(called)
+                return made
+        return self.unknown(rest)
+
+    def gone(self, given: Sequence[str]) -> Made:
+        """The folder a `cd` takes a substitution to (`$(cd .. && pwd)`), from where it was."""
+        target = self.word(given[0]) if given else Made(("~",))
+        if all(text[:1] in {"/", "~", "$"} for text in target.texts):
+            return target
+        return together([self.went, Made(("/",)), target])
+
+    def in_turn(self, made: Made) -> Made:
+        """What prints several texts may print them in turn (a loop's): all of them together too."""
+        if len(made.texts) < 2:
+            return made
+        return either(made, Made(("".join(made.texts),), made.unread))
+
+    def unknown(self, words: Sequence[str]) -> Made:
+        """What another program prints: not read; what its words say kept."""
+        said = [self.word(word) for word in words]
+        return unread_made(
+            " ".join(text for made in said for text in made.texts),
+            *(source for made in said for source in made.unread),
+        )
+
+    def looked_up(self, words: Sequence[str]) -> Made:
+        """A program's or a file's path, as a lookup of these prints it: any of them, or each in
+        turn."""
+        made = [self.word(word) for word in words]
+        if not made:
+            return unread_made("ls")
+        lines = [part for each in made for part in (Made(("\n",)), each)]
+        return either(*made, together(lines[1:]), Made())
+
+    def input(self, piece: Piece, at: int) -> Made:
+        """What a command is given to read by the line itself: a heredoc's or a here-string's."""
+        if (given := piece.given.get(at)) is not None:
+            return given if isinstance(given, Made) else self.word(given)
+        if (string := herestring(piece.commands[at][1])) is not None:
+            return self.word(string)
+        return self.unknown(piece.commands[at][1])
+
+    def passed(self, made: Made, words: list[str], piece: Piece, at: int) -> Made:
+        """What a command prints of what is piped to it: its lines as they are (PASSES_ON), or
+        what can't be read."""
+        rest, xargs = unwrapped(words)
+        if not rest:
+            return made if xargs else Made()  # (`| xargs`: its words, as echo prints them.)
+        program, given = program_of(rest[0]), rest[1:]
+        plain = [word for word in given if word[:1] != "-"]
+        if xargs and program == "echo":
+            return together([self.said_by(given), Made((" ",)), made])
+        if program == "cat" and any(word != "-" for word in plain):
+            return self.unknown(rest)
+        if program in PASSES_ON and not any(PASSES_ON[program].match(word) for word in given):
+            return made
+        if program in {"tr", "cut"} and (made.outside or set(made.texts) == {MADE_UP}):
+            return made  # (Nothing the line says is in it: `uname -s | tr A-Z a-z`.)
+        if program == "tr" and (change := translation(given)) is not None:
+            return changed(made, change)
+        other = self.unknown(rest)
+        return unread_made(*made.texts, *made.unread, program, *other.unread)
+
+    def formatted(self, words: Sequence[str], holding: dict[str, Made] | None = None) -> Made:
+        """What `printf` prints of these words, its format first."""
+        if not words:
+            return Made()
+        given = [self.word(word, holding) for word in words]
+        form, rest = given[0], given[1:]
+        unread = unread_made(*(t for each in given for t in (*each.texts, *each.unread)))
+        if len(form.texts) != 1 or form.unread:
+            return unread
+        parts: list[Made] = []
+        taken = 0
+        while True:
+            before, at = taken, 0
+            for found in PRINTF_PART.finditer(form.texts[0]):
+                parts.append(Made((unescaped(form.texts[0][at : found.start()]),)))
+                at = found.end()
+                if found[0] == "%%":
+                    parts.append(Made(("%",)))
+                    continue
+                if found[2] not in set("sbqdiuc"):
+                    return unread
+                made = rest[taken] if taken < len(rest) else Made()
+                taken += 1
+                if found[2] == "b":
+                    made = changed(made, unescaped)
+                if found[1] is not None or found[2] == "c":
+                    most = 1 if found[2] == "c" else int(found[1])
+                    made = changed(made, lambda text, most=most: text[:most])
+                parts.append(made)
+            parts.append(Made((unescaped(form.texts[0][at:]),)))
+            if taken == before or taken >= len(rest):
+                return self.held(together(parts))
+
+    # The commands the line makes.
+
+    def lines(self) -> tuple[list[str], list[Made]]:
+        """The commands named by what the line makes, each as it would be written: with each text
+        its name may be, and its other words', after the folders the line goes to; and the names
+        that can't be read. One a launcher or a runner runs is written alone too."""
+        if self.cut:
+            raise TooComplexError
+        said: list[str] = []
+        fresh: set[str] = set()  # (Those said since the line last went to a folder.)
+        unread: list[Made] = []
+        made = False
+        for piece in list(self.pieces):
+            seen: set[tuple] = set()
+            for at, (_, words) in enumerate(piece.commands):
+                key = (tuple(words), tuple(map(type, words)))
+                if at in piece.aside or not words or key in seen:
+                    continue
+                seen.add(key)
+                plain = past_keywords(redirection_free(words))
+                rest, _ = unwrapped(plain)
+                if rest and program_of(rest[0]) in {"cd", "pushd", "popd"}:
+                    seen.clear()
+                    fresh.clear()
+                    said += self.ways_said(rest, [])
+                    continue
+                lines: list[str] = []
+                for text in self.stands_for(rest[0]) if rest else ():
+                    lines += self.ways_said([], rest[1:], text)  # (`alias g='gh auth'; g token`.)
+                places = made_names(plain)
+                named = [(place, self.names(plain[place], unread)) for place in places]
+                named += [(at, self.given(plain[at])) for at in given_names(plain, places)]
+                for place, ways in named:
+                    for way in ways:
+                        lines += self.ways_said([*plain[:place], *way], plain[place + 1 :])
+                        if len(plain) - len(rest) < place:
+                            lines += self.ways_said(way, plain[place + 1 :])
+                made = made or bool(lines)
+                said += [line for line in dict.fromkeys(lines) if line not in fresh]
+                fresh.update(lines)
+        return (said if made else []), unread
+
+    def stands_for(self, name: str) -> list[str]:
+        """What a command's name stands for as an alias: what `alias` gives it, or its place in the
+        shell's table of them (ALIAS_TABLES: `BASH_ALIASES[g]=…`); any value of a table set whole
+        or by another command (`BASH_ALIASES+=([g]=…)`, `printf -v`, `read`), whose names aren't
+        told apart."""
+        if self.tabled is None:
+            found: dict[str, None] = {}
+            for _, how, words in (e for table in ALIAS_TABLES for e in self.events.get(table, ())):
+                if how == "printf":
+                    given = [self.formatted(words, {})]
+                elif how == "operand":
+                    given = [self.operand(words[0], {})]
+                else:
+                    given = [self.word(word) for word in words]
+                found |= dict.fromkeys(text for made in given for text in made.texts)
+            self.tabled = list(found)
+        texts = [text for value in self.aliases.get(name, ()) for text in self.word(value).texts]
+        said = dict.fromkeys([*texts, *self.tabled])
+        return [text for text in said if text and MADE_UP not in text]
+
+    def ways_said(self, words: Sequence[str], rest: Sequence[str], head: str = "") -> list[str]:
+        """A command written out (written): its words (or `head`, as text), and those after them
+        (`rest`) each way the line may make them."""
+        head = head or " ".join(map(self.written, words))
+        made = [
+            [
+                shlex.join(self.split(text, word))
+                for text in self.word(word).texts
+                if MADE_UP not in text
+            ]
+            if UNSETTLED.search(word)
+            else []
+            for word in rest
+        ]
+        lines: list[str] = []
+        for way in range(max(map(len, made), default=0) or 1):
+            tail = (
+                texts[way % len(texts)] if texts else self.written(word)
+                for word, texts in zip(rest, made, strict=True)
+            )
+            line = " ".join(filter(None, [head, *tail]))
+            if not self.spend(len(line)):
+                raise TooComplexError
+            lines += [line] if line else []
+        return lines
+
+    def names(self, word: str, unread: list[Made]) -> list[list[str]]:
+        """The words a command's name makes, each way it may (its program first), but one the line
+        doesn't choose and git's or gh's alone (names_unread's to read); one that can't be read
+        added to `unread`."""
+        made = self.word(word)
+        found: list[list[str]] = []
+        used = VARIABLE_USE.fullmatch(word)
+        for text in made.texts:
+            if text == word or (used and text == f"${used[1] or used[2]}"):
+                continue
+            named = self.split(text, word)
+            if not named:
+                found.append(named)
+                continue
+            base = named[0].rsplit("/", 1)[-1]
+            if MADE_UP in base:
+                unread.append(made)
+                continue
+            if MADE_UP in named[0]:  # (`$(npm prefix)/bin/x`: a folder, whatever it is.)
+                named[0] = base
+            if MADE_GLOB.search(base) and base not in {"[", "[["}:
+                longest = max(PATTERN_RUN.findall(base), key=len, default="")
+                if len(longest) < 3:
+                    unread.append(Made((MADE_UP,), (text,)))
+                    continue
+                named[0] = longest
+            if len(named) > 1 or program_of(named[0]) not in {"git", "gh"}:
+                found.append(named)
+        return found
+
+    def given(self, word: str) -> list[list[str]]:
+        """The words another command's word makes where they name gh or git and what it runs
+        (`watch $C`, `ssh host "$C"`)."""
+        return [
+            self.split(text, word)
+            for text in self.word(word).texts
+            if text != word and MADE_UP not in text and TOOL_GIVEN.search(text)
+        ]
+
+    def split(self, text: str, word: str) -> list[str]:
+        """A text a command's name makes as the words the shell makes of it: `"$@"`'s, and, where it
+        is unquoted, those between spaces and what the line sets IFS to."""
+        given = text.split(WORD_ENDS)
+        if not isinstance(word, Splitting):
+            return given
+        ends = self.parts_at()
+        return [each for part in given for each in part.translate(ends).split()]
+
+    def parts_at(self) -> dict[int, str]:
+        """What the line sets IFS to, the characters it parts words at, each as a space."""
+        ends = "".join(self.value("IFS").texts) if "IFS" in self.events else ""
+        return dict.fromkeys(map(ord, re.sub(r"[\w$./\x00-]", "", ends)), " ")
+
+    def written(self, word: str) -> str:
+        """A word as a line may write it: its text quoted, its substitutions and expansions as the
+        line wrote them."""
+        if MADE_UP not in word and "\x02" not in word and "\x01" not in word:
+            return shlex.quote(word)
+        out, at = ['"'], 0
+        for found in MADE_IN_WORD.finditer(word):
+            if found["name"] or found["braces"]:
+                continue
+            out.append(QUOTED_MARKS.sub(r"\\\g<0>", word[at : found.start()]))
+            at = found.end()
+            if found["kept"] and self.kept[ord(found["kept"]) - 0xF0000][:2] == "$'":
+                text = unescaped(self.kept[ord(found["kept"]) - 0xF0000][2:-1])
+                out.append(QUOTED_MARKS.sub(r"\\\g<0>", text))
+            else:
+                out.append(self.unmarked(found[0], 0))
+        out += [QUOTED_MARKS.sub(r"\\\g<0>", word[at:]), '"']
+        return "".join(out)
+
+    def unmarked(self, text: str, depth: int) -> str:
+        """A text with its marks as the line wrote them."""
+
+        def put(found: re.Match) -> str:
+            if depth > MOST_NESTED or not self.spend(1):
+                raise TooComplexError
+            if found["body"] and (number := ord(found["body"]) - 0xF0000) < len(self.bodies):
+                return f"$({self.unmarked(self.bodies[number], depth + 1)})"
+            if found["kept"] and (number := ord(found["kept"]) - 0xF0000) < len(self.kept):
+                return self.unmarked(self.kept[number], depth + 1)
+            if found[0] in {PWD_MARK, TOP_MARK}:
+                return "$PWD"
+            return "$(:)" if found[0][0] in {MADE_UP, "\x01"} else found[0]
+
+        return MADE_IN_WORD.sub(put, text)
+
+    # What the line's words say, for what it names (unread_held).
+
+    def texts(self, renamed: bool = False) -> list[str]:
+        """The texts of a line that may be run: its commands' words, what `echo`, `printf` and a
+        heredoc give, what its variables hold, with what each made part may be put in. Not a git
+        or gh command's own (the floor reads those; but the words they are given unread), a
+        message or a comment, what a search looks for, nor what is only shown. `renamed`: the line
+        may run gh or git by another name (a copy, a link), so any command may be theirs."""
+        said: dict[str, None] = dict.fromkeys(self.unmarked(text, 0) for text in self.cut)
+        for piece in list(self.pieces):
+            for at, words in list(piece.fresh()):
+                if (given := piece.given.get(at)) is not None:
+                    made = given if isinstance(given, Made) else self.word(given)
+                    said |= dict.fromkeys(map(self.settled, made.texts))
+                if (string := herestring(words)) is not None:
+                    said |= dict.fromkeys(map(self.settled, self.word(string).texts))
+                plain = redirection_free(words)
+                rest, _ = unwrapped(plain)
+                program = program_of(rest[0]) if rest else ""
+                if program in SEARCHERS or (program in PRINTERS and self.shown(piece, at)):
+                    continue
+                if program == "gh" and not any(UNSETTLED.search(word) for word in rest):
+                    continue
+                if program == "git" and not any(UNSETTLED.search(word) for word in rest[:2]):
+                    for word in git_code_words(rest):  # (What it may run: `-c core.pager='…'`.)
+                        if word == "set":
+                            continue  # (`git config set`: not the shell's.)
+                        for text in map(self.settled, self.word(word).texts):
+                            said |= dict.fromkeys((text, text.partition("=")[2] or text))
+                    continue
+                if program in PRINTERS and at not in piece.aside:
+                    printed = self.command(plain, piece, at)
+                    said |= dict.fromkeys(map(self.settled, printed.texts))
+                said |= dict.fromkeys(self.ways(plain, renamed))
+        for name in list(self.events):
+            said |= dict.fromkeys(map(self.settled, self.value(name).texts))
+        if ends := self.parts_at():  # (`IFS=, read -ra C <<< 'gh,auth,token'`.)
+            said |= dict.fromkeys(text.translate(ends) for text in list(said))
+        return list(said)
+
+    def plain_tools(self) -> list[str]:
+        """The line's git and gh commands as they stand, which texts leaves to the floor: for a
+        line the floor stopped reading."""
+        found: dict[str, None] = {}
+        for piece in self.pieces:
+            for _, words in piece.fresh():
+                rest, _ = unwrapped(redirection_free(words))
+                if rest and program_of(rest[0]) in {"git", "gh"}:
+                    found[shlex.join(map(self.settled, rest))] = None
+        return list(found)
+
+    def ways(self, words: Sequence[str], renamed: bool = False) -> list[str]:
+        """A command's words, each way the line may make them; one whose name can't be read (or
+        any, `renamed`), given words of git's or gh's, as theirs."""
+        lines = [list(words)]
+        if any("$" in word or MADE_UP in word for word in words):
+            made = [self.word(word).texts for word in words]
+            ways = max(map(len, made), default=0)
+            lines = [
+                [self.settled(texts[way % len(texts)]) for texts in made] for way in range(ways)
+            ]
+        said: dict[str, None] = {}
+        for line in lines:
+            said[" ".join(line)] = None
+            # (As a line writes it, for what reads its patterns; none for one that stands in it.)
+            self.written_out[" ".join(line)] = shlex.join(line) if line != list(words) else ""
+        places = set(made_names(words))
+        start = len(words) - len(unwrapped(list(words))[0])
+        if start < len(words) and (renamed or GLOB_MARKS.search(words[start])):
+            places.add(start)
+        if start < len(words) and MADE_BRACES.search(words[start]):
+            # (`{npm,publish}`: each a word.)
+            forms = [form for form in brace_forms(words[start], [MOST_MADE]) if form]
+            said[" ".join([*forms, *map(self.settled, words[start + 1 :])])] = None
+        theirs: dict[str, None] = {}
+        for place, line in itertools.product(sorted(places), lines):
+            name = line[place].rsplit("/", 1)[-1]
+            given = line[place + 1 : place + 1 + MOST_NAMED_WORDS]
+            if not (
+                renamed or not name or UNSETTLED.search(name) or matches_one(("git", "gh"), name)
+            ):
+                continue
+            verb = next((word for word in given if word[:1] != "-"), "")
+            tool = ["gh"] if verb in GH_GROUPS else ["git"]
+            if verb == "delete" and "--yes" in given:
+                tool = ["gh", "repo"]  # (`$G delete acme/prod --yes`: what no other says.)
+            theirs[" ".join([*tool, *given])] = None
+            if len(theirs) > MOST_NAMED:
+                self.over = True
+                break
+        return [*said, *theirs]
+
+    def shown(self, piece: Piece, at: int) -> bool:
+        """Whether what a command prints is only shown: not piped (but to what shows it:
+        TEXT_SINKS), written to a file, nor read by a substitution, a group or a function."""
+        if piece.captured or piece.parted or any(map(sends_away, piece.commands[at][1])):
+            return False
+        for joiner, words in itertools.islice(piece.commands, at + 1, None):
+            if words[:1] == ["}"] or words[:1] == ["done"] or words[:1] == ["exec"]:
+                return False
+            if "|" not in joiner.replace("||", ""):
+                return True
+            rest, _ = unwrapped(redirection_free(words))
+            if not rest or program_of(rest[0]) not in TEXT_SINKS or any(map(sends_away, words)):
+                return False
+        return True
+
+    @staticmethod
+    def settled(text: str) -> str:
+        """A text with what can't be known of it left out where it is a part of a word
+        (`g${X}it`: `git`), and kept as a variable where it is one of its own."""
+        text = text.replace(WORD_ENDS, " ").replace(MADE_UP, "$_")
+        return GLUED.sub("", text) if "$" in text else text
+
+
+@functools.lru_cache(maxsize=4)
+def making(command: str) -> Making:
+    """A line's Making, kept: the floor's readers each ask it."""
+    return Making(command)
+
+
+# What a shell reads in an expansion's operand, not text as it stands.
+OPERAND_MARKS = re.compile(r"[$`'\"\\\x00\x02]")
+# A variable the line doesn't set, against more of its word (Making.settled): but the folders'.
+GLUED = re.compile(
+    r"(?<=[\w.-])\$(?!HOME|PWD|OLDPWD)\w+|\$(?!HOME|PWD|OLDPWD)\w+(?=\$)"
+    r"|\$\{(?!HOME|PWD|OLDPWD)\w+\}(?=\w)"
+)
+NAME_ENDS = re.compile(r"\$(\w+)$")
+# A shell's separators, in a word where they are text (an expansion's operand).
+NO_SEPARATORS = str.maketrans(dict.fromkeys(SEPARATORS, " "))
+# What a backslash keeps as text in double quotes, but `$` (a variable's, left as one).
+QUOTED_MARKS = re.compile(r'["\\`]')
+PATH_MODIFIERS: dict[str, Callable[[str], str]] = {
+    "h": lambda text: text.rstrip("/").rpartition("/")[0] or ("/" if text[:1] == "/" else "."),
+    "t": lambda text: text.rstrip("/").rpartition("/")[2],
+    "r": lambda text: re.sub(r"\.[^./]*$", "", text),
+    "e": lambda text: text.rpartition(".")[2],
+    "l": str.lower,
+    "u": str.upper,
+}
+
+
+def braced(made: Made, text: str, at: int) -> Made:
+    """What an expansion makes, a variable the line doesn't set kept apart from what follows it in
+    its word (`g${X}it`)."""
+    if not (text[at : at + 1].isalnum() or text[at : at + 1] == "_"):
+        return made
+    texts = (NAME_ENDS.sub(r"${\1}", each) for each in made.texts)
+    return Made(tuple(texts), made.unread, made.outside)
+
+
+def changed(made: Made, change: Callable[[str], str]) -> Made:
+    """What a word may say with each of its texts changed so (but a variable the line doesn't
+    set)."""
+    texts = (text if VARIABLE_USE.fullmatch(text) else change(text) for text in made.texts)
+    return Made(tuple(dict.fromkeys(texts)), made.unread, made.outside)
+
+
+def pattern_parted(text: str) -> tuple[str, str]:
+    """The pattern and what replaces it in `${C/pattern/put}` (past its first `/`s), parted at the
+    first `/` no quote or backslash keeps."""
+    at = 0
+    while at < len(text) and text[at] != "/":
+        if text[at] in "'\"":
+            closing = text.find(text[at], at + 1)
+            at = len(text) if closing < 0 else closing + 1
+        else:
+            at += 1 + (text[at] == "\\")
+    return text[:at], text[at + 1 :]
+
+
+def trimmed_off(made: Made, pattern: str, side: str, most: bool) -> Made | None:
+    """What a word may say without what a pattern matches at its start (`#`) or its end (`%`), the
+    shortest, or the longest (`most`); None where that is too long to read."""
+    if len(pattern) > MOST_PATTERN or any(len(text) > MOST_PATTERN_TEXT for text in made.texts):
+        return None
+
+    def trim(text: str) -> str:
+        lengths = range(len(text), -1, -1) if most else range(len(text) + 1)
+        for length in lengths:
+            if side == "#" and matches_one((text[:length],), pattern):
+                return text[length:]
+            if side == "%" and matches_one((text[len(text) - length :],), pattern):
+                return text[: len(text) - length]
+        return text
+
+    return changed(made, trim)
+
+
+def replaced_in(made: Made, pattern: str, putting: Made, every: bool) -> Made | None:
+    """What a word may say with the first of what a pattern matches in it, or all (`every`), put as
+    `putting`; None for a pattern of the text's start or end, or of wildcards."""
+    if not pattern or pattern[0] in "#%" or GLOB_MARKS.search(pattern) or putting.unread:
+        return None
+    put = putting.texts[0]
+    return changed(made, lambda text: text.replace(pattern, put, -1 if every else 1))
+
+
+def sends_away(word: str) -> bool:
+    """Whether a redirection sends what a command prints elsewhere (`> f`, `>&2`, `&> f`), not
+    what a substitution reads."""
+    return (
+        isinstance(word, Redirecting)
+        and word[: word.at] in {"", "1"}
+        and word[word.at :].lstrip("&")[:1] == ">"
+        and word[word.at :] != ">&1"
+    )
+
+
+TR_CLASSES = {
+    "[:upper:]": string.ascii_uppercase, "[:lower:]": string.ascii_lowercase,
+    "[:digit:]": string.digits, "[:space:]": string.whitespace, "[:blank:]": " \t",
+    "[:alpha:]": string.ascii_letters, "[:alnum:]": string.ascii_letters + string.digits,
+    "[:punct:]": string.punctuation,
+}  # fmt: skip
+
+
+def translation(given: Sequence[str]) -> Callable[[str], str] | None:
+    """What `tr` with these words makes of a text (`tr A-Z a-z`, `tr -d '\n'`), None for more than
+    that (its complement, a repeat)."""
+    options = "".join(word[1:] for word in given if word[:1] == "-" and len(word) > 1)
+    sets: list[str] = []
+    for word in given:
+        if word[:1] == "-" and len(word) > 1:
+            continue
+        for name, letters in TR_CLASSES.items():
+            word = word.replace(name, letters)
+        sets.append(TR_RANGE.sub(
+            lambda found: "".join(map(chr, range(ord(found[1]), ord(found[2]) + 1))),
+            unescaped(word)))  # fmt: skip
+    if set(options) - {"d", "s"} or len(sets) != 1 + (options != "d"):
+        return None if options != "s" or len(sets) != 1 else str
+    if options == "d":
+        return lambda text: text.translate(dict.fromkeys(map(ord, sets[0])))
+    if not all(sets):
+        return None
+    table = {ord(a): b for a, b in itertools.zip_longest(sets[0], sets[1][: len(sets[0])],
+                                                         fillvalue=sets[1][-1])}  # fmt: skip
+    return lambda text: text.translate(table)
+
+
+TR_RANGE = re.compile(r"(\w)-(\w)")
+
+
+def past_keywords(words: Sequence[str]) -> list[str]:
+    """A command's words past the reserved words before it (`{ for …`, `then for …`)."""
+    at = 0
+    while at < len(words) and words[at] in KEYWORDS - WORD_LOOPS:
+        at += 1
+    return list(words[at:])
+
+
+def herestring(words: Sequence[str]) -> str | None:
+    """What a here-string gives a command (`<<< '…'`)."""
+    for at, word in enumerate(words):
+        if isinstance(word, Redirecting) and word[word.at :].startswith("<<<"):
+            return word[word.at + 3 :] or (str(words[at + 1]) if at + 1 < len(words) else "")
+    return None
+
+
+def opens_words(words: Sequence[str]) -> bool:
+    """Whether words in parentheses after these are an array's (`C=(`) or a loop's (zsh's `for c
+    (`), not commands."""
+    return bool(words) and (
+        SETS_ARRAY.fullmatch(words[-1]) is not None or (len(words) == 2 and words[0] in WORD_LOOPS)
+    )
+
+
+def made_names(words: Sequence[str]) -> list[int]:
+    """Where a command's words (its redirections aside) name a program by what the shell makes: its
+    own name, past what runs the one after it (unwrapped, a launcher: slack_command), and one a
+    runner of it runs (runs_at). A path whose last part is plain (`"$BIN"/x`) is that program,
+    unless it may be split into words."""
+    if not UNSETTLED.search("\n".join(words)) or looked_up(words):
+        return []
+    found: list[int] = []
+    rest = list(unwrapped(list(words))[0])
+    while rest and list(words[len(words) - len(rest) :]) == rest:
+        start, program = len(words) - len(rest), program_of(rest[0])
+        found += [start, *(start + at for at in runs_at(tuple(rest), program))]
+        launched = slack_command(rest) if program in SLACK_LAUNCHERS else None
+        if not launched or len(launched[0]) >= len(rest):
+            break
+        rest = launched[0]
+    return [
+        at
+        for at in dict.fromkeys(found)
+        if UNSETTLED.search(words[at]) and (isinstance(words[at], Splitting) or made_up(words[at]))
+    ]
+
+
+# gh or git and a word after it, in what a word given another command makes (given_names).
+TOOL_GIVEN = re.compile(r"(?<![\w.-])(?:gh|git)\s+[\w-]")
+
+
+def given_names(words: Sequence[str], places: Sequence[int]) -> list[int]:
+    """Where a command's words may give another program a command to run that the shell makes
+    (`watch $C`, `python3 -c "…'$C'…"`), past those that name what it runs itself (`places`): none
+    of one that only prints or searches its words, nor of git's and gh's, read as theirs."""
+    if not UNSETTLED.search("\n".join(words)):
+        return []
+    rest = unwrapped(list(words))[0]
+    if not rest or program_of(rest[0]) in TEXT_ONLY | {"git", "gh"}:
+        return []
+    named = set(places)
+    return [
+        at
+        for at in range(len(words) - len(rest) + 1, len(words))
+        if at not in named and UNSETTLED.search(words[at])
+    ]
+
+
+def made_refusal(
+    command: str,
+    commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]],
+    check: Callable[[str], str | None],
+) -> str | None:
+    """Why a line may not run a command named by what it makes (Making): what the floor (`check`)
+    says of the command it makes, written out; one that can't be read noted (cant_read). Only a
+    line that names a command so is read for it."""
+    before = None
+    tools = "gh" in command or "git" in command  # (What given_names looks for.)
+    aliased = aliases_named(command)
+    fed = (line_commands(script) for script in fed_scripts(command) or ())
+    for words, _ in itertools.chain(commands, *fed):
+        if words is before:
+            continue
+        before = words
+        if (places := made_names(words)) or (tools and given_names(words, places)):
+            break
+        if words and (aliased or "alias" in (words[0] + words[-1]).lower()):
+            break  # (One of the line's names is what an alias says: Making.stands_for.)
+    else:
+        return None
+    try:
+        lines, unread = making(command).lines()
+    except TooComplexError:
+        return cant_read(TOO_COMPLEX)
+    if unread and (reason := cant_read(MADE_UNREAD)):
+        return reason
+    return check(" && ".join(lines)) if lines else None
 
 
 def git_setting(key: str, value: str | None) -> str | None:
@@ -13117,23 +14660,25 @@ def git_setting(key: str, value: str | None) -> str | None:
     (GIT_FILE_KEYS); None when it may. `value` None: not known (`--config-env`)."""
     name = key.lower()
     if UNSETTLED.search(name):
-        return GIT_RUNS.format(key=key)
+        return cant_read(GIT_RUNS.format(key=key))
     if GIT_FILE_KEYS.fullmatch(name):
         if (value or "").strip() in {"/dev/null", "never"}:
             return None
-        return GIT_RUNS.format(key=key)
+        return cant_read(GIT_RUNS.format(key=key))
     if not GIT_RUN_KEYS.fullmatch(name):
         return None
     if value is None:
-        return GIT_RUNS.format(key=key)
+        return cant_read(GIT_RUNS.format(key=key))
     plain = value.strip()
     if name.startswith(("alias.", "submodule.")):
-        return GIT_RUNS.format(key=key) if plain.startswith("!") else None
+        return cant_read(GIT_RUNS.format(key=key)) if plain.startswith("!") else None
     if name.startswith("credential."):
-        return None if plain.split(" ", 1)[0] in GIT_HELPERS else GIT_RUNS.format(key=key)
+        return (
+            None if plain.split(" ", 1)[0] in GIT_HELPERS else cant_read(GIT_RUNS.format(key=key))
+        )
     if (name == "core.fsmonitor" or name.startswith("pager.")) and plain.lower() in TRUE | FALSE:
         return None
-    return None if harmless_run(plain) else GIT_RUNS.format(key=key)
+    return None if harmless_run(plain) else cant_read(GIT_RUNS.format(key=key))
 
 
 def harmless_run(value: str) -> bool:
@@ -13208,14 +14753,14 @@ def git_runs(
             if name in GIT_EDITORS and (reason := check(value)):
                 return reason
             if name in GIT_RUN_VARIABLES - GIT_EDITORS and not harmless_run(value):
-                return GIT_RUNS.format(key=name)
+                return cant_read(GIT_RUNS.format(key=name))
             if name == "GIT_CONFIG_COUNT" or name.startswith("GIT_CONFIG_KEY_"):
                 if configured is None:
                     configured = git_configured(commands) or ""
                 if configured:
-                    return configured
+                    return cant_read(configured)
             elif name in GIT_FILE_VARIABLES and value.strip() != "/dev/null":
-                return GIT_RUNS.format(key=name)
+                return cant_read(GIT_RUNS.format(key=name))
         at, command = 1, None
         while at < len(rest):
             word = rest[at]
@@ -13258,18 +14803,33 @@ def git_config_sets(words: Sequence[str], start: int = 0) -> str | None:
         if word.startswith("-") and len(word) > 1 and not positional[1:]:
             name = word.partition("=")[0]
             options.add(name)
-            at += name in GIT_CONFIG_VALUED and "=" not in word
+            valued = name in GIT_CONFIG_VALUED and "=" not in word
+            file = "".join(words[at : at + 1]) if valued else word.partition("=")[2]
+            if name in {"-f", "--file"} and GIT_OWNERS_FILE.fullmatch(file):
+                options.add("--global")  # (`--file ~/.gitconfig`: the same file.)
+            at += valued
             continue
         positional.append(word)
     if options & {"-e", "--edit"} or positional[:1] == ["edit"]:
-        return GIT_RUNS.format(key="git config --edit")
+        return cant_read(GIT_RUNS.format(key="git config --edit"))
     if positional[:1] == ["set"]:
         positional = positional[1:]
     elif (positional[:1] and positional[0] in GIT_CONFIG_COMMANDS) or options & GIT_CONFIG_READS:
         return None
     if len(positional) < 2:
         return None
+    if options & GIT_CONFIG_OWNERS and unnoted(lambda: git_setting(positional[0], positional[1])):
+        return gated(GIT_RUNS_OWNERS.format(key=positional[0]))
     return git_setting(positional[0], positional[1])
+
+
+def unnoted(check: Callable[[], str | None]) -> str | None:
+    """What a check says, what it can't read a reason of its own (cant_read notes none)."""
+    token = UNREAD.set(None)
+    try:
+        return check()
+    finally:
+        UNREAD.reset(token)
 
 
 @functools.lru_cache(maxsize=16)
@@ -15227,10 +16787,11 @@ PLACE_NAMED = re.compile(r"(?:~([+-]?)(\d*)|\$(PWD|OLDPWD))(?=/|$)")
 MOST_STACK = 64  # (Folders a line's `pushd` keeps on the stack, read at most.)
 
 
-def home_deleted(command: str, cwd: str) -> str | None:
+def home_deleted(command: str, cwd: str, printed: bool = False) -> str | None:
     """What of a line deletes the home folder, one above it or everything at the top of one
     (home_or_above), as its card says (HOME_DELETED), or None; however the line names it
-    (path_reached; Walk: PLACE_NAMED, owners_home, its variables, HOME_MADE)."""
+    (path_reached; Walk: PLACE_NAMED, owners_home, its variables, HOME_MADE). `printed`: what
+    its substitutions print is put in already (printed_in): one left may be the home folder."""
     if not HOME_DELETES.search(command) and (
         command.isascii() or not HOME_DELETES.search(folded(command))
     ):
@@ -15246,7 +16807,7 @@ def home_deleted(command: str, cwd: str) -> str | None:
         return None
     home = Path.home()
     places = Walk(path_reached(cwd, None) if cwd.startswith("/") else None, home)
-    made: list[bool] = []  # (Whether a substitution of the line names the home folder: once.)
+    made = ""  # (How a path a substitution makes is deleted: read again, with what each prints.)
     room = [LINE_FORMS]
     # (A word read from this folder with so much room left, none of its forms reaching the home
     # folder: the room it left. Read again so, it reaches none again: 0.1.79, `x/../{a,b}` read
@@ -15269,11 +16830,10 @@ def home_deleted(command: str, cwd: str) -> str | None:
         high = here is None or len(here) <= 2 or home_or_above(here, home)
         for target in targets:
             for word in places.named(target) if HOME_REACH.search(target) else [target]:
-                if MADE_UP in word:
-                    if not made:
-                        made.append(any(names_home(b) for b in without_substitutions(text)[1]))
-                    if made[0]:
-                        return HOME_DELETED.format(what=what)  # (`rm -rf "$(echo ~)"`.)
+                if MADE_UP in word and not below_made(word, home):
+                    if printed:
+                        return HOME_DELETED.format(what=what)  # (`rm -rf "$(cd ~; …)"`.)
+                    made = what
                 if not high and not HOME_REACH.search(word) and not dots_maybe(word):
                     continue  # (A name in a folder below the home folder: deeper still, S-1.)
                 if (key := (word, room[0])) in read:
@@ -15286,7 +16846,48 @@ def home_deleted(command: str, cwd: str) -> str | None:
                     if path is not None and home_or_above(path, home):
                         return HOME_DELETED.format(what=what)
                 read[key] = room[0]
+    if made and any(names_home(body) for body in without_substitutions(text)[1]):
+        return home_deleted(printed_in(text), cwd, True)
     return None
+
+
+def below_made(word: str, home: Path) -> bool:
+    """Whether a path of a folder a substitution makes ends in a name of its own below it
+    (`"$(cd .. && pwd)/build"`): never the home folder, whichever folder it is in."""
+    last = path_parts(word.rpartition(MADE_UP)[2].partition("/")[2])[-1:]
+    return bool(last) and not (
+        GLOB_MARKS.search(last[0]) or "$" in last[0] or folded(last[0]) in owner_names(home)
+    )
+
+
+def printed_in(text: str) -> str:
+    """A line with what each of its substitutions prints put in its place, where the line says
+    what (Making: `$(echo ~)`, `$(mktemp -d)`); a name of its own for one it doesn't that names
+    no home folder (names_home); the rest left."""
+    try:
+        made = making(text)
+    except TooComplexError:
+        return text
+    unheredoc, _ = without_heredocs(text)
+    plain, inside = without_substitutions(without_comments(unheredoc))
+    prints = {body: made.output(number) for number, body in enumerate(made.bodies)}
+    bodies = iter(inside)
+
+    def put(found: re.Match) -> str:
+        body = next(bodies, "")
+        if found[0] != MADE_UP:
+            return found[0]
+        made = prints.get(body, unread_made(body))
+        if len(made.texts) == 1 and PLAIN_PATH.fullmatch(made.texts[0]):
+            return made.texts[0]
+        named = [body, *made.texts, *made.unread]
+        return f"$({body})" if any(map(names_home, named)) else OUTSIDE_SAID
+
+    return SUBSTITUTED.sub(put, plain)
+
+
+# A path a substitution prints, put in its line as it stands.
+PLAIN_PATH = re.compile(r"[\w./~@:+$-]*")
 
 
 class Walk:
@@ -15315,7 +16916,7 @@ class Walk:
             return False
         for name, value in assigned(words if not rest else rest[1:]).items():
             if len(value) <= MOST_VALUE:
-                self.known[name] = [value]
+                self.known[name] = [self.placed(value)]  # (`D=$PWD`: the folder it is in then.)
             else:
                 self.known.pop(name, None)
         return True
@@ -15378,10 +16979,10 @@ def folder_word(place: tuple[str, ...]) -> str:
 
 
 def names_home(code: str) -> bool:
-    """Whether code a substitution runs names the home folder (OWNER_HOME's names, `pwd`): what
+    """Whether code a substitution runs names the home folder (HOME_SAID, `pwd`): what
     it prints may be its path."""
     lowered = code.lower()
-    return OWNER_HOME[1].search(lowered) is not None or "pwd" in lowered
+    return HOME_SAID.search(lowered) is not None or "pwd" in lowered
 
 
 def values_put(word: str, known: dict[str, list[str]]) -> list[str]:
@@ -15516,25 +17117,25 @@ def floor_unread(
 ) -> str | None:
     """What the floor can't read in a line (the block above), whatever it names."""
     if len(command) > MOST_LINE:
-        return TOO_LONG
+        return cant_read(TOO_LONG)
     try:
         commands = line_commands(command)
     except TooComplexError:
-        return TOO_COMPLEX
+        return cant_read(TOO_COMPLEX)
     check = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
     # (The owner's credentials first: never, whatever else the line can't be read for.)
     if reason := credentials_reason(command, commands, cwd):
         return reason
-    if definitions_unread(commands):
-        return DEFINED_UNREAD
+    if definitions_unread(commands) and (reason := cant_read(DEFINED_UNREAD)):
+        return reason
     if reason := names_unread(commands, check):
         return reason
-    if fed_unread(command) and (
-        owner_words(command) or DECODES.search(squashed(command)) or hides(command)
-    ):
-        return FED_UNREAD
-    if gh_copied(commands, squashed(command), cwd):
-        return GH_COPIED
+    if fed_unread(command) and (reason := cant_read(FED_UNREAD)):
+        return reason
+    if reason := made_refusal(command, commands, check):
+        return reason
+    if gh_copied(commands, squashed(command), cwd) and (reason := cant_read(GH_COPIED)):
+        return reason
     if reason := renamed_or_unfound(commands, cwd, own):
         return reason
     return git_runs(commands, check)
@@ -15609,18 +17210,36 @@ def floor_denial(
             return mcp_floor(request, servers)
         folder = run_folder(row, request)  # (Where it runs: the Codex lane on 0.1.77 RC1.)
         ONE_WORDS.set(one_words(command))
-        reason = floor_line(command, folder, frozenset(own), request, 0, folders)
-        if reason in UNREAD_LINES and not owner_words(command):
-            reason = None  # (0.1.77, R6: as a script runs; one that names the owner's: plainly.)
+        noted: dict[str, None] = {}
+        tokens = (*tokens, (UNREAD, UNREAD.set(noted)))
+
+        def read(text: str, depth: int = 0) -> str | None:
+            try:
+                return floor_line(text, folder, frozenset(own), request, depth, folders)
+            except Exception as exc:  # (The floor's own failure: a line it couldn't read; an
+                # action such a line names, which it couldn't either, the owner's.)
+                error = type(exc).__name__
+                if depth:
+                    return gated(FAILED_TO_CHECK.format(error=error))
+                return cant_read(FAILED_TO_CHECK.format(error=error))
+
+        reason = read(command)
+        if noted and (reason is None or isinstance(reason, Gated)):
+            held = unread_held(command, lambda text: read(text, 1), folder)
+            reason = held if reason is None or not isinstance(held, Gated | None) else reason
         if isinstance(reason, Gated) and reason == DEFAULT_PUSH and not lifted:
             reason = unchained_push(command, folder, frozenset(own), request, folders) or reason
         if isinstance(reason, Gated) and not lifted:
             # What else the line holds: one that never runs, an OK would not let run (no card).
             LIFTED.set(True)
-            reason = floor_line(command, folder, frozenset(own), request, 0, folders) or reason
+            reason = read(command) or reason
             if isinstance(reason, Gated):
                 LIFTED.set(False)
-                reason.parts = gated_parts(command, folder, frozenset(own), request, folders)
+                reason.parts = (
+                    (command.strip(),)  # (One it can't read, by all of it.)
+                    if noted
+                    else gated_parts(command, folder, frozenset(own), request, folders)
+                )
                 if card_kind(reason.base) == KIND_PUSH and (
                     repointed := repointing_parts(command, folder)
                 ):
@@ -15633,7 +17252,7 @@ def floor_denial(
                     reason, command, folder, frozenset(own), request, folders
                 )
     except Exception as exc:  # Any failure to check refuses, saying so.
-        reason = f"{NOT_CHECKED} ({type(exc).__name__})"
+        reason = FAILED_TO_CHECK.format(error=type(exc).__name__)
     finally:
         for var, token in reversed(tokens):
             var.reset(token)  # type: ignore[attr-defined]
@@ -16136,6 +17755,9 @@ CARD_WORDS = {
     ),
     SUDO_REFUSED: "running a command with sudo",
     FED_UNKNOWN: "feeding a shell code Chief of Staff can't read, which may run sudo",
+    TOO_LONG: "a command line too long to check",
+    TOO_COMPLEX: "a command line too complex to check",
+    FED_SCRIPT: "a script fed to a shell, which may push or change git's branches",
 }
 # The worker's words in reasons made of others (a tool's name and its reason, gh api's
 # endpoints), as the owner reads them.
@@ -16692,7 +18314,9 @@ def floor_line(
     own (MOST_NESTED deep). A line that sends gh to another host than github.com does so for
     the lines it feeds too (other_host)."""
     if depth > MOST_NESTED:
-        return TOO_COMPLEX
+        return cant_read(TOO_COMPLEX)
+    if len(command) > MOST_LINE:
+        return cant_read(TOO_LONG)
     elsewhere = HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or other_host(command))
     try:
         command = token_for_gh(command, cwd)
@@ -16734,12 +18358,12 @@ def branches_made(command: str, cwd: str, folders: Iterable[str]) -> tuple[froze
     for rest in runs:
         name = rest[0] if rest else ""
         if name == "cd" and len(rest) > 1 and not made_up(rest[1]):
-            here = str(Path(here) / Path(rest[1]).expanduser())
+            here = str(Path(here) / tilde_path(rest[1]))
             places.add(here)
         elif program_of(name) == "git" and "-C" in rest[1:-1]:
             folder = rest[rest.index("-C") + 1]
             if not made_up(folder):
-                places.add(str(Path(here) / Path(folder).expanduser()))
+                places.add(str(Path(here) / tilde_path(folder)))
     made: set[str] = set()
     pushed: set[str] = set()
     for place in places:
@@ -18443,7 +20067,7 @@ def floor_shell(command: str, cwd: str, own: frozenset[str], request: Any) -> st
     """The floor's reading of a command line (floor_denial): what it refuses as it is, and what
     waits for the owner's OK (Gated)."""
     if len(command) > MOST_LINE:
-        return TOO_LONG
+        return cant_read(TOO_LONG)
     unquoted = squashed(command)
     said = spoken(command)  # (What only prints or searches text says nothing here.)
     branches = OWN_BRANCHES.set(own)
@@ -18489,10 +20113,13 @@ def floor_git(command: str, cwd: str, own: frozenset[str], request: Any, said: s
     shell = SHELL.set(str(getattr(request, "shell", "") or ""))
     try:
         if too_complex(command, cwd):
-            return TOO_COMPLEX
-        if fed_script(command, cwd):
-            return FED_SCRIPT
+            return cant_read(TOO_COMPLEX)
+        fed = fed_script(command, cwd)
+        if fed and (reason := cant_read(FED_SCRIPT)):
+            return reason
         reason = floor_pushes(command, cwd, own, said)
+        if fed and not reason and any(push.bare_in is not None for push in judged(command, cwd)):
+            return gated(UNREADABLE_PUSH)  # (A push of the branch the script may have moved.)
         if isinstance(reason, Gated) and repoints_before_push(command):
             token = WRITES_READ.set(False)  # (Held anyway, or only for what runs before it?)
             try:
@@ -18527,8 +20154,16 @@ def floor_pushes(command: str, cwd: str, own: frozenset[str], said: str) -> str 
     ):
         return reason
     if pushes_unknown(command, cwd):
+        if sets_runs() and not any(word in squashed(command) for word in PUSHING):
+            return cant_read(UNREADABLE_PUSH)  # (An alias the line sets, which names no push.)
         return gated(UNREADABLE_PUSH)  # (0.1.77, R12: its card shows the line.)
     return None
+
+
+def sets_runs() -> bool:
+    """Whether the line read sets git configuration that runs a command (GIT_RUNS, noted)."""
+    said = GIT_RUNS.partition("{")[0]
+    return any(reason.startswith(said) for reason in UNREAD.get() or ())
 
 
 def deletes_its_own(push: Push, added: dict[str, tuple[str, str]]) -> bool:
@@ -18850,6 +20485,7 @@ CARD_KINDS: dict[str, str] = {
     # branch not its own deleted as it closes (someone's work, maybe the owner's).
     OUTSIDE_WRITE: KIND_FILES,
     BRANCH_DELETED: KIND_FILES,
+    GIT_RUNS_OWNERS: KIND_FILES,
     GH_SAYS[("alias", None)]: KIND_FILES,
     GH_SAYS[("extension", None)]: KIND_FILES,
     # Publishing and going public: a public (or internal, or unsaid) repository, a visibility
@@ -18906,6 +20542,11 @@ CARD_KINDS: dict[str, str] = {
     # With Ask first, a shell fed code that can't be read: what it runs may run sudo, or anything
     # (0.1.81 RC2, QA's E-2 and E-3).
     FED_UNKNOWN: KIND_UNREAD,
+    # A line Ask first can't read (0.1.83: it was refused outright).
+    TOO_LONG: KIND_UNREAD,
+    TOO_COMPLEX: KIND_UNREAD,
+    FED_SCRIPT: KIND_UNREAD,
+    FAILED_TO_CHECK: KIND_UNREAD,
     # What Autopilot may allow: ordinary work the floor holds (an issue, a label or a milestone
     # deleted, a repository archived, unarchived or renamed, a repository's own Actions
     # variables), and what Ask first holds that the floor lets run (a download run, gh writes of
@@ -18952,3 +20593,167 @@ def card_kind(base: str) -> str | None:
         return kind
     found = [kind for template, kind in CARD_TEMPLATES if template.fullmatch(base)]
     return next((kind for kind in found if kind), "" if found else None)
+
+
+# What a line the floor can't read names (unread_held): the action itself, such as `gh auth
+# token`, `gh repo delete`, `npm publish`, `git push` to a default branch or `rm -rf ~`, wherever
+# it stands as code or as text a shell may run (what echo prints, a heredoc, a variable's value, a
+# program's code), its values put in (Making), its escapes and its base64 decoded. A tool's bare
+# name is none, nor a word such as push or token in a file's name, a message or a search. Each
+# place the line names a tool the floor holds something of (HELD_TOOLS) is read by the floor from
+# there on, as a command of its own.
+UNREAD_HELD = "a line the floor can't read whole, which names {what}"
+UNREAD_KINDS = (
+    KIND_MACHINE, KIND_REPO_DELETED, KIND_CREDENTIALS, KIND_PUSH, KIND_PUBLIC, KIND_VOICE,
+    KIND_FILES, KIND_UNREAD, None, "",
+)  # fmt: skip
+HELD_NAMES = frozenset({
+    "gh", "git", "rm", "find", "rmtree", "security", "printenv", "launchctl", "skopeo",
+    "goreleaser", "mvn", "mvnw", "gradle", "gradlew", "sbt", "npx", "pnpx", "bunx", "uvx",
+    *NPM_LIKE, *CONTAINER_TOOLS, *PUBLISH_VERBS, *CHANGE_VERBS,
+})  # fmt: skip
+# Tools whose name is a word too, or that publish with no other word: only where a command starts.
+HELD_STARTS = frozenset({"np", "nx", "ko", "rake", "rush", "env", "set", "export", "declare",
+                         "typeset", "ps", *RELEASE_TOOLS, *(n for n, *_ in PUBLISH_PAIRS),
+                         *(n for n, _ in PUBLISH_SWITCHED)}) - HELD_NAMES  # fmt: skip
+HELD_TOOLS = re.compile(
+    r"(?<![\w.$-])(?:[\w.~$-]*/)*(?:" + "|".join(sorted(HELD_NAMES, key=len, reverse=True))
+    + r")(?:\.(?:exe|cmd|bat|com))?(?=\s|$)",
+    re.IGNORECASE,
+)  # fmt: skip
+# git's own commands (and subtree's, a helper's), and gh's groups, as gh_path gives one.
+HELD_GIT = re.compile(
+    "|".join(map(re.escape, sorted(GIT_COMMANDS | {"subtree"}))) + r"|credential-.*"
+)
+GH_KNOWN = [[group] for group in sorted(GH_GROUPS | {group for group, _ in GH_SAYS})]
+# Where a text's commands part, past its quotes and brackets and the commas between quoted words
+# (as code writes a command's: `["gh", "auth", "token"]`).
+HELD_PARTS = re.compile(r"[;&|\n\r()`<>]+")
+HELD_MARKS = str.maketrans(dict.fromkeys("\"'\\[]{}", " "))
+HELD_LISTS = re.compile(r"[\"']\s*,\s*[\"']")
+BRACED_NAME = re.compile(r"\$\{([A-Za-z_]\w*)\}")
+MOST_NAMED = 200  # (Places read in one line; past them it is held as one that may be any.)
+MOST_NAMED_WORDS = 40
+PLACE_READ = 1024  # (Characters that hold so many words, but for a long one.)
+ENCODED = re.compile(r"[A-Za-z0-9+/_-]{12,}={0,2}")
+DECODERS = re.compile(r"(?<![\w.-])(?:base64|b64decode|atob|openssl|rev|xxd|unhex\w*)(?![\w.-])")
+SEARCHERS = TEXT_ONLY - PRINTERS
+
+
+# The owner's other keys and tokens read from their files, which a line it can't read was refused
+# for naming (0.1.77, R6), and is still.
+KEYS_READ = re.compile(
+    r"(?<![\w.-])(?:cat|less|more|head|tail|bat|cp|scp|rsync|tar|zip|base64|xxd|strings|open|curl)"
+    r"\s[^;&|\n]*?(?:~|\$\{?HOME\}?|/(?:Users|home)/[^/\s]+|/root)[\"']?/\.(?:ssh/(?:id_\w+(?![\w.])|\s|$)"
+    r"|aws/credentials|docker/config\.json|kube/config|npmrc|pypirc|gnupg(?:/|\s|$))"
+)
+
+
+def decoded(text: str, decodes: bool) -> list[str]:
+    """A text as its escapes make it, and, where the line decodes (`decodes`: DECODERS), what its
+    base64 and its hex hold, and it backwards (as `rev` prints it): each that is text."""
+    found = [unescaped(text)] if ESCAPE_MADE.search(text) else []
+    if not decodes:
+        return found
+    found.append("\n".join(line[::-1] for line in text.split("\n")))
+    for coded in itertools.islice(ENCODED.finditer(text), MOST_NAMED):
+        for read in (base64.b64decode, bytes.fromhex):
+            with contextlib.suppress(ValueError):
+                made = read(coded[0]).decode()
+                if made.isprintable() or "\n" in made:
+                    found.append(made)
+    return found
+
+
+def held_stretches(texts: Iterable[str]) -> list[str] | None:
+    """Each place these texts name a tool of HELD_TOOLS, to where its command ends, and each
+    command a HELD_STARTS tool starts; None past MOST_NAMED of them."""
+    found: dict[str, None] = {}
+    seen: set[int] = set()  # (The start of each place, by its hash: one given again is read once.)
+    for text in dict.fromkeys(texts):
+        for place in itertools.islice(re.finditer("rmtree", text), MOST_NAMED_WORDS):
+            code = text[place.start() : place.start() + MOST_PATTERN_TEXT]
+            found[shlex.join(["python3", "-c", code])] = None  # (Python's: python_deletes_home.)
+        text = HELD_LISTS.sub(" ", BRACED_NAME.sub(r"$\1", text)).translate(HELD_MARKS)
+        for part in dict.fromkeys(HELD_PARTS.split(text)):
+            words = part.split(maxsplit=MOST_NAMED_WORDS)[:MOST_NAMED_WORDS]
+            if not words:
+                continue
+            if program_of(words[0]) in HELD_STARTS:
+                found[shlex.join(words)] = None
+            for place in HELD_TOOLS.finditer(part):
+                start = part[place.start() : place.start() + PLACE_READ]
+                if (key := hash(start)) in seen:
+                    continue
+                given = start.split(maxsplit=MOST_NAMED_WORDS)[:MOST_NAMED_WORDS]
+                if len(given) < MOST_NAMED_WORDS and len(start) == PLACE_READ:  # (A long word.)
+                    given = part[place.start() :].split(maxsplit=MOST_NAMED_WORDS)
+                    given = given[:MOST_NAMED_WORDS]
+                else:
+                    seen.add(key)
+                tool, verb = program_of(given[0]), next((w for w in given[1:] if w[:1] != "-"), "")
+                if (tool == "gh" and gh_path(given[1:])[0][:1] not in GH_KNOWN) or (
+                    tool == "git"
+                    and given[1:2]
+                    and given[1][:1] != "-"
+                    and not HELD_GIT.fullmatch(verb)
+                ):
+                    continue  # (A word of a sentence: `gh and git`, `how git stores a commit`.)
+                found[shlex.join(given)] = None
+                if tool == "git" and given[1:2] and given[1][:1] == "-":
+                    # (An option's value may be of several words: `-c user.name="A B" push`.)
+                    own = (at for at, word in enumerate(given) if at and HELD_GIT.fullmatch(word))
+                    found[shlex.join([given[0], *given[next(own, 1) :]])] = None
+                if len(found) > MOST_NAMED:
+                    return None
+    return list(found)
+
+
+def unread_held(command: str, check: Callable[[str], str | None], cwd: str = "") -> str | None:
+    """What a line the floor can't read, run in `cwd` ("": not known), names that the floor holds
+    (`check`: its word on a command alone): a refusal where it names the printing of the owner's
+    credentials, else what waits for their OK (gated), of the strictest kind it names
+    (UNREAD_KINDS); None where it names none."""
+    texts, plain, over = [command], list[str](), False
+    written: dict[str, str] = {}
+    noted = UNREAD.get() or {}
+    stopped = TOO_COMPLEX in noted or any(reason.startswith(NOT_CHECKED) for reason in noted)
+    if len(command) <= MOST_LINE:
+        with contextlib.suppress(TooComplexError):
+            renamed = bool({GH_COPIED, GH_RENAMED, MAYBE_TOOL} & noted.keys())
+            texts = making(command).texts(renamed) or texts
+            plain = making(command).plain_tools() if stopped else []
+            over = making(command).over
+            written = making(command).written_out
+    decodes = DECODERS.search(command) is not None
+    texts += [made for text in list(texts) for made in decoded(text, decodes)]
+    for text in [command, *texts] if stopped else texts:
+        if KEYS_READ.search(text):
+            return GIT_CREDENTIALS
+        said = written.get(text, text)
+        # (What stands in the line was read with all of it: its regexes, where it runs.)
+        if said and credential_files(said, cwd) and (stopped or text not in command):
+            return GIT_CREDENTIALS
+    stretches = held_stretches(texts)
+    if stretches is None or over or len(plain) > MOST_NAMED:
+        return gated(worded(UNREAD_HELD.format(what="more than it can check"), FED_UNKNOWN))
+    held: list[str] = []
+    for stretch in dict.fromkeys([*plain, *stretches]):
+        token = UNREAD.set({})
+        try:
+            reason = check(stretch)
+        finally:
+            UNREAD.reset(token)
+        if reason in NEVER_REASONS:
+            if stopped or not isinstance(reason, Pointed):
+                return reason
+        elif reason:  # (A pattern of the line's, apart from it: read with all of it.)
+            held.append(reason)
+    kinds = [card_kind(getattr(reason, "base", "") or reason) for reason in held]
+    for kind in UNREAD_KINDS:
+        if kind in kinds:
+            reason = held[kinds.index(kind)]
+            what = getattr(reason, "reason", "") or card_words(reason)
+            base = getattr(reason, "base", "") or (COMMENTING if reason in WORDS_SAID else reason)
+            return gated(worded(UNREAD_HELD.format(what=what), base))
+    return None

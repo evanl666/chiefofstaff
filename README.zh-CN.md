@@ -95,7 +95,7 @@ npx chiefofstaff          # 正式使用：先登录 Copilot CLI、Codex CLI 或
 | --- | --- | --- |
 | 在自己的文件夹和 git worktree 里干活；你自己的 checkout 原样不动 | 以你的名义发它起草的 Slack 回复、PR review | 用底线知道的方式打印或交出你的凭据（`gh auth token`、git 的 credential helper、保存凭据的文件和钥匙串条目、打印整个环境）：检查的是命令的文字，因为它以你的身份运行，能读你能读的；用底线看不出的方式喂给 shell 的代码可能运行（见 SECURITY.md 的 *Known limits*） |
 | 跑测试和构建；推送自己的 `chief/…` 分支；开、关 PR 和 issue，改 issue 和它自己的 PR；任务需要时合并任何 PR（仍由你的分支保护规则把关，除非 `--admin` 越过它）；启动、重跑和取消 CI；建私有仓库（包括它的 `main`） | 改不是它开的 PR、批准 PR、以你的身份发评论、回复或 review（卡片上显示它要说的话）、推到不是它建的仓库的 `main`、强推或删除别人的分支、删除仓库或 release、公开发布、以你的身份发布包或镜像、删除你的主文件夹、改安全设置：在卡片上点一次 *Allow once*，或在它的对话里回一句“可以”；以底线能读懂的命令为限（用它看不出的方式喂给 shell 的代码，或者用某些别的写法指向你主文件夹的命令，可能直接运行：见 SECURITY.md 的 *Known limits*） | 拿到你的 Slack token（任何 agent 都拿不到） |
-| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选了 *Ask before changing things*，还有更多事要等你：强推别人的分支、`sudo` 及同类命令、GitHub 写操作、写到自己文件夹之外（认得出哪些写法，见 [SECURITY.md](SECURITY.md#known-limits)；其他写法属于那里写明的已知局限） | 运行底线读不懂、又提到 gh、push、git 配置或凭据的命令行（它会改写成清楚的命令；通过管道交给 shell 的安装脚本照常运行，和运行脚本文件一样；用底线看不出的方式喂给 shell 的代码可能运行：见 SECURITY.md 的 *Known limits*） |
+| 读你允许它读的：你的代码、Slack、你的 agent 已有的工具；不确定就问你，不瞎猜 | 启用它学到的检查或个人简介，或你说过不到三次的习惯；选了 *Ask before changing things*，还有更多事要等你：强推别人的分支、`sudo` 及同类命令、GitHub 写操作、写到自己文件夹之外（认得出哪些写法，见 [SECURITY.md](SECURITY.md#known-limits)；其他写法属于那里写明的已知局限） | 运行写明要打印你的凭据的命令行，底线读不全的也一样（读不全的命令行，如果写明了底线把守的其他操作，比如 `npm publish`，就出一张卡片等你；什么都没写明就照常运行，就像脚本一样；命令行没写明的操作可能运行：见 SECURITY.md 的 *Known limits*） |
 
 除此之外，worker 的运行方式和你自己开的 agent session 一样；想管得更严，在 Settings → General 选 *Ask before changing things*，或打开系统级沙箱。最后一列的底线无论怎么选都成立，在每个 agent 上都一样，以它能读懂的命令为限（见 [Known limits](SECURITY.md#known-limits)）。[SECURITY.md](SECURITY.md) 讲清楚了沙箱、Chief of Staff 和模型各自管住什么。
 

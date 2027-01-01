@@ -151,11 +151,13 @@ agent, goes through them before the worker's mode is looked at.
   reply or review posted as the owner (some forms of it are refused instead), anything public for
   the first time, deleting or rewriting a repository, release, tag or branch that isn't its own, a
   push to `main`/`master` of a repository it didn't create, publishing a package or an image,
-  deleting the home folder, and account and security settings. The known ways of printing or
-  handing on the owner's credentials are refused, with no card. All of it holds as the floor reads
-  a line, a best-effort check on text: a line it can't read is refused where it names what the
-  floor holds, and code fed to a shell in a way it doesn't see, the home folder by other names, or
-  what a script or another program does may run ([Known limits](../SECURITY.md#known-limits)).
+  deleting the home folder, and account and security settings. The known ways of printing or handing
+  on the owner's credentials are refused, with no card. All of it holds as the floor reads a line, a
+  best-effort check on text: a line it can't read (`cant_read` notes why, and the rest is read on)
+  runs where it names nothing the floor holds, and waits on a card, or is refused for a credential,
+  where it does (`unread_held`); and code fed to a shell in a way it doesn't see, the home folder by
+  other names, or what a script or another program does may run
+  ([Known limits](../SECURITY.md#known-limits)).
 - **Ask first** (a setting): risky commands (writes outside its folders, `sudo` and its kin, a
   force push beyond its own, and GitHub writes such as a merge, closing another's PR, issue changes
   or `gh api` writes) ask the owner, in the ways SECURITY.md lists (other ways are

@@ -1031,7 +1031,9 @@ async def test_the_ok_of_a_comments_words_in_the_sessions_folder_holds_as_before
 # (`$PKG install` was refused, the variable maybe "gh extension"), and the two lines the floor
 # can't read that still refused, a push whose branch the line doesn't say and a GraphQL request
 # read from a file or a variable, wait on a card showing the line instead: with Ask first too.
-# A variable's program given git's push or gh's command that waits stays refused.
+# A variable's program given git's push or gh's command that waits was refused, and waits on a card
+# as that command would since 0.1.83 (the owner's decision of Dec 31: a line the floor can't read
+# waits on a card where it names what the floor holds, and runs where it doesn't).
 PACKAGE_RUNS = [
     "$PKG install",
     "$PM add lodash",
@@ -1039,7 +1041,7 @@ PACKAGE_RUNS = [
     "$PIP install -r requirements.txt",
     "$PKG upgrade",
 ]
-NAMED_STILL_REFUSED = [
+NAMED_HELD = [
     "$X push origin main",
     "$G delete acme/api --yes",
     '"$G" repo delete acme/api --yes',
@@ -1057,10 +1059,11 @@ def test_a_package_managers_command_a_variable_names_runs(command, checkout):
     assert floor(command, checkout) is None, command
 
 
-@pytest.mark.parametrize("command", NAMED_STILL_REFUSED)
-def test_a_variables_program_given_gits_push_or_ghs_writes_stays_refused(command, checkout):
+@pytest.mark.parametrize("command", NAMED_HELD)
+def test_a_variables_program_given_gits_push_or_ghs_writes_waits_as_theirs(command, checkout):
     reason = floor(command, checkout)
-    assert reason and not isinstance(reason, policy.Gated), (command, reason)
+    assert isinstance(reason, policy.Gated), (command, reason)
+    assert policy.card_kind(reason.base) in {policy.KIND_PUSH, policy.KIND_REPO_DELETED}, command
 
 
 @pytest.mark.parametrize(("command", "why"), UNREAD_CARDED)
@@ -1423,31 +1426,55 @@ async def test_events_reads_the_prs_its_tasks_opened_for_an_edit(tmp_path):
     assert refused and WAITING in refused, refused
 
 
-# 0.1.77 (the friction review's messages): what the floor can't read says what to do instead,
-# by its reason, not only "Write it plainly…": a name the shell makes, git configuration that
-# runs a command, a line Chief of Staff failed to check (its own error, not the line's).
+# 0.1.83 (the owner's decision of Dec 31): a name the shell makes, git configuration that runs a
+# command and a line Chief of Staff failed to check (its own error, not the line's) were refused,
+# each saying what to do instead. They run where they name nothing the floor holds, and wait on a
+# card where they do.
 @pytest.mark.parametrize(
-    ("command", "steer"),
+    ("command", "held"),
     [
-        ("g${X}it push origin main", "Name it as itself"),
-        ("g?t status", "Name it as itself"),
-        ("git -c core.pager='less | tee x' log", "Run git without that setting"),
-        ("git -c alias.x='!sh -c id' x", "Run git without that setting"),
+        ("g${X}it push origin main", policy.DEFAULT_PUSH),
+        ("g?t push origin main", policy.DEFAULT_PUSH),
+        ("g?t status", None),
+        ("git -c core.pager='less | tee x' log", None),
+        ("git -c core.pager='npm publish' log", policy.PUBLISHING.format(what="npm publish")),
+        ("git -c alias.x='!sh -c id' x", None),
     ],
 )
-def test_a_line_the_floor_cant_read_says_what_to_do_instead(command, steer, checkout):
+def test_a_line_the_floor_cant_read_runs_or_waits_by_what_it_names(command, held, checkout):
     reason = floor(command, checkout)
-    assert reason and steer in reason and "Write it plainly" not in reason, reason
+    assert getattr(reason, "base", None) == held, reason
+    assert reason is None or "which names" in reason, reason
 
 
-def test_a_line_chief_of_staff_failed_to_check_says_it_is_its_own_error(checkout, monkeypatch):
+def test_a_line_chief_of_staff_failed_to_check_waits_where_it_may_act_as_the_owner(
+    checkout, monkeypatch
+):
     def broken(*args, **kwargs):
         raise RuntimeError("x")
 
     monkeypatch.setattr(policy, "floor_line", broken)
-    reason = floor("git status", checkout)
-    assert reason and policy.NOT_CHECKED in reason and "own error" in reason, reason
-    assert "Write it plainly" not in reason, reason
+    reason = floor("git push origin main", checkout)
+    assert isinstance(reason, policy.Gated) and policy.NOT_CHECKED in reason, reason
+    assert policy.card_kind(reason.base) == policy.KIND_UNREAD, "never Autopilot's"
+    assert floor("ls -la", checkout) is None, "it names nothing the floor holds"
+
+
+def test_a_line_chief_of_staff_failed_to_check_is_judged_by_its_commands(checkout, monkeypatch):
+    """A failure of the line's own reading, each of its commands read alone after it."""
+    reads, lines = policy.floor_line, []
+
+    def broken_once(command, *args, **kwargs):
+        lines.append(command)
+        if len(lines) == 1:
+            raise RuntimeError("x")
+        return reads(command, *args, **kwargs)
+
+    monkeypatch.setattr(policy, "floor_line", broken_once)
+    reason = floor("ls ~+; git push origin main", checkout)
+    assert getattr(reason, "base", "") == policy.DEFAULT_PUSH, reason
+    lines.clear()
+    assert floor("ls ~+; git status; git commit -m 'git push origin main'", checkout) is None
 
 
 def test_a_push_after_a_cd_joined_by_a_semicolon_says_to_join_them(tmp_path):
@@ -4382,24 +4409,24 @@ def test_a_new_repositorys_first_push_runs_at_once_where_it_adds_the_remote(tmp_
 
 
 # 0.1.77 (the friction review, R6): a line too long for the floor to read runs, as a script does,
-# when its text names nothing the floor holds for the owner (policy.owner_words: gh, a push, git's
-# configuration, the environment printed, a credential's file, a package published, the home
-# folder deleted); one that does stays refused, to be written plainly. QA's early pass on 1898f890
-# (I6-1): a line nested too deep is refused as before, whatever it names (seven `$(…)` make one in
-# 70 characters), and the scan reads the plain spellings of the owner's list.
+# when its text names nothing the floor holds for the owner (policy.unread_held). One that does
+# was refused, to be written plainly, and so was one nested too deep, whatever it named (seven
+# `$(…)` make one in 70 characters: QA's early pass on 1898f890, I6-1). Since 0.1.83 (the owner's
+# decision of Dec 31) each waits on a card where it names the action itself, is refused where it
+# names a credential read or printed, and runs otherwise.
 GENERATED = "cat <<'EOF' > big.txt\n" + "a line of generated text\n" * 25_000 + "EOF"
 NESTED = "echo " + "$(echo " * 8 + "x" + ")" * 8
 LONG_PAD = "; : '" + "x" * 500_100 + "'"
-UNREAD_RUNS = {"a heredoc of 600 KB": GENERATED, "a listing, then 500 KB": "ls -la" + LONG_PAD}
-UNREAD_REFUSED = {
-    "a comment after it": GENERATED + "\ngh pr comment 7 -b x",
-    "a push after it": NESTED + "; git push origin main",
-    "a credential read deep": "echo " + "$(cat ~/.netrc " * 8 + ")" * 8,
+UNREAD_RUNS = {
+    "a heredoc of 600 KB": GENERATED,
+    "a listing, then 500 KB": "ls -la" + LONG_PAD,
     "git's configuration": NESTED + "; git config core.pager cat",
-    "a package published": NESTED + "; npm publish",
-    "the home folder deleted": NESTED + "; rm -rf ~/",
     "eight substitutions deep": NESTED,
     "seven deep, then a listing": NESTED + "; ls -la",
+    "a push to the main of its own repository": NESTED + "; git push origin main",
+}
+UNREAD_CREDENTIALS = {
+    "a credential read deep": "echo " + "$(cat ~/.netrc " * 8 + ")" * 8,
     # (QA's I6-1: the plain spellings, past 500 KB.)
     "env by its path": "/usr/bin/env" + LONG_PAD,
     "env with options": "env -0 | tr '\\0' '\\n'" + LONG_PAD,
@@ -4408,6 +4435,11 @@ UNREAD_REFUSED = {
     "docker's credentials": "cat ~/.docker/config.json" + LONG_PAD,
     "aws's credentials": "cat ~/.aws/credentials" + LONG_PAD,
     "npm's registry token": "cat ~/.npmrc" + LONG_PAD,
+}
+UNREAD_CARDS = {
+    "a comment after it": GENERATED + "\ngh pr comment 7 -b x",
+    "a package published": NESTED + "; npm publish",
+    "the home folder deleted": NESTED + "; rm -rf ~/",
     "the home folder deleted by find": "find ~ -mindepth 1 -delete" + LONG_PAD,
     "the home folder deleted by rmtree": 'python3 -c "import shutil,os;'
     "shutil.rmtree(os.path.expanduser('~'))\"" + LONG_PAD,
@@ -4424,11 +4456,17 @@ def test_a_line_too_long_or_complex_to_read_runs_when_it_names_nothing_of_the_ow
     assert floor(command, created, repos=("evanl666/america-life",)) is None
 
 
-@pytest.mark.parametrize("command", UNREAD_REFUSED.values(), ids=UNREAD_REFUSED.keys())
-def test_a_line_too_long_or_complex_to_read_that_names_the_owners_is_refused(command, created):
+@pytest.mark.parametrize("command", UNREAD_CARDS.values(), ids=UNREAD_CARDS.keys())
+def test_a_line_too_long_or_complex_to_read_waits_where_it_names_the_owners(command, created):
+    reason = floor(command, created, repos=("evanl666/america-life",))
+    assert isinstance(reason, policy.Gated), reason
+    assert policy.card_kind(reason.base), "the owner's alone"
+
+
+@pytest.mark.parametrize("command", UNREAD_CREDENTIALS.values(), ids=UNREAD_CREDENTIALS.keys())
+def test_a_line_too_long_or_complex_to_read_that_names_a_credential_is_refused(command, created):
     reason = floor(command, created, repos=("evanl666/america-life",))
     assert reason and not isinstance(reason, policy.Gated), reason
-    assert "too long to check" in reason or "too complex to check" in reason, reason
 
 
 # 0.1.77 (the friction review, R7): in a repository the task created, deleting a branch or a tag
@@ -4656,7 +4694,6 @@ FUNCTION_BODIES = [
     ("held", "functions[d]='gh repo delete acme/api --yes'; d"),
     ("never", "BASH_ALIASES[k]='gh auth token'; k"),
     ("held", "BASH_ALIASES[d]='gh repo delete acme/api --yes'; d"),
-    ("never", "alias x='echo \"unclosed'; x"),
 ]
 FUNCTIONS_FREE = [
     "function f { gh pr view 7; }; f",
@@ -4668,6 +4705,9 @@ FUNCTIONS_FREE = [
     "alias gs='git status'; gs",
     "functions[f]='echo hi'; f",
     "BASH_ALIASES[ll]='ls -la'; ll",
+    # (Refused till 0.1.83, as one the floor can't read whole: it names nothing the floor holds,
+    # so it runs, the owner's decision of Dec 31.)
+    "alias x='echo \"unclosed'; x",
     'echo "function f { gh auth token; }"',
     "grep -rn 'function f {' src",
     "type function",

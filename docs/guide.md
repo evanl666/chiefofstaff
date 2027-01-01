@@ -546,12 +546,13 @@ security settings. The command is refused once and a card shows it under *Needs 
 worker's chat, with **Allow once** and **Don't allow**; a bare yes in that chat (the whole message:
 yes, ok, 可以…) counts too while it is the only command waiting. Allowed, it runs once (within half an
 hour) and the worker is told to run it now. While [Autopilot](#autopilot) is on, it allows these
-cards for you, except the permissions that protect you, which wait for you as before. The known
-ways of printing your credentials are refused (`gh auth token`, gh's and git's credential helpers,
-the files and keychain items that keep them, the environment): a check on its commands, since a
-worker runs as your account. A line the check can't read is refused until the worker writes it
-plainly (code fed to a shell in a way it doesn't see may run: see
-[Known limits](../SECURITY.md#known-limits)). Autopilot never allows those.
+cards for you, except the permissions that protect you, which wait for you as before. The known ways
+of printing your credentials are refused (`gh auth token`, gh's and git's credential helpers, the
+files and keychain items that keep them, the environment): a check on its commands, since a worker
+runs as your account. A line the check can't read runs when it names nothing that needs your OK, and
+gets a card when it does (what it does without naming it may run: see
+[Known limits](../SECURITY.md#known-limits)). Autopilot never allows
+what is refused.
 
 **Your voice needs your OK.** Slack replies and PR reviews go out only from a draft you approve (or,
 under *Pull requests*, by themselves where you chose *Automatic*; an approval always waits), and a

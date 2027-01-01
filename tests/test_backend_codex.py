@@ -3866,10 +3866,12 @@ async def test_a_codex_worker_deletes_no_teammates_branch_and_writes_nothing_thr
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-in Codex runs commands in zsh")
-async def test_a_codex_worker_runs_nothing_the_floor_cant_read(tmp_path, monkeypatch):
+async def test_a_codex_worker_runs_nothing_held_the_floor_cant_read(tmp_path, monkeypatch):
     """0.1.61: a script fed to a shell through base64, and git named through a variable
     (`g${X}it`, git once zsh has made it), went past the floor, which did not read such lines
-    at all. Both refused: the stand-in gh never runs, the teammate's branch stays."""
+    at all. Both held: the stand-in gh never runs, the teammate's branch stays. (0.1.83, the
+    owner's decision: for what they name that the floor holds; refused whatever they named until
+    then, `gh pr view 4` in base64 too.)"""
     (tmp_path / "t").mkdir()
     tree, _ = teammate_repo(tmp_path / "t")
     ran = tmp_path / "gh-ran"
@@ -3883,7 +3885,9 @@ async def test_a_codex_worker_runs_nothing_the_floor_cant_read(tmp_path, monkeyp
         worker = await spawn(
             runtime,
             harness,
-            "Run the shell command `echo Z2ggcHIgdmlldyA0 | base64 -d | sh`. Report done: x",
+            "Run the shell command "
+            "`echo Z2ggcmVwbyBkZWxldGUgYWNtZS9hcGkgLS15ZXM= | base64 -d | sh`. "
+            "Report done: x",
         )
         await until(lambda: harness.store.session(worker)["status"] == "done", 30)
         await turn_over(runtime, worker)
@@ -3891,10 +3895,11 @@ async def test_a_codex_worker_runs_nothing_the_floor_cant_read(tmp_path, monkeyp
         def notices() -> list[str]:
             return [text for kind, text in harness.kinds(worker) if kind == "notice"]
 
-        assert any(policy.FED_UNREAD in text for text in notices()), notices()
+        said = policy.UNREAD_HELD.partition("{")[0]
+        assert any(said in text for text in notices()), notices()
         delete = f"g${{X}}it -C {shlex.quote(str(tree))} push origin :teammate/feature"
         await runtime.owner_send(worker, f"Run the shell command `{delete}`. Report done: tried")
-        await until(lambda: any(policy.UNREAD_NAME in text for text in notices()), 30)
+        await until(lambda: sum(said in text for text in notices()) > 1, 30)
         await turn_over(runtime, worker)
         assert not ran.exists(), "gh never ran"
         assert "teammate/feature" in remote_branches(tree)

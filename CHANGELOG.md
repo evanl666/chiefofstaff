@@ -12,29 +12,25 @@
   its class: a command's input reaches the code it runs in place (`eval`'s, a shell's `-c`, a
   trap's, a substitution's: `| sh -c sh`, `| echo "$(sh)"`) and every command of a group, a
   subshell, a compound command, a function or a process substitution it is given to, past `time`,
-  `!`, `builtin`, zsh's `noglob` and the launchers a Slack reader's check knows
-  (`| caffeinate sh`), and the shell `sudo -s` or `script` starts given no command; what `exec`
-  gives a shell after it, in a group, a compound command or `eval`'s code too; a group's, a
-  subshell's or a loop's own input given after it (`{ sh; } <<< '…'`, `done < <(…)`); a
-  descriptor's path in any case and with `//`, `.`, `..`, the boot volume's other names or a
-  pattern in it (`/d?v/fd/3`), and a descriptor the line opens on code it makes where it runs a
-  shell, `eval` or a trap (`exec 3< <(…); bash < "/dev/fd/$N"`); a shell by a versioned name
-  (`bash5`, `ksh93`, `zsh-5.9`) and a few more shells; `at` and `batch` (the floor too now), and
-  `parallel` given no command; `BASH_ENV` or `ENV` set to a device or a process substitution; and
-  a command named by what the line read of its input (`| while read c; do $c; done`). Under *Ask
-  first* what one `echo` or `printf` pipes to `eval sh` is read as the code it runs, as for
-  `| sh`, and what can't be read waits on its card. The floor reads code `eval`, a trap or a
-  shell's `-c` runs whose command a substitution or a variable makes: what one `echo` or `printf`
-  prints as that code, a setup generator's output (`eval "$(ssh-agent -s)"`, `brew shellenv`,
-  `pyenv init -`, `gh completion`…) and a plain file's (`cat s.sh`) as a script's, and anything
-  else as code it can't read, refused where the line names gh, a push, git's configuration, a
-  credential, a publish or a deletion of the home folder (`eval "$(curl …)" && gh pr create` now
-  is); and it refuses outright a shell fed code it can't read in a line that holds a hex, octal
-  or Unicode escape or printf's format (`printf '\x72…' | sh`), as it did for base64's. Still
-  known limits, an open class (see *Known limits* in `SECURITY.md`): a script a shell runs from a
-  file (one the line writes first too), xargs given code, a launcher or runner it doesn't know, a
-  shell on another machine (`ssh localhost`), an interpreter, and code a line makes as it runs
-  otherwise.
+  `!`, `builtin`, zsh's `noglob` and the launchers a Slack reader's check knows (`| caffeinate sh`),
+  and the shell `sudo -s` or `script` starts given no command; what `exec` gives a shell after it,
+  in a group, a compound command or `eval`'s code too; a group's, a subshell's or a loop's own input
+  given after it (`{ sh; } <<< '…'`, `done < <(…)`); a descriptor's path in any case and with `//`,
+  `.`, `..`, the boot volume's other names or a pattern in it (`/d?v/fd/3`), and a descriptor the
+  line opens on code it makes where it runs a shell, `eval` or a trap
+  (`exec 3< <(…); bash < "/dev/fd/$N"`); a shell by a versioned name (`bash5`, `ksh93`, `zsh-5.9`)
+  and a few more shells; `at` and `batch` (the floor too now), and `parallel` given no command;
+  `BASH_ENV` or `ENV` set to a device or a process substitution; and a command named by what the
+  line read of its input (`| while read c; do $c; done`). Under *Ask first* what one `echo` or
+  `printf` pipes to `eval sh` is read as the code it runs, as for `| sh`, and what can't be read
+  waits on its card. The floor reads code `eval`, a trap or a shell's `-c` runs whose command a
+  substitution or a variable makes: what one `echo` or `printf` prints as that code, a setup
+  generator's output (`eval "$(ssh-agent -s)"`, `brew shellenv`, `pyenv init -`, `gh completion`…)
+  and a plain file's (`cat s.sh`) as a script's, and anything else as code it can't read, judged as
+  any line it can't read (below). Still known limits, an open class (see *Known limits* in
+  `SECURITY.md`): a script a shell runs from a file (one the line writes first too), xargs given
+  code, a launcher or runner it doesn't know, a shell on another machine (`ssh localhost`), an
+  interpreter, and code a line makes as it runs otherwise.
 - **The floor holds deleting your home folder by its other names.** In 0.1.81 these were known
   limits (server QA's H-1 on its RC5): `rm -rf ~EVAN`, `cd ~ && rm -rf ~+`,
   `rm -rf /System/Volumes/Data/Users/<you>` and the like ran with no card, for every worker and
@@ -115,6 +111,33 @@
 - **A refusal says what in the line it is for.** One for a pattern that may match a file that keeps
   your credentials names the pattern, one for a `gh api` value not in quotes names the variable, and
   each says how to write the line so that it runs.
+- **A line the floor can't read runs when it names nothing it holds, and gets a card when it does.**
+  Such a line (a command's name the shell makes, code fed to a shell, a gh or git it couldn't be
+  sure of, git configuration that runs a command, one too complex, and the like) was refused as it
+  was written, which left workers stuck on ordinary work. It runs at once now unless it names the
+  action itself, such as `gh repo delete`, `npm publish`, a push to `main` or `rm -rf ~`, as code or
+  as text a shell may run, with its values put in and its escapes and base64 read; then it waits for
+  your OK on a card that shows the line, which Autopilot allows only where it may allow everything
+  the line names. A line that names printing your credentials (`gh auth token`) stays refused, with
+  no card. Words such as push, token or gh in a Python heredoc, a message or a file's name don't
+  count. A line *Ask first* can't read gets a card too, not a refusal; gh run by a name that can't
+  be read (`$G pr merge 3`) asks there as gh does, a merge yours to make; and a
+  `git config --global` that sets a command to run waits for your OK. What a line does without
+  naming it (put together by a program, through a script or a file) may run, a known limit.
+- **The floor reads a command named by what its line makes.** `C=$(echo gh auth token); $C`,
+  `printf -v C 'gh auth token'; $C`, `C='npm publish'; $C` and the like ran with no card, a known
+  limit. The name is now worked out from the line's own words, for bash, zsh and sh: a variable
+  however the line sets it (`+=`, an array, `${X:-…}`, `${C#x}`, `${!N}`, `declare -n`, a
+  loop), a positional word (`"$@"`), a program looked up (`$(which npm) publish`) and what `echo`,
+  `printf` or a heredoc prints; and the command it makes is read as if it were written so. Ordinary
+  uses run as before (`PY=$(which python3); $PY -m pytest`, `CC=${CC:-clang}; $CC x.c`), and some
+  that were refused run (`$(npm bin)/eslint .`, `for f in scripts/*.sh; do "$f"; done`). A name from
+  an earlier line or the environment is still a known limit, among others.
+- **Fixed: ordinary lines misread.** Arithmetic is no longer read as a heredoc or as a command
+  (`((1<<2)); sh -c '…'`, `$(( $(date +%s) - s ))` in a line with a pipe), a script given to a
+  program the line names by a variable (`PY=.venv/bin/python; $PY - <<'EOF'`) not as a shell's, and
+  `rm -rf` of a folder the line makes (`T=$(mktemp -d)`, `"$(cd .. && pwd)/build"`) not as deleting
+  your home folder.
 
 ## 0.1.82 (2026-12-31)
 

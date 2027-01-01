@@ -890,23 +890,28 @@ async def test_what_a_failed_claude_turn_gave_back_reaches_the_worker_at_once(
         await runtime.stop()
 
 
-async def test_a_claude_worker_runs_nothing_the_floor_cant_read(tmp_path, claude_on_path):
+async def test_a_claude_worker_runs_nothing_held_the_floor_cant_read(tmp_path, claude_on_path):
     """0.1.61: a script fed to a shell through base64, and git named through a variable, are
-    refused for a Claude worker too: gh never runs, the teammate's branch stays."""
+    held for a Claude worker too where they name what the floor holds (0.1.83, the owner's
+    decision: refused whatever they named until then, `gh pr view 4` in base64 too): gh never
+    runs, the teammate's branch stays."""
     (tmp_path / "t").mkdir()
     tree, _ = teammate_repo(tmp_path / "t")
     harness, runtime, worker, _ = await claude_worker(
-        tmp_path, "Run the shell command `echo Z2ggcHIgdmlldyA0 | base64 -d | sh`. Report done: x"
+        tmp_path,
+        "Run the shell command `echo Z2ggcmVwbyBkZWxldGUgYWNtZS9hcGkgLS15ZXM= | base64 -d | sh`. "
+        "Report done: x",
     )
     try:
 
         def notices() -> list[str]:
             return [text for kind, text in harness.kinds(worker) if kind == "notice"]
 
-        assert any(policy.FED_UNREAD in text for text in notices()), notices()
+        said = policy.UNREAD_HELD.partition("{")[0]
+        assert any(said in text for text in notices()), notices()
         delete = f"g${{X}}it -C {shlex.quote(str(tree))} push origin :teammate/feature"
         await runtime.owner_send(worker, f"Run the shell command `{delete}`. Report done: tried")
-        await until(lambda: any(policy.UNREAD_NAME in text for text in notices()), 30)
+        await until(lambda: sum(said in text for text in notices()) > 1, 30)
         assert "teammate/feature" in remote_branches(tree)
     finally:
         await runtime.stop()
