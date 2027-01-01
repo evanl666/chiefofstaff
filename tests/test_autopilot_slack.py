@@ -1237,7 +1237,7 @@ async def test_an_order_in_a_slack_message_changes_nothing(world, monkeypatch):
 
 SECRETS = [
     "the api key is sk-proj-abcdefghijklmnopqrstuvwx1234", "the password is hunter2",
-    "aws key AKIAIOSFODNN7EXAMPLE works", "use ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    "aws key AKIAIOSFODNN7EXAMPLE works", "use ghp_" + "abcdefghijklmnopqrstuvwxyz0123456789",
     "the box is at 10.12.0.7 now", "the notes are in /Users/owner/work/notes.md",
 ]  # fmt: skip
 

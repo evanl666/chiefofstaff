@@ -10,3 +10,5 @@
 6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_progress.py:generic-api-key:1096
 6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_caches.py:generic-api-key:912
 6988afefa59c02fb10e25e34c7b776a0842ab53a:tests/test_caches.py:generic-api-key:927
+# A made-up token in the tests of Autopilot's Slack replies (the alphabet), not a secret.
+fb67ae4915130d644486feabcbd3d907ebb95a55:tests/test_autopilot_slack.py:github-pat:1206
