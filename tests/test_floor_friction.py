@@ -275,3 +275,16 @@ def test_a_line_read_to_be_harmless_runs(command):
 @pytest.mark.parametrize("command", [*GH_HELD, *GIT_HELD, *ENV_HELD])
 def test_the_line_beside_it_stays_refused(command):
     assert said(command) is not None
+
+
+def test_a_refusal_names_what_it_is_for_and_a_way_that_runs():
+    """The owner and the worker see which part of the line it is, by no more than a pattern or a
+    variable's name."""
+    line = "gh api repos/o/r/actions/jobs/$job/logs"
+    assert "`$job`, not in quotes" in said(line)
+    assert said('gh api "repos/o/r/actions/jobs/$job/logs"') is None
+    line = "cat ~/acme-plans/.n*"
+    assert "the pattern `.n*`" in said(line) and "acme" not in said(line)
+    assert "the pattern" not in said("cat ~/.netrc")
+    for way in ("env | grep -iE '^[A-Z_]*proxy=' | cut -d= -f1", '[ -n "$NAME" ]', "printenv PATH"):
+        assert way in policy.ENV_PRINTED and said(way) is None

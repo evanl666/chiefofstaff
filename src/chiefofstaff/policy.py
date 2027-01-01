@@ -9405,6 +9405,31 @@ PUSH_UNCHAINED = (
 FLOOR_CHAIN = "Join each step up to the push with `&&`: then the push is read where it runs."
 
 
+class Pointed(str):
+    """A refusal's reason, with what of its line it is for (`part`): a pattern's last part, a
+    variable's name; never its value, nor a path, which may say what is private."""
+
+    part: str = ""
+
+
+def refused_for(reason: str, part: str) -> Pointed:
+    found = Pointed(reason)
+    found.part = part
+    return found
+
+
+# What a worker is told of that part, after the rest.
+PATTERN_SAID = (
+    "It is refused for the pattern `{part}`, which may match such a file from where the line runs: "
+    "quote a regex for grep, rg, sed or awk (for another program, leave `.*` out of it), name the "
+    "files, or run it after a plain `cd /your/folder &&`."
+)
+UNQUOTED_SAID = (
+    "It is refused for `{part}`, not in quotes: a space in its value could make a read a write. In "
+    "double quotes the line is checked as any other."
+)
+
+
 def plain_said(reason: str) -> str:
     """What a worker is told of a line refused as it is written: why, and what to do instead
     (NOT_CHECKED_SAID, GIT_RUNS_SAID, UNREAD_NAME_SAID; FLOOR_PLAIN for any other)."""
@@ -9414,6 +9439,8 @@ def plain_said(reason: str) -> str:
         steer = GIT_RUNS_SAID
     elif reason == UNREAD_NAME:
         steer = UNREAD_NAME_SAID
+    elif isinstance(reason, Pointed):
+        steer = UNQUOTED_SAID.format(part=reason.part)
     else:
         steer = FLOOR_PLAIN
     return f"Denied: {reason}. {steer}"
@@ -10138,8 +10165,10 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     if not path:
         return None  # gh's help, its version.
     group = path[0]
-    if path[:1] == ["api"] and any(isinstance(w, Splitting) and not one_word(w) for w in rest):
-        return GH_UNCHECKED  # (`gh api $A`: `-X DELETE` in it, maybe.)
+    apart = [word for word in rest if isinstance(word, Splitting) and not one_word(word)]
+    if path[:1] == ["api"] and apart:  # (`gh api $A`: `-X DELETE` in it, maybe.)
+        name = VALUE_READ.search(apart[0])
+        return refused_for(GH_UNCHECKED, f"${name[1] or name[2]}" if name else "$(…)")
     if group == "api":
         return gh_api_refusal([str(w) if isinstance(w, Splitting) else w for w in rest])
     if group not in GH_READS and group not in GH_FREE:
@@ -13425,6 +13454,15 @@ def credential_files(command: str, cwd: str = "") -> bool:
         return True
 
 
+def pattern_left(command: str, cwd: str) -> str:
+    """The last part of the first pattern credential_files refuses a line for ("": a file it names,
+    or nothing plain to say)."""
+    with contextlib.suppress(TooComplexError):
+        last = (credential_words(text_aside(command, cwd)) or ("",))[0].rpartition("/")[2]
+        return last if re.fullmatch(r"[\w.*?\[\]-]{1,24}", last) else ""
+    return ""
+
+
 @dataclass(frozen=True)
 class Run:
     """A command of a line, as text_aside reads it: its words, what it runs past its wrappers (by
@@ -14021,8 +14059,9 @@ FIND_RUNS = frozenset({"-exec", "-execdir", "-ok", "-okdir"})
 WHOLE_NAMES = SEARCHES | WHOLE_READERS | ARCHIVERS | {"find", "cp", "scp", "pax", "git"}
 ENV_PRINTED = (
     "printing the environment, where the owner's tokens may be (`env`, `printenv`, `export -p`, "
-    "`$GH_TOKEN`; grep matches values too); a variable by its name runs (`printenv PATH`, "
-    "`env | grep '^PATH='`)"
+    "`$GH_TOKEN`; grep matches values too); a variable by its name runs (`printenv PATH`; "
+    "`env | grep '^PATH='`, a line of its own), as do names alone (`env | grep -iE "
+    "'^[A-Z_]*proxy=' | cut -d= -f1`) and a test (`[ -n \"$NAME\" ]`)"
 )
 GIT_TRACE_SHOWN = (
     "git's trace with what it hides shown (GIT_TRACE_REDACT off: its headers, a token)"
@@ -14656,7 +14695,9 @@ def credentials_reason(
         deleting = bool(naming) and all(
             deletes_files(program_of(rest[0]), list(rest[1:])) for rest in naming
         )
-        return CREDENTIALS_DELETED if deleting else GIT_CREDENTIALS
+        reason = CREDENTIALS_DELETED if deleting else GIT_CREDENTIALS
+        part = pattern_left(command, cwd)
+        return refused_for(reason, part) if part else reason
     return credential_paths(home_read(command, commands), command)
 
 
@@ -16172,10 +16213,10 @@ def floor_said(reason: str, wanted: Iterable[str]) -> str:
         said.visibility, said.base = reason.visibility, reason.base
         said.repointed = reason.repointed
         return said
-    if reason == CREDENTIALS_DELETED:
-        return f"Denied: {reason}. {FLOOR_NEVER_DELETED}"
     if reason in NEVER_REASONS:
-        return f"Denied: {reason}. {FLOOR_NEVER}"
+        never = FLOOR_NEVER_DELETED if reason == CREDENTIALS_DELETED else FLOOR_NEVER
+        part = PATTERN_SAID.format(part=reason.part) if isinstance(reason, Pointed) else ""
+        return f"Denied: {reason}. {never} {part}".rstrip()
     if reason in WORDS_SAID:
         return f"Denied: {reason}. {WORDS_SAID[reason]}"
     return plain_said(reason)

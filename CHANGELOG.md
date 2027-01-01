@@ -112,6 +112,9 @@
   GIT_CONFIG_KEY_0=safe.bareRepository …`) are read as `git -c` reads them, so one that runs a
   command stays refused. The environment's names run without their values (`env | grep -iE
   '^openai[A-Z_]*=' | cut -d= -f1`, `[ -n "${!v}" ]`).
+- **A refusal says what in the line it is for.** One for a pattern that may match a file that keeps
+  your credentials names the pattern, one for a `gh api` value not in quotes names the variable, and
+  each says how to write the line so that it runs.
 
 ## 0.1.82 (2026-12-31)
 
