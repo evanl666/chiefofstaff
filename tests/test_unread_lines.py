@@ -232,3 +232,47 @@ def test_a_text_the_line_changes_otherwise_is_not_read_as_the_docs_say(command):
     assert answer(command) == "runs"
     for name in ("SECURITY.md", "docs/reference.md"):
         assert "`tr`, `sed`" in docs_text(name), name
+
+
+# 0.1.83, "Allow for this task" beside it: what the owner allowed for the task is for what a line
+# says plainly. In one that can't be read, or that makes the command as it runs, the same action
+# waits on a card all the same, which offers no such choice.
+TASKED = {
+    "gh pr edit 5 -R acme/api --title x": ("pr-words", "acme/api"),
+    "gh pr edit 5 -R acme/api --add-label r": ("pr-changes", "acme/api"),
+    "gh api -X PATCH repos/acme/api/pulls/5 -f body=x": ("pr-words", "acme/api"),
+    "gh variable set S --body b -R acme/api": ("variables", "acme/api"),
+    "gh issue edit 5 -R acme/api --title x": ("issue-changes", "acme/api"),
+    "gh pr close 5 -R acme/api": ("pr-close", "acme/api"),
+}
+OUTSIDE = {"$X foo; {P}", "{P}; $X foo", "f() { $Y; }; f; {P}"}  # (As a script's beside it.)
+
+
+ALL_TASKED = frozenset(TASKED.values())
+
+
+def tasked(command: str, oks=ALL_TASKED) -> tuple[str | None, set]:
+    """What the floor says of a line, then Ask first, with this allowed for the task, and what of
+    it they used."""
+    row = {"role": "worker", "slack": 0, "cwd": "/nonexistent/ws"}
+    request, used = SimpleNamespace(kind="shell", full_command_text=command), set()
+    own = policy.OwnWork(oks=oks, used=used)
+    said = policy.floor_denial(row, request, oks=oks, used=used)
+    return said or policy.permission_denial(row, request, [], False, own), used
+
+
+@pytest.mark.parametrize("action", TASKED)
+def test_what_was_allowed_for_the_task_is_for_a_line_that_says_it_plainly(action, short_lines):
+    held, used = tasked(action, frozenset())
+    assert isinstance(held, policy.Gated) and held.scopes == {TASKED[action]} and not used
+    assert tasked(action) == (None, {TASKED[action]})
+    for way in [*LONG_WAYS.values(), *WAYS, *NAMES]:
+        if way in OUTSIDE:
+            continue
+        line = put(way, action)
+        held, _ = tasked(line, frozenset())
+        if held is None:
+            continue  # (Fed to a shell: what Ask first alone holds isn't read there.)
+        assert not getattr(held, "scopes", ()), (way, held)
+        held, used = tasked(line)
+        assert held is not None and not getattr(held, "scopes", ()) and not used, (way, held)

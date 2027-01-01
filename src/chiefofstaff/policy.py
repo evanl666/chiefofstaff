@@ -18368,7 +18368,8 @@ def floor_unread(
         commands = line_commands(command)
     except TooComplexError:
         return cant_read(TOO_COMPLEX)
-    check = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
+    line = lambda text: floor_line(text, cwd, own, None, depth + 1, folders)  # noqa: E731
+    check = lambda text: untasked(lambda: line(text))  # noqa: E731
     # (The owner's credentials first: never, whatever else the line can't be read for.)
     if reason := credentials_reason(command, commands, cwd):
         return reason
@@ -18535,6 +18536,19 @@ def floor_denial(
     if isinstance(said, Gated):
         said.prs = frozenset(prs_wanted)
     return said
+
+
+def untasked(check: Callable[[], str | None]) -> str | None:
+    """A check of what a line makes as it runs (a command's name, code git runs), not of what it
+    says plainly: no "Allow for this task" is for it, nor offered on its card."""
+    oks = TASK_OKS.set(frozenset())
+    try:
+        reason = check()
+    finally:
+        TASK_OKS.reset(oks)
+    if isinstance(reason, Gated):
+        reason.scopes = frozenset()
+    return reason
 
 
 def ownerless(check: Callable[[], str | None]) -> str | None:
