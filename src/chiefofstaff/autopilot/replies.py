@@ -993,7 +993,9 @@ class Replies:
         if clock() < float(payload["due"]):
             raise Later("not yet")
         if clock() > float(payload["due"]) + LATE:
-            raise Withdrawn(TOO_LATE, TOO_LATE)
+            judged = not payload.get("judge") or self.store.get(f"{JUDGED}{item['entry']}")
+            why = TOO_LATE if judged else UNJUDGED
+            raise Withdrawn(why, why)
         try:
             draft = self.store.draft(payload["draft"])
         except LookupError:
@@ -1231,6 +1233,12 @@ class Replies:
             begun = self.store.get(f"{POSTING}{item['entry']}")
             self.forget_reply(item)
             if not begun:
+                # Its card may say it is being sent (it waited for Slack's connection, or its last
+                # look was under way), or that it may have been (Runtime.start): it wasn't.
+                with suppress(LookupError):
+                    draft = self.store.draft(item["payload"]["draft"])
+                    if draft["status"] in {"sending", "uncertain"}:
+                        self.store.undrafted(draft["id"])
                 self.book.withdraw_claimed(item, RESTARTED, RESTARTED)
                 continue
             self.not_known(item, RESTARTED)

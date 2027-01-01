@@ -1417,8 +1417,26 @@ WHILE_IT_WAITS = {
     "she edits it": edited,
     "the channel is shared": lambda world, entry: outside(world),
     "Slack is turned off": lambda world, entry: changed_settings(world, slack_enabled=False),
-    "only other channels": lambda world, entry: changed_settings(world, slack_channels=["C0COSTEST"]),
+    "only other channels": lambda world, entry: changed_settings(
+        world, slack_channels=["C0COSTEST"]
+    ),
+    "a review it may speak of waits": lambda world, entry: review_waits(world),
+    "its session is closed": lambda world, entry: drafter_closed(world),
+    "two went there": lambda world, entry: two_went(world),
 }
+
+
+async def review_waits(world):
+    world.runtime.drafts.review_waiting = lambda *_: {"id": "d1"}
+
+
+async def drafter_closed(world):
+    world.store.update_session(slack_session(world), closed_at="2026-12-31T00:00:00+00:00")
+
+
+async def two_went(world):
+    world.store.set("autopilot:slackreplies", json.dumps(
+        [{"at": time.time(), "place": ALICE_DM}] * 2))  # fmt: skip
 
 
 async def changed_settings(world, **settings):
@@ -1447,7 +1465,8 @@ async def test_nothing_goes_out_of_the_connections_queue_unchecked(wired, monkey
     assert HOLDING + ROBOT not in posted(world, ALICE_DM)
     kept = world.store.draft(draft["id"])
     assert (kept["status"], kept["final_text"]) == ("pending", ""), "as it was drafted"
-    assert set_aside(world, draft) and world.runtime.autopilot.sent_lately() == 0
+    assert set_aside(world, draft)
+    assert world.runtime.autopilot.sent_lately() == (2 if how == "two went there" else 0)
     if how == "stop":
         [word] = [e for e in entries(world, "withdrawn") if e["subject"] == f"card:{draft['id']}"]
         assert word
@@ -1496,6 +1515,87 @@ async def test_stop_says_what_may_still_arrive(wired, monkeypatch, begun):
             await stop()
         assert "1 Slack reply not yet sent withdrawn" in said["words"]
         assert posted(world, ALICE_DM) == []
+
+
+async def test_a_stop_of_chief_during_the_last_look_leaves_the_card_as_it_was(wired, monkeypatch):
+    """R-4's other side: the card says it is being sent while it waits for the connection. Chief
+    of Staff stopped then: nothing went out, so the card doesn't say it may have."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    draft, looking, looks = card(world), asyncio.Event(), []
+    original = world.runtime.slack.read_checked
+
+    async def held(*args, **kwargs):
+        looks.append(args)
+        if len(looks) == 2:
+            looking.set()
+            await asyncio.sleep(60)
+        return await original(*args, **kwargs)
+
+    later(monkeypatch)
+    with monkeypatch.context() as patched:
+        patched.setattr(world.runtime.slack, "read_checked", held)
+        task = asyncio.create_task(world.runtime.autopilot.dispatch())
+        await asyncio.wait_for(looking.wait(), 10)
+        assert world.store.draft(draft["id"])["status"] == "sending"
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+        # As Runtime.start marks what was being sent, before Autopilot's own start.
+        world.store.execute("UPDATE drafts SET status='uncertain' WHERE status='sending'")
+        await restarted(world)
+    kept = world.store.draft(draft["id"])
+    assert (kept["status"], kept["final_text"]) == ("pending", "")
+    assert "stopped before it sent this" in set_aside(world, kept)
+    assert posted(world, ALICE_DM) == [] and world.runtime.autopilot.sent_lately() == 0
+
+
+async def test_its_time_passing_while_it_waits_for_the_connection(wired, monkeypatch):
+    """R-7 in the queue for Slack's connection: this computer slept there."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    async with behind_the_lock(world, monkeypatch):
+        later(monkeypatch, 121 + 3600)
+    assert posted(world, ALICE_DM) == []
+    assert "its time passed" in set_aside(world, card(world))
+
+
+async def test_another_of_her_name_seen_meanwhile_takes_it_back(wired, monkeypatch):
+    """R-2: whom the owner meant is read again as it goes: a second Alice wrote since."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "is the export ok again?")
+    await told_router(world, "Tell Alice in her DM: the nightly export is fixed now.")
+    assert QUEUED in await reply(world, ask, HELD)
+    async with behind_the_lock(world, monkeypatch):
+        monkeypatch.setitem(FAKE.NAMES, BOB, "Alice Wong")
+        known = {**world.runtime.slack.display_names(), BOB: "Alice Wong"}
+        world.store.set("slacknames", json.dumps(known))
+    assert posted(world, ALICE_DM) == []
+    assert NOT_SAID in set_aside(world, card(world))
+
+
+async def test_the_judge_isnt_asked_about_a_conversation_that_moved_on(world):
+    world.workspace.post(ALICE_DM, OWNER, "Heads up: the nightly export is fixed now.")
+    ask = world.workspace.post(ALICE_DM, ALICE, "is the export ok again?")
+    await reply(world, ask, HELD)
+    entry = autopilot(world)["sending"][card(world)["id"]]["entry"]
+    world.workspace.edit(ask, "is the export ok again, and do you accept the offer?")
+    world.asked.clear()
+    await world.runtime.autopilot.judge_reply(entry)
+    assert world.asked == [] and "edited or deleted" in set_aside(world, card(world))
+
+
+async def test_a_judge_too_slow_is_said_so(world, monkeypatch):
+    world.workspace.post(ALICE_DM, OWNER, "Heads up: the nightly export is fixed now.")
+    ask = world.workspace.post(ALICE_DM, ALICE, "is the export ok again?")
+    await reply(world, ask, HELD)
+    entry = autopilot(world)["sending"][card(world)["id"]]["entry"]
+    world.store.delete(f"autopilot:replyjudged:{entry}")
+    await due(world, monkeypatch, 121 + 600)
+    assert posted(world, ALICE_DM) == []
+    assert "couldn't check" in set_aside(world, card(world))
 
 
 @pytest.mark.parametrize("how", ["the next read fails", "a second reply was drafted"])
