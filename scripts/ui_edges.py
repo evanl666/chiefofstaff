@@ -46,6 +46,7 @@ from conftest import (  # noqa: E402
 
 from chiefofstaff import receipts  # noqa: E402
 from chiefofstaff.models import DraftDecision  # noqa: E402
+from chiefofstaff.policy import FORCE_ELSEWHERE, gated  # noqa: E402
 from chiefofstaff.runtime import Runtime  # noqa: E402
 from chiefofstaff.sources.slack import SlackSource  # noqa: E402
 from chiefofstaff.store import now  # noqa: E402
@@ -24119,14 +24120,15 @@ async def round_allow_for_task(runtime, browser, failures: list[str]):
     first and quiet beside Don't allow and Allow once (on a row of its own where the three don't
     fit), is reached by keyboard with what it covers read out, and leaves a line in the worker's
     chat with Take back; a card of a kind it isn't for shows the two choices alone. A long
-    repository's name widens neither the card nor the page, at 390 and at 1280 px."""
+    repository's name widens neither the card nor the page, nor does a force push's long branch,
+    which its choice names, at 390 and at 1280 px, light and dark."""
     store = runtime.store
     router = store.get("router_id")
     long = "an-organization-with-quite-a-long-name/" + "a-repository-named-at-length-" * 3 + "x"
     for width, height in ((390, 844), (1280, 900)):
         small = width < 600
-        made = await call_tool(runtime, "spawn_worker", router, title=f"Tidy labels at {width}",
-                               instructions="Tidy labels", why_new="test")  # fmt: skip
+        made = await call_tool(runtime, "spawn_worker", router, title=f"Set the stages at {width}",
+                               instructions="Set the stages", why_new="test")  # fmt: skip
         worker = json.loads(made.text_result_for_llm)["session_id"]
         await settle(runtime)
 
@@ -24137,7 +24139,7 @@ async def round_allow_for_task(runtime, browser, failures: list[str]):
                      and d["target"].get("command") == command]  # fmt: skip
             return found[0] if decision.kind == "reject" else None
 
-        offered = await asks(f"gh label delete stale -R {long} --yes")
+        offered = await asks(f"gh variable set STAGE --body beta -R {long}")
         once = await asks("gh repo delete acme/old --yes")
         assert offered and once
         context = await browser.new_context(
@@ -24154,7 +24156,7 @@ async def round_allow_for_task(runtime, browser, failures: list[str]):
         card = page.locator(f'#needs .card.draft.command[data-id="{offered["id"]}"]')
         choice = card.get_by_role("button", name="Allow for this task")
         await expect(choice).to_have_accessible_description(
-            f"For this task: deleting labels in {long}, with no more cards until it ends."
+            f"For this task: setting Actions variables in {long}, with no more cards until it ends."
         )
         wide = await card.evaluate(
             "(node) => [node.scrollWidth - node.clientWidth,"
@@ -24173,15 +24175,47 @@ async def round_allow_for_task(runtime, browser, failures: list[str]):
         await page.keyboard.press("Enter")
         await expect(card).to_have_count(0, timeout=10000)
         assert store.draft(offered["id"])["outcome"] == "Allowed for this task."
-        assert await asks(f"gh label delete older -R {long} --yes") is None, "no other card"
+        assert await asks(f"gh variable set OTHER --body b -R {long}") is None, "no other card"
         await page.goto(f"{BASE}/?chat={width}#token={TOKEN}")
         await page.evaluate("async (id) => (await import('/static/session.js')).select(id)", worker)
-        line = page.locator(".line.notice", has_text="You allowed for this task: deleting labels")
+        line = page.locator(".line.notice", has_text="You allowed for this task: setting Actions")
         await line.get_by_role("button", name="Take back").click(timeout=15000)
         await expect(line.get_by_role("button", name="Take back")).to_have_count(0)
         await expect(page.locator(".line.notice", has_text="You took back")).to_be_visible()
-        assert await asks(f"gh label delete older -R {long} --yes"), "asks again"
+        assert await asks(f"gh variable set OTHER --body b -R {long}"), "asks again"
         await context.close()
+        branch = "feature/" + "a-branch-named-at-length-" * 4 + "x"
+        row = store.session(worker)
+        for dark, where in ((False, f"{long}:{branch}"), (True, "acme/app:feature/login")):
+            repo, _, name = where.partition(":")
+            pushed = f"git push --force-with-lease origin HEAD:{name}"
+            request = SimpleNamespace(kind="shell", full_command_text=pushed, possible_urls=[])
+            draft = runtime.approvals.card(
+                row, request, gated(FORCE_ELSEWHERE), pushed, row["cwd"],
+                for_task=[("force-push", where)],
+            )  # fmt: skip
+            tone = "dark" if dark else "light"
+            context = await browser.new_context(
+                viewport={"width": width, "height": height}, has_touch=small, is_mobile=small,
+                color_scheme=tone,
+            )  # fmt: skip
+            page = await context.new_page()
+            page.on("pageerror", lambda error: failures.append(str(error)))
+            await page.goto(f"{BASE}/#token={TOKEN}")
+            if small:
+                await page.locator("#home-tabs [data-tab=needs]").click()
+            card = page.locator(f'#needs .card.draft.command[data-id="{draft["id"]}"]')
+            await expect(
+                card.get_by_role("button", name="Allow for this task")
+            ).to_have_accessible_description(
+                f"For this task: force pushes to {name} in {repo}, "
+                "with no more cards until it ends."
+            )
+            await card.scroll_into_view_if_needed()
+            assert await card.evaluate("(node) => node.scrollWidth - node.clientWidth") == 0
+            assert await page.evaluate("document.documentElement.scrollWidth") <= width
+            await card.screenshot(path=SHOTS / f"allow-force-push-{width}-{tone}.png")
+            await context.close()
     log("Allow for this task: what it covers, by keyboard, at 390 and 1280 px, and Take back")
 
 
