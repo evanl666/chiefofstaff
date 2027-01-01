@@ -13,8 +13,8 @@
   once*, lets more edits to PRs in acme/app run, for example, until the task ends or you take it
   back in the chat. Cards for deleting, publishing, making something public, secrets or speaking as
   you don't have it.
-- **Your own PR's title and description need no card** in your own repository, also when another
-  task opened the PR. Another person's PR, and its base, reviewers or labels, still ask.
+- **Your own PR's title and description need no card** in your own repository, also for one its task
+  didn't open. Its base, reviewers and labels still ask there, as does anything on another person's.
 - **Show report opens the whole card large**, in the middle of the page; Esc, ✕ or a click beside it
   closes it. An opened line in the Router's chat no longer says its report twice.
 - **While Autopilot is on, it tells a worker that stopped early to go on**, as you would, and may
