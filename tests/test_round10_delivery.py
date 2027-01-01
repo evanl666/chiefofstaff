@@ -747,20 +747,17 @@ async def test_two_messages_while_a_background_step_gives_up_its_slot_keep_the_w
     session.emit("session.idle")
     await settle(runtime)
     assert not runtime.states[worker].busy
-    given_up, waiting = asyncio.Event(), []
+    given_up, waiting = asyncio.Event(), asyncio.Barrier(3)
 
     async def yield_steps(row):
-        waiting.append(row["id"])
+        await waiting.wait()
         await given_up.wait()
 
     monkeypatch.setattr(runtime.workers, "yield_steps", yield_steps)
     monkeypatch.setitem(runtime.shepherd.stepping, "another", "step")
     before = len(session.sent)
-    both = [
-        asyncio.create_task(runtime.owner_send(worker, text)) for text in ("First.", "Second.")
-    ]
-    while len(waiting) < 2:
-        await asyncio.sleep(0)
+    both = [asyncio.create_task(runtime.owner_send(worker, text)) for text in ("First.", "Second.")]
+    await asyncio.wait_for(waiting.wait(), 10)
     given_up.set()
     await asyncio.gather(*both)
     [sent] = session.sent[before:]

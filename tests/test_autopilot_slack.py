@@ -1879,3 +1879,137 @@ async def test_where_slack_cant_be_asked_who_is_there_no_reply_goes(tmp_path, mo
     ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
     assert QUEUED not in await reply(world, ask, HOLDING)
     assert "your workspace" in set_aside(world, card(world))
+
+
+# The second review (0.1.83).
+
+
+async def two_cards(world: World) -> tuple[dict, dict]:
+    """A card for the owner in Bob's DM, and one in Alice's that Autopilot sends in two minutes."""
+    told = world.workspace.post(BOB_DM, BOB, "is the export ok again?")
+    await reply(world, told, "The export works again.", to="Bob Li")
+    bobs = card(world)
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    assert QUEUED in await reply(world, ask, HOLDING)
+    [alices] = [d for d in world.store.drafts("pending") if d["id"] != bobs["id"]]
+    return bobs, alices
+
+
+async def test_the_owners_send_that_isnt_known_is_never_sent_again_for_them(wired, monkeypatch):
+    """N1: Slack stalls on the owner's send of Bob's card; they press Send on Alice's too, which
+    waits behind it; Autopilot's reply on that card comes due. Theirs ends "not known": Autopilot's
+    was taken for the owner choosing to send it again, and it posted twice."""
+    world = wired
+    bobs, alices = await two_cards(world)
+    drafts, mcp = world.runtime.drafts, world.runtime.slack.mcp
+    stalled, go_on = asyncio.Event(), asyncio.Event()
+
+    async def meets(name, arguments):
+        if name == "slack_send_message" and arguments["channel_id"] == BOB_DM:
+            stalled.set()
+            await go_on.wait()
+        elif name == "slack_send_message":
+            await mcp.server.call_tool(name, arguments)
+            raise anyio.ClosedResourceError
+
+    mcp.meets = meets
+    monkeypatch.setattr(drafts, "check_uncertain", lambda when="": asyncio.sleep(0))
+    bob = asyncio.create_task(drafts.resolve(bobs["id"], DraftDecision(action="send")))
+    await asyncio.wait_for(stalled.wait(), 10)
+    alice = asyncio.create_task(drafts.resolve(alices["id"], DraftDecision(action="send")))
+    await asyncio.sleep(0)
+    assert alices["id"] not in autopilot(world)["sending"], "theirs, as soon as they press Send"
+    later(monkeypatch)
+    sending = asyncio.create_task(world.runtime.autopilot.dispatch())
+    await asyncio.sleep(0.05)
+    go_on.set()
+    await asyncio.wait_for(asyncio.gather(bob, alice, sending, return_exceptions=True), 20)
+    await settle(world.runtime)
+    assert posted(world, ALICE_DM) == [HOLDING], "once, as the owner sent it"
+    assert world.store.draft(alices["id"])["status"] == "uncertain"
+
+
+@pytest.mark.parametrize("handed", ["autopilot", "a message handed over"])
+async def test_only_the_owner_sends_a_card_again_that_may_have_gone(wired, handed):
+    """N1: whoever sends for them, a card whose send isn't known is the owner's alone."""
+    _, alices = await two_cards(wired)
+    wired.store.update_draft(alices["id"], status="uncertain")
+    looked = []
+
+    async def before():
+        looked.append(1)
+
+    given = {"autopilot": True, "before": before} if handed == "autopilot" else {"emoji": "robot"}
+    with pytest.raises(ValueError, match="isn't known whether it went out"):
+        await wired.runtime.drafts.resolve(
+            alices["id"], DraftDecision(action="send", text="Thanks!"), given
+        )
+    assert posted(wired, ALICE_DM) == [] and not looked
+    assert wired.store.draft(alices["id"])["status"] == "uncertain"
+
+
+async def stuck_look(world: World, monkeypatch):
+    """Autopilot's last look at a reply due, which Slack doesn't answer: its task, and what lets
+    Slack answer."""
+    looking, answers, looks = asyncio.Event(), asyncio.Event(), []
+    original = world.runtime.slack.read_checked
+
+    async def held(*args, **kwargs):
+        looks.append(args)
+        if len(looks) == 2:
+            looking.set()
+            await answers.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(world.runtime.slack, "read_checked", held)
+    later(monkeypatch)
+    sending = asyncio.create_task(world.runtime.autopilot.dispatch())
+    await asyncio.wait_for(looking.wait(), 10)
+    return sending, answers
+
+
+async def test_a_decision_on_another_card_never_waits_for_autopilots_last_look(wired, monkeypatch):
+    """N9: every decision waited for the lock Autopilot's send held, up to a minute."""
+    world = wired
+    bobs, _ = await two_cards(world)
+    sending, answers = await stuck_look(world, monkeypatch)
+    drafts = world.runtime.drafts
+    await asyncio.wait_for(drafts.resolve(bobs["id"], DraftDecision(action="reject")), 5)
+    assert world.store.draft(bobs["id"])["status"] == "rejected"
+    answers.set()
+    await asyncio.wait_for(sending, 20)
+    await settle(world.runtime)
+    assert posted(world, ALICE_DM) == [HOLDING + ROBOT], "nor does it stop Autopilot's"
+
+
+@pytest.mark.parametrize("how", ["withdrawn", "redrafted", "sent by the owner"])
+async def test_what_settles_its_card_during_the_last_look_comes_first(wired, monkeypatch, how):
+    """N3, N9: its session's withdrawal or newer draft, and the owner's Send, while its send waits
+    for Slack: it doesn't go, and its card is settled once."""
+    world = wired
+    ask = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+    await reply(world, ask, HOLDING)
+    draft = card(world)
+    sending, answers = await stuck_look(world, monkeypatch)
+    if how == "withdrawn":
+        settling = asyncio.create_task(call_tool(
+            world.runtime, "withdraw_draft", slack_session(world), draft_id=draft["id"],
+            reason="They don't need it any more"))  # fmt: skip
+    elif how == "redrafted":
+        # (Slack read for it before the last look began.)
+        newer = world.store.create_draft(
+            draft["session_id"], "slack", draft["target"], "The notes look fine to me.", ""
+        )
+        settling = asyncio.create_task(world.runtime.drafts.supersede(newer))
+    else:
+        settling = asyncio.create_task(
+            world.runtime.drafts.resolve(draft["id"], DraftDecision(action="send", text="On it."))
+        )
+    await asyncio.sleep(0.05)
+    answers.set()
+    await asyncio.wait_for(asyncio.gather(sending, settling), 20)
+    await settle(world.runtime)
+    assert posted(world, ALICE_DM) == (["On it."] if how == "sent by the owner" else [])
+    status = "sent" if how == "sent by the owner" else "rejected"
+    assert world.store.draft(draft["id"])["status"] == status
+    assert world.runtime.autopilot.sent_lately() == 0

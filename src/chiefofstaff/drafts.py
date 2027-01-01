@@ -10,6 +10,7 @@ import json
 import logging
 import re
 import time
+from collections.abc import Awaitable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -189,6 +190,10 @@ class Drafts:
         self.delivery = runtime.delivery
         # Decisions on drafts happen one at a time.
         self.draft_lock = asyncio.Lock()
+        # Autopilot's send of a Slack card, one at a time (send_aside), and that card. Taken before
+        # draft_lock, which it doesn't hold while it looks at Slack and posts.
+        self.sending_lock = asyncio.Lock()
+        self.sending_card = ""
         # Merge cards whose PR GitHub is merging in the background (a stack's merge).
         self.merging: set[str] = set()
 
@@ -220,15 +225,71 @@ class Drafts:
             # Their own decision comes first: one Autopilot is sending, its post not begun (it
             # may wait for Slack's connection, the lock below held), isn't posted after all.
             self.runtime.autopilot.owner_deciding(draft_id)
+            await self.sent_aside(draft_id)
+        elif handed.get("before"):
+            return await self.send_aside(draft_id, decision, handed)
         async with self.draft_lock:
             draft = self.store.draft(draft_id)
             try:
-                if draft["status"] == "uncertain":
+                if draft["status"] == "uncertain" and handed is None:
                     return await self.settle_uncertain(draft, decision)
                 return await self.decide(draft_id, decision, handed)
             finally:
                 if draft["kind"] == "github":
                     self.link_reviews()  # Replies that waited for it may go now.
+
+    async def send_aside(self, draft_id: str, decision: DraftDecision, handed: dict) -> dict:
+        """Autopilot's send (`handed`, with `before`): begun and settled as any decision is, with
+        draft_lock held, but not while it waits for Slack, looks a last time and posts: the
+        owner's decisions on other cards go by meanwhile, and its card says it is being sent."""
+        mine = False
+
+        async def take():
+            nonlocal mine
+            await self.draft_lock.acquire()
+            mine = True
+
+        def leave():
+            nonlocal mine
+            self.draft_lock.release()
+            mine = False
+
+        async def aside(send: Awaitable[str]) -> str:
+            leave()
+            try:
+                outcome = await send
+            except Held:
+                # Pending again at once: what settles the cards of a conversation finds it so.
+                self.not_sent(draft_id)
+                await take()
+                raise
+            except Exception:
+                await take()
+                raise
+            await take()
+            return outcome
+
+        async with self.sending_lock:
+            self.sending_card = draft_id
+            try:
+                await take()
+                return await self.decide(draft_id, decision, {**handed, "aside": aside})
+            finally:
+                self.sending_card = ""
+                if mine:
+                    leave()
+
+    async def sent_aside(self, draft_id: str):
+        """Autopilot's send of that card over (taken back first: its last look ends it)."""
+        if draft_id and self.sending_card == draft_id:
+            async with self.sending_lock:
+                pass
+
+    def not_sent(self, draft_id: str):
+        """A card whose send was held back at its last look: pending, as it was drafted."""
+        if self.store.draft(draft_id)["status"] == "sending":
+            self.store.delete(f"sendingat:{draft_id}")
+            self.bus.publish("draft", self.store.undrafted(draft_id))
 
     async def approve_safe(self, items: list[OkItem]) -> dict:
         """Your OK's Approve all safe (E123): of the rows the owner saw, those safe to approve
@@ -277,6 +338,8 @@ class Drafts:
         ({"autopilot": True, "before": what reads all that decides it again as it is posted, and
         raises Unsent: autopilot/replies.py)."""
         draft = self.store.draft(draft_id)
+        if draft["status"] == "uncertain":
+            raise ValueError("It isn't known whether it went out: the owner looks in Slack.")
         if draft["status"] != "pending":
             raise ValueError(handled_why(draft) or "This draft was already handled.")
         if handed is None and draft["kind"] == "slack":
@@ -425,8 +488,12 @@ class Drafts:
         self.store.set(f"sendingat:{draft_id}", now())
         try:
             if draft["kind"] == "slack":
-                outcome = await self.runtime.slack.send(
-                    draft["target"], final, **({"before": before} if before else {})
+                outcome = (
+                    await handed["aside"](
+                        self.runtime.slack.send(draft["target"], final, before=before)
+                    )
+                    if handed and before
+                    else await self.runtime.slack.send(draft["target"], final)
                 )
             else:
                 outcome = await self.runtime.github.publish_review(draft["target"], final)
@@ -436,8 +503,7 @@ class Drafts:
                     outcome += await self.resolve_conversation(draft)
         except Held:
             # Autopilot's reply: what it read last, at the moment of its post, holds it back.
-            self.store.delete(f"sendingat:{draft_id}")
-            self.bus.publish("draft", self.store.undrafted(draft_id))
+            self.not_sent(draft_id)
             raise
         except SentUnknownError as exc:
             # Slack may have taken it: never sent again by itself, and the card says so, until
@@ -1070,6 +1136,11 @@ class Drafts:
         worker's reply settles the Slack session's waiting there (settle_others); the Slack
         session's is refused where a worker follows the conversation (took it over)."""
         replaced, edits, others = [], [], []
+        # One Autopilot is sending there by now: its session drafted anew, so it doesn't go.
+        sending = self.store.draft(self.sending_card) if self.sending_card else None
+        if sending and self.same_conversation(draft["target"], sending["target"]):
+            self.runtime.autopilot.session_withdrew(sending["id"], redrafted=True)
+            await self.sent_aside(sending["id"])
         async with self.draft_lock:
             if owner := self.taken_over(draft):
                 worker, task = owner
@@ -1468,8 +1539,13 @@ class Drafts:
         reason = " ".join(reason.split())[:300]
         if not reason:
             raise ValueError("Say why, in a line the owner reads.")
+        draft_id = draft_id.strip()
+        if self.store.draft(draft_id)["session_id"] == session_id:
+            # Autopilot sends it no more, even one that waits for Slack by now.
+            self.runtime.autopilot.session_withdrew(draft_id)
+            await self.sent_aside(draft_id)
         async with self.draft_lock:
-            draft = self.store.draft(draft_id.strip())
+            draft = self.store.draft(draft_id)
             if draft["session_id"] != session_id or draft["kind"] not in {
                 "slack",
                 "github",

@@ -113,6 +113,9 @@ POSTING = "autopilot:replyposting:"
 
 # Why a reply waits for the owner (Needs you says "Set aside: …").
 CANCELLED = "you cancelled it"
+ANSWERED = "you answered it yourself"
+REDRAFTED = "it was answered or redrafted meanwhile"
+WITHDREW = "the session that drafted it took it back"
 CREDITS = "today's credits for Autopilot are used"
 WATCHING = "you paused watching"
 RUN_OVER = "Autopilot's run ended before it sent this"
@@ -914,7 +917,7 @@ class Replies:
 
     def say_it_waits(self: Autopilot, item: dict, why: str):  # type: ignore[misc]
         """A reply they were told would go out waits for them after all (not by their own act)."""
-        if why in {"", CANCELLED, TYPED, YOURS, WATCHING, RUN_OVER}:
+        if why in {"", CANCELLED, ANSWERED, REDRAFTED, WITHDREW, TYPED, YOURS, WATCHING, RUN_OVER}:
             return
         payload = item["payload"]
         self.runtime.alert(
@@ -939,7 +942,7 @@ class Replies:
             "pending",
             "sending",
         }:
-            return "it was answered or redrafted meanwhile", {}, []
+            return REDRAFTED, {}, []
         slack = self.runtime.slack
         if not self.store.settings().slack_enabled:
             return "Slack is off in Settings", {}, []
@@ -1001,7 +1004,7 @@ class Replies:
         except LookupError:
             raise Withdrawn("its card is gone", "") from None
         if draft["status"] != "pending" or draft["text"] != payload["text"]:
-            raise Withdrawn("it was answered or redrafted meanwhile", "")
+            raise Withdrawn(REDRAFTED, "")
         if why := self.reply_still(item):
             raise Withdrawn(why, why)
         if payload.get("judge"):
@@ -1046,7 +1049,9 @@ class Replies:
             self.not_known(item, str(exc))
             raise NotKnown(str(exc)) from None
         except ValueError as exc:
-            raise Withdrawn(str(exc), str(exc)) from None
+            # (Settled meanwhile, or its send isn't known: nothing to say under it.)
+            waits = self.store.draft(draft["id"])["status"] == "pending"
+            raise Withdrawn(str(exc), str(exc) if waits else "") from None
         except RuntimeError as exc:
             raise Withdrawn(f"Slack didn't take it ({exc})", "Slack didn't take it") from None
         place, cited = seen["place"], seen["cited"]
@@ -1097,8 +1102,8 @@ class Replies:
             return CREDITS
         if self.store.settings().paused:
             return WATCHING
-        if self.store.get(f"{CANCELLING}{item['entry']}"):
-            return CANCELLED
+        if why := self.store.get(f"{CANCELLING}{item['entry']}"):
+            return CANCELLED if why == "1" else why
         if self.sent_lately() >= MOST_A_DAY:
             return CAP
         place = (item.get("payload") or {}).get("place") or ""
@@ -1155,17 +1160,26 @@ class Replies:
     def owner_answered(self: Autopilot, draft: dict):  # type: ignore[misc]
         """The owner's own Send, edit, Reject or Ask to redo on a card: theirs, at once."""
         if draft["kind"] == "slack" and self.book.exists():
-            self.take_replies_back("you answered it yourself", draft_id=draft["id"])
+            self.take_replies_back(ANSWERED, draft_id=draft["id"])
 
     def owner_deciding(self: Autopilot, draft_id: str):  # type: ignore[misc]
         """The owner decides on a card (Drafts.resolve, before it waits for its turn there): the
-        reply on it, if Autopilot is sending it and its post hasn't begun, doesn't go."""
-        if not self.ticked or not self.book.exists():
+        reply on it, queued, or being sent with its post not begun, doesn't go."""
+        self.take_back(draft_id, ANSWERED)
+
+    def session_withdrew(self: Autopilot, draft_id: str, redrafted: bool = False):  # type: ignore[misc]
+        """The session that drafted a card takes it back, or drafts anew there: as the owner's own
+        decision (owner_deciding)."""
+        self.take_back(draft_id, REDRAFTED if redrafted else WITHDREW)
+
+    def take_back(self: Autopilot, draft_id: str, why: str):  # type: ignore[misc]
+        if not self.book.exists():
             return
+        self.take_replies_back(why, draft_id=draft_id)
         for item in self.pending_replies():
             ours = item["payload"].get("draft") == draft_id and item["state"] == CLAIMED
             if ours and not self.posting(item):
-                self.store.set(f"{CANCELLING}{item['entry']}", "1")
+                self.store.set(f"{CANCELLING}{item['entry']}", why)
 
     def owner_typed(self: Autopilot, row: dict):  # type: ignore[misc]
         """The owner wrote to a session in the page: what it drafted is theirs again."""
@@ -1181,7 +1195,7 @@ class Replies:
             except LookupError:
                 draft = None
             if not draft or draft["status"] != "pending":
-                self.book.withdraw_item(item, "it was answered or redrafted meanwhile", "")
+                self.book.withdraw_item(item, REDRAFTED, "")
 
     def check_replies(self: Autopilot):  # type: ignore[misc]
         """Periodic: Pause (today's credits used) or *Pause watching* takes queued replies back
