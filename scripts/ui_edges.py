@@ -22905,30 +22905,69 @@ async def round_long_messages(runtime, browser, failures: list[str]):
     await context.close()
 
 
+async def pasted_plain(page, text: str) -> float:
+    """How long the browser itself takes to paste a text, in a page that is one textarea."""
+    await page.route(f"{BASE}/plain-box", functools.partial(
+        fulfil, content_type="text/html", body="<!doctype html><textarea></textarea>"))  # fmt: skip
+    await page.goto(f"{BASE}/plain-box")
+    started = time.monotonic()
+    await paste(page, page.locator("textarea"), text)
+    return time.monotonic() - started
+
+
 async def round_long_shapes(runtime, browser, failures: list[str]):
     """0.1.72 RC1 QA, HX-1, the page's side: 150,000 characters of shapes that made a rule read a
     long run again from each of its characters (a run of "[", blank lines, a link before dots,
     Slack's stamps after spaces, short lines): pasted on Home, sent (the Router reads their start
     and end), drawn folded, and drawn whole as Markdown in the Router's card in the chat of the
-    worker it hands them to. Each step within seconds (a quadratic rule took minutes)."""
+    worker it hands them to. Each step within seconds (a quadratic rule took minutes), past what
+    the browser itself takes to paste it in a plain textarea: Chromium 161 pastes, and lays out, n
+    lines in a box in n² time (150,000 blank ones: over a minute). A shape it is slow at is pasted
+    and sent shorter, then sent whole past the box, as the page sends it, and drawn whole."""
     store = runtime.store
     router = store.get("router_id")
     context = await browser.new_context(viewport={"width": 1280, "height": 900})
     await context.grant_permissions(["clipboard-read", "clipboard-write"])
+    plain = await context.new_page()
     page = await context.new_page()
     page.on("pageerror", lambda error: failures.append(str(error)))
     await page.goto(f"{BASE}/#token={TOKEN}")
     await expect(page.locator("#application")).to_be_visible()
     box, timeline = page.locator("#composer-input"), page.locator("#timeline")
-    size = 150_000
+    # (Shorter: still past 20,000, where the Router reads a message's start and end alone.)
+    size, shorter = 150_000, 21_000
     shapes = {
-        "a run of [": "[" * size,
-        "blank lines": "x" + "\n" * (size - 2) + "x",
-        "a link before dots": "https://example.com/a" + "." * (size - 21),
-        "Slack stamps after spaces": ("ts \t| " * (size // 6 + 1))[: size - 2] + "ts",
-        "short lines": ("a\n" * (size // 2))[: size - 1] + "a",
+        "a run of [": lambda n: "[" * n,
+        "blank lines": lambda n: "x" + "\n" * (n - 2) + "x",
+        "a link before dots": lambda n: "https://example.com/a" + "." * (n - 21),
+        "Slack stamps after spaces": lambda n: ("ts \t| " * (n // 6 + 1))[: n - 2] + "ts",
+        "short lines": lambda n: ("a\n" * (n // 2))[: n - 1] + "a",
     }
-    for number, (shape, text) in enumerate(shapes.items()):
+
+    async def sent_as(shape: str, text: str) -> dict:
+        """The owner's last message on Home: stored whole, its start and end read, drawn folded."""
+        stored = [m for m in store.messages(router) if m["kind"] == "owner"][-1]
+        assert stored["text"] == text, (shape, "stored whole")
+        mine = timeline.locator(f'.msg.owner[data-id="{stored["id"]}"] .text')
+        await expect(mine).to_be_visible(timeout=20000)
+        read = runtime.backend.sessions[runtime.copilot_id(router)].sent[-1]
+        assert router_excerpt(text, stored["meta"]["ref"]) in read, (shape, "its start and end")
+        drawn = await mine.evaluate("(node) => node.textContent.length")
+        assert drawn <= 1500, (shape, drawn)
+        return stored
+
+    for number, (shape, of_size) in enumerate(shapes.items()):
+        whole = text = of_size(size)
+        # (Slow at the shorter one, it would take seconds or minutes for the whole. Asked twice, so
+        # that a busy machine's one slow moment shortens nothing.)
+        alone = await pasted_plain(plain, of_size(shorter))
+        if alone > 0.1:
+            alone = min(alone, await pasted_plain(plain, of_size(shorter)))
+        if alone > 0.1:
+            text = of_size(shorter)
+        else:
+            alone = await pasted_plain(plain, whole)
+        await page.bring_to_front()
         await page.locator(".home-item").click()
         await expect(page.locator(".home-item.selected")).to_be_visible()
         took = {}
@@ -22937,15 +22976,20 @@ async def round_long_shapes(runtime, browser, failures: list[str]):
         took["paste"] = time.monotonic() - started
         started = time.monotonic()
         await box.press("Enter")
-        mine = timeline.locator(".msg.owner").last
-        await expect(mine).to_have_attribute("data-id", re.compile(r"^\d+$"), timeout=20000)
+        await expect(timeline.locator(".msg.owner").last).to_have_attribute(
+            "data-id", re.compile(r"^\d+$"), timeout=20000
+        )
         took["send"] = time.monotonic() - started
-        stored = [m for m in store.messages(router) if m["kind"] == "owner"][-1]
-        assert stored["text"] == text, (shape, "stored whole")
-        read = runtime.backend.sessions[runtime.copilot_id(router)].sent[-1]
-        assert router_excerpt(text, stored["meta"]["ref"]) in read, (shape, "its start and end")
-        drawn = await mine.locator(".text").evaluate("(node) => node.textContent.length")
-        assert drawn <= 1500, (shape, drawn)
+        stored = await sent_as(shape, text)
+        if text != whole:
+            started = time.monotonic()
+            answer = await page.request.post(
+                f"{BASE}/api/sessions/{router}/messages", data={"text": whole},
+                headers={"x-chief-key": TOKEN, "origin": BASE},
+            )  # fmt: skip
+            assert answer.ok, await answer.text()
+            stored = await sent_as(shape, whole)
+            took["send it whole"] = time.monotonic() - started
         made = await call_tool(runtime, "spawn_worker", router, title=f"Read paste {number}",
                                instructions=f"Read it: {{owner:{stored['meta']['ref']}}}",
                                why_new="test")  # fmt: skip
@@ -22958,9 +23002,12 @@ async def round_long_shapes(runtime, browser, failures: list[str]):
         await page.locator("#session-list .item", has_text=f"Read paste {number}").click()
         await expect(timeline.locator(".card.router .body").first).to_be_visible(timeout=60000)
         took["the worker's chat"] = time.monotonic() - started
-        slow = {step: round(seconds, 2) for step, seconds in took.items() if seconds > 3}
-        assert not slow, (shape, slow)
-        log(f"{shape}: pasted, sent and drawn in "
+        allowed = {"paste": alone + 3}
+        slow = {step: round(seconds, 2) for step, seconds in took.items()
+                if seconds > allowed.get(step, 3)}  # fmt: skip
+        assert not slow, (shape, slow, f"the browser's own paste: {alone:.2f} s")
+        log(f"{shape}: {len(text):,} characters pasted (the browser alone: {alone:.2f} s), "
+            "sent and drawn in "
             + ", ".join(f"{step} {seconds:.2f} s" for step, seconds in took.items()))  # fmt: skip
     await context.close()
 
