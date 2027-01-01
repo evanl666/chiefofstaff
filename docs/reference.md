@@ -2264,16 +2264,22 @@ it with its next message, and isn't reopened for it), and the same command doesn
 half an hour.
 
 **Allow for this task** (since 0.1.83) is a second, quieter choice on some of these cards. The card
-says what it covers: a kind of action and the repository it is on, such as *deleting labels in
-acme/app*. After it:
+says what it covers: a kind of action and the repository it is on, such as *changes to PRs in
+acme/app*, or for a force push its one branch, *force pushes to feature/x in acme/app*. Nothing that
+deletes has it. After it:
 
 - The same kind of action on the same repository runs at once, by `gh`, `gh api` or GitHub's MCP
   server alike, in a worker that acts on its own or asks first. Another of that worker's cards
-  waiting that it covers whole is allowed with it. Anything else asks as before: another
-  repository, a bigger kind (a PR's base after its title; a force push after a push), one whose
-  kind or repository can't be told from the line as it is written (a variable, words `xargs` adds,
-  a folder the line may not reach), or the rest of a line that holds more, whose card names that
-  rest alone.
+  waiting that it covers whole is closed with it: that command runs as the same kind does, read
+  again when the worker runs it. Anything else asks as before: another repository, a bigger kind (a
+  PR's base after its title; after a push, one that forces, deletes, mirrors, hands the remote
+  options or goes into submodules), another branch after a force push, one whose kind or repository
+  can't be told from the line as it is written (a variable, words `xargs` adds, a folder the line
+  may not reach, a path only part of which gh fills in as the folder's), or the rest of a line that
+  holds more, whose card names that rest alone. Nor does it cover a line of a shell where an earlier
+  one may have pointed git or gh elsewhere for those after it (`export GIT_DIR=…`, `HOME`,
+  `GH_REPO` or `GH_HOST`, a function or an alias named `git`, a file it sourced that isn't the
+  shell's own set-up).
 - It is for that task in that worker. It survives a restart, and ends when the task is reported
   done, fails, is cancelled or stopped, or goes to another worker. A follow-up, a retry and a
   reopened task start without it.
@@ -2281,12 +2287,16 @@ acme/app*. After it:
   command it let run. Taken back, the next one waits on a card; a card already waiting that left out
   what it covered names that too.
 - A card has it only when all it holds is of a kind that does: for example edits to PRs (their titles
-  and descriptions, or any change of them), deleting labels or issues, a repository's own Actions
-  variables, pushes to a default branch, force pushes to other branches, or, in a worker that asks
-  first, closing PRs and changing issues. What protects you doesn't have it: going public or
-  publishing, deleting a repository, a branch, a file or your home folder, tokens, secrets and
-  permissions, comments, reviews and approvals as you, or a line the floor can't read.
-- A bare yes in chat is *Allow once*, and so is every OK of Autopilot's.
+  and descriptions, or any change of them), setting a repository's own Actions variables, pushes to
+  a default branch, a force push to the one other branch it names, or, in a worker that asks first,
+  closing PRs and changing issues. A force push has it only where the name it goes to is surely a
+  branch (written `refs/heads/…`, the worker's branch by its own name, or one GitHub lists): a tag
+  of that name, a release's maybe, never; nor a default branch or `gh-pages`. What protects you
+  doesn't have it: deleting anything (a repository, a branch, a file, your home folder, an issue, a
+  label, a milestone, a variable), going public or publishing, tokens, secrets and permissions,
+  comments, reviews and approvals as you, or a line the floor can't read.
+- A bare yes in chat is *Allow once*, and so is every OK of Autopilot's, which decides as if nothing
+  were allowed for the task: a line that also does what only you may allow is left to you.
 
 This tier, what waits for your OK, is:
 
@@ -3240,7 +3250,7 @@ the model.
   also reads a credential is refused).
   A yes is read from your own words only, the whole message one bare yes: never from
   Autopilot's answers, Slack, a team message, or your answer to a worker's question.
-- **Allow for this task, a kind and a repository.** Kept with the task and the run it was given in
+- **Allow for this task, a kind and a repository** (a force push's: a branch of it). Kept with the task and the run it was given in
   (`taskoks:<task>` in the data), and read by the floor's check and *Ask first*'s where each reason
   is decided: a reason whose kind and repositories are all allowed lets that part through, and every
   other check still reads the line. Checked again once GitHub has answered what the line was read

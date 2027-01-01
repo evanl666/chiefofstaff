@@ -399,14 +399,15 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   is stopped, or you take it back in the worker's chat. It is an OK of what you haven't seen: each
   title, label or push after it is the worker's to choose. Each command it lets run is a line in
   that chat. It is offered only where the floor can tell both, for kinds such as edits to PRs,
-  deleting labels and issues, a repository's own Actions variables, pushes to a default branch and
-  force pushes to other branches (a force push may overwrite someone's commits: protect branches
-  that matter). It is never offered for what goes public or is published, for deleting a
-  repository, a branch, a file or your home folder, for tokens, secrets and permissions, for
-  comments, reviews and approvals as you, or for a line the floor can't read. Autopilot never
-  gives it. Like the floor it reads the line's text: what a script or another program does isn't
-  read, nor what an earlier command left in the worker's folder but its git settings as they are
-  when the line is checked.
+  setting a repository's own Actions variables, pushes to a default branch and force pushes to the
+  one other branch the card names (each may overwrite someone's commits there: protect branches
+  that matter). It is never offered for deleting anything (a repository, a branch, a file, your
+  home folder, an issue, a label, a milestone, a variable), for what goes public or is published,
+  for tokens, secrets and permissions, for comments, reviews and approvals as you, or for a line
+  the floor can't read. Autopilot never gives it, nor allows more because of it. Like the floor it
+  reads the line's text, with the folder's git settings as they are when the line is checked and
+  what earlier lines of the shell exported by name: what a script or another program does isn't
+  read, nor a `git` or `gh` of the worker's own that an earlier line put first on its `PATH`.
 - Deleting your home folder waits on the floor's card by the names the shell and macOS find it by
   (since 0.1.83): `~USER` in any case, a relative name (`~/../<you>`, `"$HOME/../<you>"`, a `cd`
   then a relative name), `$PWD`, `$(pwd)` or `$OLDPWD`, the directory stack (`~+`, `~-`, `~1`; an

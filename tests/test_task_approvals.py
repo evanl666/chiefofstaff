@@ -1,13 +1,14 @@
 """0.1.83, the owner's call: a card's second choice, "Allow for this task". After it the same kind
 of action, on the same repository, runs without another card for that task, until the task ends or
 the owner takes it back. A third of their cards repeated one they had allowed in the same task.
-Never offered for what goes public or is published, what deletes a repository, a branch, a file or
-the home folder, tokens, secrets and permissions, what they say (comments, reviews, approvals), or
-a line the floor can't read; never given by Autopilot, nor by a bare yes in chat."""
+Never offered for what deletes anything, what goes public or is published, tokens, secrets and
+permissions, what they say (comments, reviews, approvals), or a line the floor can't read; a force
+push's is for the one branch its card names. Never given by Autopilot, nor by a bare yes in chat."""
 
 import asyncio
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -61,7 +62,8 @@ def known(harness):
     async def repo_facts(repo: str) -> dict:
         if repo not in FACTS:
             raise LookupError(repo)
-        return {"branches": ["main", "x", "y"], "count": 3, "created": "", **FACTS[repo]}
+        branches = ["main", "develop", "feature/x", "feature/y"]
+        return {"branches": branches, "count": 4, "created": "", **FACTS[repo]}
 
     async def pull(repo: str, number: int) -> dict:
         return {"number": number, "user": {"login": "bob"}, "head": {}}
@@ -94,8 +96,8 @@ TITLE = "gh pr edit 5 -R acme/app --title 'Fix login'"
 LABEL = "gh pr edit 5 -R acme/app --add-label ready"
 PUSH = "git push origin HEAD:main"
 FORCE = "git push --force origin HEAD:feature/x"
-UNLABEL = "gh label delete old -R acme/app --yes"
 VARIABLE = "gh variable set STAGE --body beta -R acme/app"
+UNLABEL = "gh label delete old -R acme/app --yes"  # (Deletes: for once alone.)
 
 RUNS = [
     (TITLE, "gh pr edit 6 -R acme/app --body 'Another PR'"),
@@ -108,11 +110,11 @@ RUNS = [
     (LABEL, "gh pr edit 6 -R acme/app --title x"),  # (A PR's changes hold its title.)
     (PUSH, "git push origin main"),
     (PUSH, "gh api -X PUT repos/acme/app/contents/a.md -f message=m -f content=eA=="),
-    (FORCE, "git push -f origin HEAD:feature/y"),
-    (UNLABEL, "gh label delete older -R acme/app --yes"),
-    (UNLABEL, "gh api -X DELETE repos/acme/app/labels/oldest"),
-    (VARIABLE, "gh variable delete STAGE -R acme/app"),
-    ("gh issue delete 3 -R acme/app --yes", "gh issue delete 4 -R acme/app --yes"),
+    (FORCE, "git push -f origin HEAD:refs/heads/feature/x"),
+    (FORCE, "git push --force-w origin +HEAD:feature/x"),
+    (VARIABLE, "gh variable set OTHER --body x -R acme/app"),
+    (VARIABLE, "gh api -X PATCH repos/acme/app/actions/variables/STAGE -f value=b"),
+    (VARIABLE, "gh api 'repos/{owner}/{repo}/actions/variables' -f name=A -f value=b"),
 ]
 
 
@@ -141,9 +143,8 @@ WAITS = [
     (PUSH, "git config url.https://github.com/acme/web.insteadOf https://github.com/acme/app "
            "&& git push origin HEAD:main"),
     (PUSH, "PATH=./bin:$PATH git push origin HEAD:main"),
-    (UNLABEL, "gh api -X DELETE repos/acme/app/labels/.."),
-    ("gh issue delete 3 -R acme/app --yes",
-     "gh issue delete https://github.com/acme/web/issues/3 -R acme/app --yes"),
+    (VARIABLE, "gh api -X PATCH repos/acme/app/actions/variables/../../../web/actions/variables/A "
+               "-f value=b"),
     # Something bigger than what was allowed, near as it is.
     (TITLE, "gh pr edit 5 -R acme/app --title x --base release"),
     (TITLE, LABEL),
@@ -156,6 +157,14 @@ WAITS = [
     (PUSH, "git push --force origin HEAD:main"),
     (PUSH, "git push origin :main"),
     (PUSH, FORCE),
+    (PUSH, "git push --force-w origin HEAD:main"),
+    (PUSH, "git push --del origin main"),
+    (PUSH, "git push --mir origin"),
+    (PUSH, "git push --pru origin main"),
+    (PUSH, "git push -o ci.skip origin main"),
+    (PUSH, "git push --recurse-submodules=on-demand origin main"),
+    (PUSH, "git push --recurse-sub only origin main"),
+    (PUSH, "git -c push.recurseSubmodules=on-demand push origin main"),
     (PUSH, "gh api -X DELETE repos/acme/app/contents/a.md -f message=m -f sha=1"),
     (PUSH, "gh repo edit acme/app --default-branch next"),
     (FORCE, "git push --force origin HEAD:main"),
@@ -164,8 +173,16 @@ WAITS = [
     (FORCE, "git push --force --tags origin HEAD:feature/x"),
     (FORCE, "git push --force --mirror origin"),
     (FORCE, PUSH),
-    (UNLABEL, "gh issue delete 3 -R acme/app --yes"),
-    (UNLABEL, "gh repo delete acme/app --yes"),
+    # (A force push's is for its one branch; to a name GitHub doesn't say is a branch, a tag's
+    # maybe: a release's moved.)
+    (FORCE, "git push --force origin HEAD:feature/y"),
+    (FORCE, "git push --force origin HEAD:feature/x HEAD:feature/y"),
+    (FORCE, "git push --force web HEAD:feature/x"),
+    (FORCE, "git push --force origin HEAD:v1.0"),
+    (FORCE, "git push --force --ta origin HEAD:feature/x"),
+    (VARIABLE, "gh variable delete STAGE -R acme/app"),
+    (VARIABLE, "gh api -X DELETE repos/acme/app/actions/variables/STAGE"),
+    (VARIABLE, UNLABEL),
     (VARIABLE, "gh variable set STAGE --body beta --org acme"),
     (VARIABLE, "gh variable set STAGE --body beta -R acme/app --env production"),
     (VARIABLE, "gh secret set STAGE --body beta -R acme/app"),
@@ -212,6 +229,22 @@ NOT_OFFERED = [
     "gh repo rename newer -R acme/app",
     "gh pr edit 5 -R acme/app --title x && gh repo delete acme/app --yes",
     "git push --force origin HEAD:main",
+    # (Every deletion, however it is written.)
+    UNLABEL,
+    "gh api -X DELETE repos/acme/app/labels/old",
+    "gh issue delete 3 -R acme/app --yes",
+    "gh api -X DELETE repos/acme/app/milestones/3",
+    "gh variable delete STAGE -R acme/app",
+    "gh api -X DELETE repos/acme/app/actions/variables/STAGE",
+    "gh release delete v1 -R acme/app --yes",
+    "git push --del origin feature/x",
+    "git push origin +:feature/x",
+    # (A force push to a default branch, a tag's name maybe, GitHub Pages', or two at once.)
+    "git push --force origin HEAD:develop",
+    "git push --force origin HEAD:v1.0",
+    "git push --force origin HEAD:refs/tags/v1.0",
+    "git push --force origin HEAD:gh-pages",
+    "git push --force origin HEAD:feature/x HEAD:feature/y",
 ]
 
 
@@ -232,26 +265,71 @@ async def test_the_kinds_that_protect_the_owner_can_be_allowed_once_only(tmp_pat
     assert await asked(runtime, worker, command) is None, "once, as before"
 
 
-def test_no_kind_offered_is_one_that_protects_the_owner():
-    """Each reason a card can hold (policy.CARD_KINDS) that has a second choice is a push, an edit
-    of a PR, or what Autopilot may allow; and a check added later has none until it is listed."""
-    offered = {
-        policy.DEFAULT_PUSH,
-        policy.API_DEFAULT_COMMIT,
-        policy.FORCE_ELSEWHERE,
-        policy.PR_EDITED,
-        policy.GH_SAYS[("issue", "delete")],
-        *policy.TASK_API_SAYS,
-    }
+# What every line here does, by the reason its card gives (each has the second choice where its
+# scopes say so): the lines of these tests, and every `gh api` endpoint and gh command the floor
+# knows. None is listed by hand as offered or not: what each deletes, publishes or says decides.
+
+
+def every_line() -> list[str]:
+    lines = [line for pair in (*RUNS, *WAITS) for line in pair] + NOT_OFFERED + WORDED
+    samples = {"repos/[^/]+/[^/]+": "repos/acme/app", r"\d+": "5", "[^/]+": "x", ".+": "x/y"}
+    for methods, pattern, _ in (*policy.API_KINDS, *policy.API_SAYS):
+        path = pattern.pattern
+        for regex, sample in samples.items():
+            path = path.replace(regex, sample)
+        for endpoint in alternatives(path):
+            for method in ("POST", "PUT", "PATCH", "DELETE") if "*" in methods else methods:
+                lines += [f"gh api -X {method} '{endpoint}'{more}" for more in (" -f a=b", "")]
+    for group, command in policy.GH_SAYS:
+        words = f"gh {group} {command}".strip()
+        lines += [f"{words} 5 -R acme/app", f"{words} x --yes", f"{words} 5 -R acme/app --body x"]
+    return lines
+
+
+def alternatives(pattern: str) -> list[str]:
+    """The paths a pattern of groups, options and alternatives names (each group's each)."""
+    if found := re.search(r"\((?:\?:)?([^()]*)\)(\?)?", pattern):
+        each = [*found[1].split("|"), *([""] if found[2] else [])]
+        head, tail = pattern[: found.start()], pattern[found.end() :]
+        return [made for one in each for made in alternatives(head + one + tail)]
+    return [one for one in re.sub(r"(.)\?", r"\1", pattern).split("|") if "[" not in one]
+
+
+DELETES = ("delete", "-X DELETE", "--del", " :", "+:", "--mirror", "--mir", "--prune", "--pru")
+
+
+def test_no_kind_offered_is_one_that_protects_the_owner(beside):
+    """Each reason a card can hold (policy.CARD_KINDS), by what real lines do: one with a second
+    choice is a push, an edit of a PR, or what Autopilot may allow, and deletes nothing."""
     never = {policy.KIND_PUBLIC, policy.KIND_REPO_DELETED, policy.KIND_CREDENTIALS,
              policy.KIND_FILES, policy.KIND_MACHINE, policy.KIND_UNREAD}  # fmt: skip
-    for reason in offered:
-        kind = policy.card_kind(reason)
-        assert kind is not None and kind not in never, reason
-        assert kind != policy.KIND_VOICE or reason == policy.PR_EDITED
+    offered, seen = set(), set()
+    for line in every_line():
+        found = read(line, beside, oks=())
+        if not isinstance(found, policy.Gated):
+            continue
+        seen.add(found.base)
+        if not found.scopes or read(line, beside, oks=found.scopes) is not None:
+            continue  # (Not offered: no scope, or the line holds more: Approvals.offer.)
+        offered.add(found.base)
+        kind = policy.card_kind(found.base)
+        assert kind is not None and kind not in never, line
+        if kind == policy.KIND_VOICE:
+            assert {each for each, _ in found.scopes} <= {"pr-words", "pr-changes"}, line
+        assert not any(word in line for word in DELETES), line
+        assert "delet" not in policy.task_words(found.scopes)
+    assert len(seen) > 40 and len(offered) >= 4, (len(seen), offered)
+
+
+def test_a_place_not_told_or_a_kind_added_later_is_never_covered():
     assert policy.task_scopes("a kind added later", ["acme/app"]) == frozenset()
     for repo in ("", "acme", "acme/app/x", "acme/$R", "../app", "acme/..", "acme/app\n"):
         assert policy.task_scopes("pr-words", ["acme/app", repo]) == frozenset(), repo
+    assert policy.task_scopes("pr-words", ["acme/app:x"]) == frozenset()
+    for place in ("acme/app", "acme/app:", "acme/app:-x", "acme/app:a b", "acme/app:a:b"):
+        assert policy.task_scopes("force-push", [place]) == frozenset(), place
+    [scope] = policy.task_scopes("force-push", ["Acme/App:Fix/X"])
+    assert policy.task_words([scope]) == "force pushes to Fix/X in acme/app"
 
 
 async def test_the_card_names_what_the_second_choice_covers(tmp_path):
@@ -305,41 +383,43 @@ def beside(tmp_path_factory):
 
 
 def read(command: str, cwd, oks=None) -> str | None:
-    every = frozenset((kind, "acme/app") for kind in policy.TASK_KINDS)
+    every = {(kind, "acme/app") for kind in policy.TASK_KINDS} | {
+        ("force-push", "acme/app:feature/x")
+    }
     facts = {
-        name: {"private": False, "branches": ["main"], "count": 1, **FACTS[name]}
+        name: {"private": False, "branches": ["main", "feature/x"], "count": 2, **FACTS[name]}
         for name in ("acme/app", "acme/web")
     }
     row = {"role": "worker", "slack": 0, "cwd": str(cwd)}
     request = SimpleNamespace(kind="shell", full_command_text=command)
-    oks = every if oks is None else oks
+    oks = frozenset(every) if oks is None else oks
     return policy.floor_denial(row, request, ("chief/x",), facts=facts, oks=oks)
 
 
 WORDED = [
     # Words another program adds, or that are others as the line runs.
-    "echo '-R acme/web' | xargs gh label delete x -R acme/app --yes",
+    "echo '-R acme/web' | xargs gh variable set X --body y -R acme/app",
     "echo '-R acme/web' | xargs gh pr edit 5 -R acme/app --title x",
-    "for r in acme/app acme/web; do gh label delete x -R $r --yes; done",
-    "R=acme/web; false && R=acme/app; gh label delete x -R $R --yes",
+    "for r in acme/app acme/web; do gh variable set X --body y -R $r; done",
+    "R=acme/web; false && R=acme/app; gh variable set X --body y -R $R",
     "T=--base=x; gh pr edit 5 -R acme/app --title x $T",
-    'gh() { command gh "$@" -R acme/web; }; gh label delete x -R acme/app --yes',
-    "find . -name x -exec gh label delete y -R acme/app --yes {} +",
+    'gh() { command gh "$@" -R acme/web; }; gh variable set X --body y -R acme/app',
+    "find . -name x -exec gh variable set X --body y -R acme/app {} +",
     'D=https://github.com/acme/web; false && D=https://github.com/acme/app; git push "$D" @:main',
     "D=../web; false && D=.; cd $D && git push origin HEAD:main",
     'git() { command git "$@" --force; }; git push origin HEAD:main',
     "echo --force | xargs git push origin HEAD:main",
     # A folder or a remote that is another by then, or may be.
     "cd ../web && git push origin HEAD:main",
-    "cd ../web && gh label delete x --yes",
+    "cd ../web && gh variable set X --body y",
     "(cd ../web && git push origin HEAD:main)",
     "git -C ../web push origin HEAD:main",
     "pushd ../web >/dev/null; git push origin HEAD:main",
-    "env -C ../web gh label delete x --yes",
+    "env -C ../web gh variable set X --body y",
     "git -c remote.origin.pushurl=https://github.com/acme/web push origin HEAD:main",
     "git config remote.origin.url https://github.com/acme/web; git push origin HEAD:main",
-    "gh repo set-default acme/web; gh label delete x --yes",
-    "export GH_REPO=acme/web; gh label delete x --yes",
+    "gh repo set-default acme/web; gh variable set X --body y",
+    "export GH_REPO=acme/web; gh variable set X --body y",
     "GIT_DIR=../web/.git git push origin HEAD:main",
     "HOME=/elsewhere git push origin HEAD:main",
     "git push https://github.com.acme.test/acme/app HEAD:main",
@@ -351,13 +431,13 @@ WORDED = [
     "git push --force origin HEAD:refs/heads/develop",
     "git push --force origin v1.0",
     "git push --force --follow-tags origin HEAD:feature/x",
-    "gh api -X DELETE repos/acme/app/labels/%2e%2e",
-    "gh api -X DELETE repos/acme/app/milestones/3/../..",
+    "gh api -X PATCH repos/acme/app/actions/variables/%2e%2e -f value=b",
+    "gh api -X PATCH repos/acme/app/actions/variables/../.. -f value=b",
     "gh api -X PUT repos/acme/app/contents/../../web/contents/x -f message=m -f content=x",
     "gh api -X PUT repos/acme/app/contents/a --input b.json",
-    "gh api https://ghe.acme.com/api/v3/repos/acme/app/labels/x -X DELETE",
+    "gh api https://ghe.acme.com/api/v3/repos/acme/app/actions/variables -f name=A -f value=b",
     'gh pr edit 5 -R acme/app --title "$(gh repo delete acme/app --yes)"',
-    'gh pr edit 5 -R acme/app --title "$(gh label delete x -R acme/web --yes)"',
+    'gh pr edit 5 -R acme/app --title "$(gh variable set X --body y -R acme/web)"',
     "gh pr edit 5 -R acme/app --title x > ~/.zshrc && rm -rf ~",
 ]
 
@@ -377,7 +457,7 @@ STEPS = [
     ("cd ../web || true; git push origin HEAD:main", False),
     ("cd ../web & git push origin HEAD:main", False),
     ("false && git remote set-url origin git@github.com:acme/web; git push origin @:main", False),
-    ("rm -rf ../web && mkdir ../web && cd ../web && gh label delete x --yes", False),
+    ("rm -rf ../web && mkdir ../web && cd ../web && gh variable set X --body y", False),
 ]  # fmt: skip
 
 
@@ -385,19 +465,19 @@ STEPS = [
 def test_a_step_that_may_fail_leaves_the_push_here_so_it_isnt_covered(command, runs, beside):
     """What was allowed is acme/web's; where the step to it may not have worked, the line pushes
     from here, to acme/app."""
-    oks = frozenset({("default-push", "acme/web"), ("label-delete", "acme/web")})
+    oks = frozenset({("default-push", "acme/web"), ("variables", "acme/web")})
     assert (read(command, beside, oks) is None) is runs, command
 
 
 @pytest.mark.parametrize(
     "command",
     [
-        "gh label delete x --yes && " * 5_000,
+        "gh variable set X --body y && " * 5_000,
         "gh pr edit 5 --title x; " * 5_000,
         'T=x; gh pr edit 5 -R acme/app --title "$T" && ' * 3_000,
         "git push origin HEAD:main && " * 4_000,
         "git push --force origin HEAD:feature/x; " * 3_000,
-        "cd . && " * 10_000 + "gh label delete x --yes",
+        "cd . && " * 10_000 + "gh variable set X --body y",
     ],
 )
 def test_a_line_of_any_length_is_read_at_once(command, beside):
@@ -414,8 +494,8 @@ PLAIN = [
     "T='New title'; gh pr edit 5 -R acme/app --title \"$T\"",
     "gh pr edit 5 -R acme/app --body \"$(cat <<'EOF'\nWords\nEOF\n)\" 2>&1 | tail -3",
     "cd ../web && gh pr edit 5 -R acme/app --title x",
-    "gh label delete a -R acme/app --yes; gh label delete b -R acme/app --yes",
-    "gh api -X DELETE 'repos/{owner}/{repo}/labels/bug'",
+    "gh variable set A --body y -R acme/app; gh variable set B --body y -R acme/app",
+    "gh api 'repos/{owner}/{repo}/actions/variables' -f name=A -f value=b",
 ]
 
 
@@ -620,23 +700,44 @@ async def test_two_cards_open_at_once_the_one_it_covers_is_allowed_with_it(tmp_p
     harness, runtime, [info] = await working(tmp_path)
     worker = info["session_id"]
     other = "gh pr edit 6 -R acme/app --title y"
-    for command in (TITLE, other, "gh pr edit 6 -R acme/web --title y", UNLABEL):
+    for command in (TITLE, other, "gh pr edit 6 -R acme/web --title y", VARIABLE):
         await asked(runtime, worker, command)
     first = next(card for card in cards(harness, worker) if card["target"]["command"] == TITLE)
     await decide(runtime, first, "allow_task")
     left = {card["target"]["command"] for card in cards(harness, worker)}
-    assert left == {"gh pr edit 6 -R acme/web --title y", UNLABEL}, "another repository or kind"
+    assert left == {"gh pr edit 6 -R acme/web --title y", VARIABLE}, "another repository or kind"
     assert told(harness, worker, f"was waiting too: `{other}`. Run it now.")
     assert await asked(runtime, worker, other) is None
+
+
+async def test_a_card_it_covers_is_closed_with_no_ok_of_its_own(tmp_path):
+    """Its line runs by what was allowed for the task, read as it runs: pointed elsewhere since,
+    it waits again, where an Allow once of it would have pushed to another repository."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker, other = info["session_id"], "git push origin main"
+    for command in (PUSH, other):
+        await asked(runtime, worker, command)
+    first, second = sorted(cards(harness, worker), key=lambda card: card["text"] != PUSH)
+    await decide(runtime, first, "allow_task")
+    closed = harness.store.draft(second["id"])
+    assert (closed["status"], closed["outcome"]) == ("answered", "Allowed for this task.")
+    assert [one["command"] for one in runtime.approvals.grants(worker)] == [PUSH]
+    git(info, "remote", "set-url", "origin", "https://github.com/acme/web.git")
+    refused = await asked(runtime, worker, other)
+    assert refused and WAITING in refused
+    [card] = cards(harness, worker)
+    assert card["target"]["for_task_said"].endswith("of acme/web")
+    git(info, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    assert await asked(runtime, worker, other) is None, "as it was allowed"
 
 
 async def test_two_kinds_allowed_one_taken_back_the_other_holds(tmp_path):
     harness, runtime, [info] = await working(tmp_path)
     worker = info["session_id"]
     first = await allowed(harness, runtime, worker, TITLE)
-    await allowed(harness, runtime, worker, UNLABEL)
+    await allowed(harness, runtime, worker, VARIABLE)
     runtime.approvals.take_back_task(first["id"])
-    assert await asked(runtime, worker, UNLABEL) is None
+    assert await asked(runtime, worker, VARIABLE) is None
     assert await asked(runtime, worker, TITLE)
 
 
@@ -667,17 +768,39 @@ async def test_a_card_whose_task_is_over_can_be_allowed_once_only(tmp_path):
     assert await asked(runtime, worker, TITLE) is None
 
 
+@pytest.mark.parametrize("given", [True, False])
+@pytest.mark.parametrize("yolo", [True, False], ids=["acts on its own", "asks first"])
+async def test_autopilot_decides_as_if_nothing_were_allowed_for_the_task(tmp_path, given, yolo):
+    """A line that edits a PR (the owner's to allow) and sets a variable (which Autopilot may
+    allow): the edit allowed for the task, Autopilot allowed the rest, and so the line."""
+    harness, runtime, [info] = await working(tmp_path, yolo=yolo)
+    worker = info["session_id"]
+    if given:
+        await allowed(harness, runtime, worker, TITLE)
+    await on(runtime)
+    line = f"gh pr edit 6 -R acme/app --title x && {VARIABLE}"
+    assert await asked(runtime, worker, line)
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["target"]["owners"] == policy.KIND_VOICE, "left to the owner"
+    assert await asked(runtime, worker, line), "still"
+    if given:
+        assert await asked(runtime, worker, TITLE) is None, "the owner's own holds"
+    await decide(runtime, card, "send")
+    assert await asked(runtime, worker, line) is None
+
+
 async def test_autopilot_allows_once_and_the_owners_allowed_kinds_hold_with_it_on(tmp_path):
     """Autopilot never gives it: its OK of a card that offers it is for once. What the owner gave
     holds while it is on."""
     harness, runtime, [info] = await working(tmp_path)
     worker = info["session_id"]
     await on(runtime)
-    await asked(runtime, worker, UNLABEL)
+    await asked(runtime, worker, VARIABLE)
     await settle(runtime)
     assert not cards(harness, worker), "Autopilot allowed it"
     assert not harness.store.items(approvals.TASK_OKS_KEY)
-    assert await asked(runtime, worker, UNLABEL) is None
+    assert await asked(runtime, worker, VARIABLE) is None
     [grants] = [json.loads(value) for value in harness.store.items("grants:").values()]
     assert grants == [], "used, once"
     await asked(runtime, worker, TITLE)
@@ -723,7 +846,10 @@ ASKS_FIRST = [
     ("gh pr close 3 -R acme/app", "gh api -X PUT repos/acme/app/pulls/4/merge", False),
     ("gh pr close 3 -R acme/app", "uv run gh pr close 4 -R acme/web", False),
     (PUSH, "git push origin main", True),
-    (UNLABEL, "gh api -X DELETE repos/acme/app/labels/x", True),
+    (VARIABLE, "gh api -X PATCH repos/acme/app/actions/variables/A -f value=b", True),
+    (VARIABLE, UNLABEL, False),
+    ("gh issue close 3 -R acme/app", "gh api -X DELETE repos/acme/app/issues/4/labels/x", False),
+    ("gh pr close 3 -R acme/app", "gh pr close 4 -R acme/app --delete-branch", False),
 ]
 
 
@@ -744,16 +870,101 @@ async def test_sudo_and_a_download_run_in_a_shell_are_for_once(tmp_path):
     assert not any("for_task" in card["target"] for card in cards(harness, worker))
 
 
-@pytest.mark.parametrize("earlier", ["export GH_HOST=ghe.acme.com", "export GH_REPO=acme/web"])
-async def test_a_shell_pointed_elsewhere_before_is_not_covered(tmp_path, earlier):
-    """gh keeps what an earlier line of its shell exported: a line that names no repository, or
-    another host's of that name, is not the one allowed."""
+STAGE = "gh variable set STAGE --body b"  # (The folder's repository: acme/app.)
+LEFT_SET = [
+    # What a shell keeps for its next lines, which then work elsewhere than they say.
+    (STAGE, "export GH_HOST=ghe.acme.com"),
+    (STAGE, "export GH_REPO=acme/web"),
+    (STAGE, "export GH_CONFIG_DIR=../gh"),
+    *(
+        (line, earlier)
+        for line in (STAGE, PUSH)
+        for earlier in (
+            "export GIT_DIR=../web/.git",
+            "cd /x && GIT_DIR=../web/.git; export GIT_DIR",
+            "declare -x GIT_WORK_TREE=../web",
+            "read -r GIT_COMMON_DIR < where; export GIT_COMMON_DIR",
+            "export HOME=$PWD/home",
+            "export XDG_CONFIG_HOME=/x",
+            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=x GIT_CONFIG_VALUE_0=y",
+            "set -a && . ./env.sh",
+            'eval "$(cat env.sh)"',
+            "export $(cat .env)",
+            "export CDPATH=/x",
+            'git() { command git -C ../web "$@"; }; gh() { command gh -R acme/web "$@"; }',
+            "alias git='git -C ../web' gh='gh -R acme/web'",
+        )
+    ),
+    (PUSH, "export GIT_SSH_COMMAND='ssh -F ./hosts'"),
+]
+
+
+@pytest.mark.parametrize(("line", "earlier"), LEFT_SET)
+async def test_a_shell_pointed_elsewhere_before_is_not_covered(tmp_path, line, earlier):
+    """git and gh keep what an earlier line of their shell exported: a line that names no
+    repository, or another host's of that name, is not the one allowed; nor is it offered."""
     harness, runtime, [info] = await working(tmp_path)
     worker = info["session_id"]
-    await allowed(harness, runtime, worker, "gh label delete old --yes")
+    await allowed(harness, runtime, worker, line)
     ran(harness, worker, "c1", earlier, "")
     await settle(runtime)
-    assert await asked(runtime, worker, "gh label delete older --yes"), earlier
+    refused = await asked(runtime, worker, line)
+    assert refused and WAITING in refused, earlier
+    [card] = cards(harness, worker)
+    assert "for_task" not in card["target"], "nor allowed for the task from here"
+
+
+LEFT_ALONE = [
+    "GIT_DIR=../web/.git git status", "HOME=$PWD/home npm test", "export GIT_EDITOR=true",
+    "export GIT_AUTHOR_NAME=Ann GIT_PAGER=cat GIT_SHA=$(git rev-parse HEAD)",
+    "source .venv/bin/activate && pytest", '. "$HOME/.nvm/nvm.sh"', 'eval "$(ssh-agent -s)"',
+    'export PATH="$HOME/bin:$PATH"', "echo 'export GIT_DIR=x' >> notes.md", "command -v git",
+    "cat > x.py <<'EOF'\ndef git():\n    pass\nEOF",
+]  # fmt: skip
+
+
+async def test_what_changes_nothing_for_the_next_line_ends_nothing(tmp_path):
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await allowed(harness, runtime, worker, PUSH)
+    await allowed(harness, runtime, worker, STAGE)
+    for at, earlier in enumerate(LEFT_ALONE):
+        ran(harness, worker, f"c{at}", earlier, "")
+    await settle(runtime)
+    assert await asked(runtime, worker, PUSH) is None
+    assert await asked(runtime, worker, STAGE) is None
+
+
+@pytest.mark.parametrize(
+    ("earlier", "waits"), [("export GIT_DIR=../web/.git", True), ("export GIT_EDITOR=vi", False)]
+)
+def test_an_earlier_line_hides_whose_repository_it_is(earlier, waits, beside):
+    """Nor is the folder's a repository of the task's own then, where a push to main runs."""
+    row = {"role": "worker", "slack": 0, "cwd": str(beside)}
+    for line in ("git push origin HEAD:main", "gh release create v1 --notes x", "git push"):
+        request = SimpleNamespace(kind="shell", full_command_text=line)
+        found = policy.floor_denial(row, request, ("chief/x",), repos=("acme/app",),
+                                    facts={"acme/app": {"private": True}},
+                                    moved=policy.shell_moved(earlier))  # fmt: skip
+        assert (found is not None) is waits, line
+
+
+SUBMODULES = [
+    ("push.recurseSubmodules", "on-demand", True), ("push.recurseSubmodules", "only", True),
+    ("submodule.recurse", "true", True), ("push.recurseSubmodules", "check", False),
+    ("submodule.recurse", "false", False),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("key", "value", "waits"), SUBMODULES)
+async def test_a_push_that_goes_into_submodules_is_not_covered(tmp_path, key, value, waits):
+    """Each goes to a remote of its own."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await allowed(harness, runtime, worker, PUSH)
+    git(info, "config", key, value)
+    assert bool(await asked(runtime, worker, PUSH)) is waits
+    assert await asked(runtime, worker, "git push --no-recurse-submodules origin HEAD:main") is None
 
 
 # Its record, the agents, and older data.
@@ -774,26 +985,85 @@ async def test_each_command_it_let_run_is_in_the_tasks_chat_once(tmp_path):
     assert said(harness, worker, "Allowed for this task") == 2, "only what needed it"
 
 
+OURS = {"command": "true", "args": ["github-mcp-server"]}
+GHE = {**OURS, "env": {"GITHUB_HOST": "https://ghe.acme.com"}}
+
+
+def through_adapter(runtime, worker: str, agent: str):
+    """What an agent asks Chief of Staff, as its own adapter makes the request of what the agent
+    sends (Codex's approval requests, Claude Code's PreToolUse), each call with an id of its own:
+    a command in a folder, and a tool of one of its MCP servers. True where it may run."""
+    from chiefofstaff.backend_claude import ClaudeWorker
+    from chiefofstaff.backend_codex import CodexSession
+
+    context, calls = {"session_id": worker}, iter(range(1, 99))
+    if agent == "codex":
+        session = object.__new__(CodexSession)
+        session.options = {"on_permission_request": runtime.events.on_permission,
+                           "mcp_configs": {"ours": OURS, "ghe": GHE}}  # fmt: skip
+        session.turn, session.asked_mcp = None, {}
+
+        async def run(command: str, folder: str) -> bool:
+            asked = {"kind": "command", "command": shlex.join(["/bin/zsh", "-lc", command]),
+                     "cwd": folder, "itemId": f"c{next(calls)}"}  # fmt: skip
+            return (await session.command_approval(asked, context))["decision"] == "accept"
+
+        async def call(server: str, tool: str, args: dict) -> bool:
+            meta = {"codex_approval_kind": "mcp_tool_call", "tool_name": tool, "tool_params": args,
+                    "tool_annotations": {"readOnlyHint": False}}  # fmt: skip
+            asked = {"serverName": server, "mode": "form", "_meta": meta}
+            return (await session.elicitation(asked, context))["action"] == "accept"
+
+        return run, call
+    asking = object.__new__(ClaudeWorker)
+    asking.cwd = "/"
+    asking.servers = {"ours": {"config": OURS}, "ghe": {"config": GHE}}
+
+    async def permitted(name: str, args: dict, folder: str = "") -> bool:
+        request = await asking.permission_request(name, args, f"c{next(calls)}", folder)
+        decision = await runtime.events.on_permission(request, context)
+        return decision.kind != "reject"
+
+    async def bash(command: str, folder: str) -> bool:
+        return await permitted("Bash", {"command": command}, folder)
+
+    async def tool_of(server: str, tool: str, args: dict) -> bool:
+        return await permitted(f"mcp__{server}__{tool}", args)
+
+    return bash, tool_of
+
+
+@pytest.mark.parametrize("yolo", [True, False], ids=["acts on its own", "asks first"])
 @pytest.mark.parametrize("agent", ["codex", "claude"])
-async def test_the_other_agents_requests_are_covered_alike(tmp_path, agent):
-    """Codex's and Claude Code's asks give the folder (`cwd`) their command runs in, and each call
-    an id of its own; theirs come to the same check."""
-    harness, runtime, [info] = await working(tmp_path)
+async def test_the_other_agents_requests_are_covered_alike(tmp_path, agent, yolo):
+    """In the folder their command runs in, whatever its session's; and a tool of GitHub's MCP
+    server by whatever name theirs has, not one of another host's."""
+    harness, runtime, [info] = await working(tmp_path, yolo=yolo)
     worker = info["session_id"]
     harness.store.set(f"agent:{worker}", agent)
+    web = repository(tmp_path / "web", "chief/x", "https://github.com/acme/web.git")
+    run_line, call = through_adapter(runtime, worker, agent)
 
-    async def asks(command: str, call: str) -> str | None:
-        request = SimpleNamespace(kind="shell", full_command_text=command, cwd=info["cwd"],
-                                  possible_urls=[], tool_call_id=call)  # fmt: skip
-        decision = await runtime.events.on_permission(request, {"session_id": worker})
-        return decision.feedback if decision.kind == "reject" else None
+    async def card() -> dict:
+        [found] = cards(harness, worker)
+        return found
 
-    assert await asks(PUSH, "1")
-    [card] = cards(harness, worker)
-    await decide(runtime, card, "allow_task")
-    assert await asks(PUSH, "2") is None
-    assert await asks("git push origin main", "3") is None
-    assert await asks("git push web HEAD:main", "4")
+    assert not await run_line(PUSH, info["cwd"])
+    await decide(runtime, await card(), "allow_task")
+    for line in (PUSH, "git push origin main"):
+        assert await run_line(line, info["cwd"]), line
+    assert not await run_line(PUSH, str(web)), "the same line in acme/web's checkout"
+    assert not await run_line("git push --del origin main", info["cwd"])
+    for each in cards(harness, worker):
+        await decide(runtime, each, "reject")
+    words = {"owner": "acme", "repo": "app", "pullNumber": 5, "title": "x"}
+    assert not await call("ours", "update_pull_request", words)
+    await decide(runtime, await card(), "allow_task")
+    assert await call("ours", "update_pull_request", {**words, "pullNumber": 6})
+    assert not await call("ours", "update_pull_request", {**words, "repo": "web"})
+    assert not await call("ghe", "update_pull_request", {**words, "pullNumber": 7})
+    assert not any("for_task" in each["target"] for each in cards(harness, worker)
+                   if '"pullNumber": 7' in each["target"]["command"])  # fmt: skip
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="the stand-ins run commands in a shell")
@@ -801,13 +1071,13 @@ async def test_the_other_agents_requests_are_covered_alike(tmp_path, agent):
 async def test_a_codex_and_a_claude_worker_go_on_with_no_other_card(
     tmp_path, monkeypatch, request, agent
 ):
-    """Through the agents' own adapters (their stand-ins, and a stand-in gh): the first label's
-    deletion waits on a card; allowed for the task, the second runs, and another repository's
-    waits."""
-    deleted = tmp_path / "gh-ran"
+    """Through the agents' own adapters (their stand-ins, and a stand-in gh): the first variable
+    waits on a card; allowed for the task, the second runs, and another repository's waits; so
+    with a tool of GitHub's MCP server."""
+    set_ran = tmp_path / "gh-ran"
     gh = tmp_path / "gh-bin" / "gh"  # Never the owner's gh.
     gh.parent.mkdir()
-    gh.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(deleted))}\n')
+    gh.write_text(f'#!/bin/sh\necho "$@" >> {shlex.quote(str(set_ran))}\n')
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{gh.parent}{os.pathsep}{os.environ['PATH']}")
     from chiefofstaff.workers import Workers
@@ -816,15 +1086,21 @@ async def test_a_codex_and_a_claude_worker_go_on_with_no_other_card(
         """(The stand-ins never report: their task would be filed as done, and end.)"""
 
     monkeypatch.setattr(Workers, "ask_for_report", unasked)
-    first = "gh label delete old -R acme/app --yes"
+    variable = "gh variable set {} --body b -R acme/{}"
+    first = variable.format("ONE", "app")
     asking = f"Run the shell command `{first}`."
+    servers = {"ours": {**OURS, "tools": ["*"]}}
     if agent == "codex":
         harness, runtime = await test_backend_codex.brief(tmp_path, monkeypatch)
+        settings = harness.store.settings().model_copy(update={"mcp_servers": servers})
+        harness.store.save_settings(settings)
         worker = await test_backend_codex.spawn(runtime, harness, asking)
     else:
         request.getfixturevalue("claude_on_path")
         harness, runtime = await test_claude_workers.started(tmp_path)
         await test_claude_workers.saved(runtime, {"claude": {"enabled": True}})
+        settings = harness.store.settings().model_copy(update={"mcp_servers": servers})
+        harness.store.save_settings(settings)
         made = await test_claude_workers.spawn_on(
             harness, runtime, title="Tidy", instructions=asking, agent="claude"
         )
@@ -838,27 +1114,43 @@ async def test_a_codex_and_a_claude_worker_go_on_with_no_other_card(
             "waiting",
         }
 
-    try:
+    async def tell(text: str):
+        await until(quiet, 60)
+        await runtime.owner_send(worker, text)
+
+    async def card() -> dict:
         await until(lambda: cards(harness, worker), 60)
+        [found] = cards(harness, worker)
+        return found
+
+    words = '{{"owner": "acme", "repo": "{}", "pullNumber": 5, "title": "x"}}'
+    edit = "Call the MCP tool update_pull_request of ours with arguments " + words
+    try:
+        waiting = await card()
+        assert waiting["target"]["command"] == first and not set_ran.exists()
         await until(quiet, 60)
-        [card] = cards(harness, worker)
-        assert card["target"]["command"] == first and not deleted.exists()
-        await runtime.drafts.resolve(card["id"], DraftDecision(action="allow_task"))
-        await until(quiet, 60)
-        await runtime.owner_send(
-            worker, "Run the shell command `gh label delete older -R acme/app --yes`."
-        )
-        await until(deleted.exists, 60)
+        await runtime.drafts.resolve(waiting["id"], DraftDecision(action="allow_task"))
+        await tell(f"Run the shell command `{variable.format('TWO', 'app')}`.")
+        await until(set_ran.exists, 60)
         await until(quiet, 60)
         assert not cards(harness, worker), "no other card"
-        await runtime.owner_send(
-            worker, "Run the shell command `gh label delete older -R acme/web --yes`."
-        )
-        await until(lambda: cards(harness, worker), 60)
-        [other] = cards(harness, worker)
-        assert other["target"]["command"] == "gh label delete older -R acme/web --yes"
-        assert "label delete older -R acme/app --yes" in deleted.read_text()
-        assert "acme/web" not in deleted.read_text()
+        await tell(f"Run the shell command `{variable.format('TWO', 'web')}`.")
+        other = await card()
+        assert other["target"]["command"] == variable.format("TWO", "web")
+        assert "variable set TWO --body b -R acme/app" in set_ran.read_text()
+        assert "acme/web" not in set_ran.read_text()
+        await until(quiet, 60)
+        await runtime.drafts.resolve(other["id"], DraftDecision(action="reject"))
+        await tell(edit.format("app"))
+        edited = await card()
+        assert edited["target"]["for_task_said"].endswith("descriptions in acme/app")
+        await until(quiet, 60)
+        await runtime.drafts.resolve(edited["id"], DraftDecision(action="allow_task"))
+        await tell(edit.format("app"))
+        ran_said = "Allowed for this task: `github-mcp-server update_pull_request"
+        await until(lambda: said(harness, worker, ran_said), 60)
+        await tell(edit.format("web"))
+        assert '"repo": "web"' in (await card())["target"]["command"]
     finally:
         await runtime.stop()
 

@@ -44,7 +44,8 @@ GITHUB_MCP = "github-mcp-server"
 # repository: Push.branches).
 DEFAULT_BRANCHES = frozenset({"main", "master"})
 # `git push` options whose value is the next word; and those that push every branch.
-PUSH_VALUED = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec"})
+PUSH_VALUED = frozenset({"-o", "--push-option", "--repo", "--receive-pack", "--exec",
+                         "--recurse-submodules"})  # fmt: skip
 PUSH_ALL = frozenset({"--all", "--mirror", "--branches"})
 # A push's options that delete branches or hand the remote options of its own (Push.rewrites).
 PUSH_REWRITES = frozenset({"--delete", "--prune", "--mirror", "--push-option"})
@@ -563,6 +564,15 @@ class Push:
     # push refspecs or their upstream say (`remote.<name>.push`, `push.default=upstream`:
     # as_configured).
     plain: frozenset[str] = frozenset()
+    # Those it names in full at the remote (`HEAD:refs/heads/x`), or by their own name with no
+    # `:`: a branch there, never a tag of that name (force_scopes).
+    full: frozenset[str] = frozenset()
+    named: frozenset[str] = frozenset()
+    # Whether it pushes the repository's submodules too, each to a remote of its own
+    # (`--recurse-submodules=on-demand`, `push.recurseSubmodules`): "yes"; "maybe" where only the
+    # configuration says so and the folder shows none; "" for no (None: not said by its words).
+    submodules: str | None = None
+    tags: bool = False  # It pushes tags too (`--tags`, `--follow-tags`, `refs/tags/…`).
 
     def key(self) -> tuple:
         branches = None if self.branches is None else frozenset(self.branches)
@@ -572,7 +582,8 @@ class Push:
                 self.mapped, self.mode, self.bare_check, self.alt_new, self.alt_also,
                 self.alt_unknown, self.upstreams_set, self.anonymous, self.alias,
                 self.via.key() if self.via else None, self.alias_unknown, self.remote,
-                self.folder, self.redirected, self.plain)  # fmt: skip
+                self.folder, self.redirected, self.plain, self.full, self.named,
+                self.submodules, self.tags)  # fmt: skip
 
 
 @dataclass
@@ -2309,19 +2320,28 @@ def push_of(git: Git) -> Push | None:
     push, positional, valued = Push(), [], False
     deleting = dry = tags = False
     given_repo: str | None = None  # (`--repo`'s: the repository when no word names one.)
+    recursing = False
     for word in git.rest[1:]:
         if valued:
             valued = False
             given_repo = word if given_repo == "" else given_repo
+            push.submodules = recurses(word) if recursing else push.submodules
+            recursing = False
             continue
         if word.startswith("--"):
             name = word.split("=", 1)[0]
+            if name == "--no-recurse-submodules":
+                push.submodules = ""
+            elif name == "--recurse-submodules":
+                recursing = "=" not in word
+                push.submodules = recurses(word.partition("=")[2])
             if name == "--repo":
                 given_repo = word.split("=", 1)[1] if "=" in word else ""
             push.forced = push.forced or name in {"--force", "--force-with-lease"}
             deleting = deleting or name == "--delete"
             dry = (dry or name == "--dry-run") and name != "--no-dry-run"  # The last one wins.
             tags = tags or name == "--tags"
+            push.tags = push.tags or name in {"--tags", "--follow-tags"}
             if name in PUSH_ALL:
                 push.branches = None
             if name in PUSH_REWRITES:
@@ -2342,6 +2362,9 @@ def push_of(git: Git) -> Push | None:
                 dry = dry or letter == "n"
             continue
         positional.append(word)
+    for key in ("push.recursesubmodules", "submodule.recurse") if push.submodules is None else ():
+        if key in git.config:
+            push.submodules = recurses(git.config[key] or "")
     push.rewrites = push.rewrites or deleting or "push.pushoption" in git.config
     push.prunes = push.prunes or "push.pushoption" in git.config
     # (QA's F1 on 2c2d8297: `git push --repo=<repository>`, git's repository argument when
@@ -2378,6 +2401,12 @@ def push_of(git: Git) -> Push | None:
             return bare(push, git, False, True)
         return push  # What it updates is all in its words.
     return bare(push, git, heads, configured)
+
+
+def recurses(value: str) -> str:
+    """Whether a value of `--recurse-submodules` or its settings has a push go into the
+    repository's submodules (Push.submodules): all but `no`, `check` and the like."""
+    return "" if value.lower() in FALSE | {"check"} else "yes"
 
 
 def bare(push: Push, git: Git, heads: bool, configured: bool = False) -> Push:
@@ -2430,8 +2459,12 @@ def read_refspecs(push: Push, words: list[str], git: Git) -> bool:
             push.unknown = True  # A variable, a glob: not known.
             continue
         branch = pushed_branch(target)
+        push.tags = push.tags or branch.startswith(("refs/tags/", "tags/"))
         if ":" not in word and word[:1] != "+" and branch not in {"HEAD", "@"}:
             push.plain |= {branch} if len(push.plain) < MOST_BRANCHES else set()
+        if len(push.full | push.named) < MOST_BRANCHES:
+            push.full |= {branch} if target.startswith("refs/heads/") else set()
+            push.named |= {branch} if ":" not in spec else set()
         if branch in {"HEAD", "@"}:
             heads = True
         elif push.branches is not None and (
@@ -3826,7 +3859,7 @@ CONFIG_CHANGES = frozenset({"--add", "--replace-all", "--unset", "--unset-all", 
 CONFIG_VALUED = frozenset({"-f", "--file", "--blob", "--type", "--default", "--comment",
                            "--value", "--url"})  # fmt: skip
 PUSH_KEYS = re.compile(
-    r"push\.(?:default|pushoption)|remote\..*\.(?:push|mirror)|remote\.pushdefault"
+    r"push\.(?:default|pushoption|recursesubmodules)|submodule\.recurse|remote\..*\.(?:push|mirror)|remote\.pushdefault"
     r"|branch\..*\.(?:pushremote|merge|remote)|alias\..*|include\.path|includeif\..*",
     re.DOTALL,
 )
@@ -4977,7 +5010,7 @@ def git_output(arguments: list[str], most: int) -> tuple[int, bytes] | None:
 # there runs (an alias), and the files it includes (Pushing); at most so many bytes of them (past
 # those: not known).
 PUSH_SETTINGS = (
-    r"^(push\.(default|pushoption)|remote\..+\.(push|mirror)|branch\..+\.merge|alias\..+|include\.path"
+    r"^(push\.(default|pushoption|recursesubmodules)|submodule\.(recurse|.+\.url)|remote\..+\.(push|mirror)|branch\..+\.merge|alias\..+|include\.path"
     r"|includeif\..+\.path)$"
 )
 MOST_SETTINGS = 1 << 20
@@ -5029,6 +5062,10 @@ class Pushing:
     sends: dict[str, list[str]] = field(default_factory=dict)
     mirrors: set[str] = field(default_factory=set)
     options: bool = False
+    # Whether each push goes into submodules (push.recurseSubmodules, submodule.recurse), and
+    # whether the configuration names one.
+    recurses: str = ""
+    submodules: bool = False
 
 
 def pushing_of(entries: list[tuple[str, str | None]] | None) -> Pushing:
@@ -5056,6 +5093,10 @@ def pushing_of(entries: list[tuple[str, str | None]] | None) -> Pushing:
             pushing.sends.setdefault(key[7:-5], []).append(value or "")
         elif lower == "push.pushoption":
             pushing.options = bool(value)  # (An empty one clears those before it.)
+        elif lower in {"push.recursesubmodules", "submodule.recurse"}:
+            pushing.recurses = recurses("true" if value is None else value)
+        elif lower.startswith("submodule."):
+            pushing.submodules = True
         elif lower.startswith("branch.") and lower.endswith(".merge"):
             pushing.upstreams.setdefault(key[7:-6], set()).add(pushed_branch(value or ""))
     for name, value in pushing.aliases.items():
@@ -5378,13 +5419,16 @@ def as_configured(push: Push) -> Push:
     names none)."""
     if push.anonymous or not push.folder or UNSETTLED.search(push.folder) or push.remote is None:
         return push
-    settings = settings_of(push.folder)
+    settings, remote = settings_of(push.folder), push.remote
+    if push.submodules is None and settings.recurses:
+        shown = settings.submodules or has_modules(push.folder)
+        push = replace(push, submodules="yes" if shown else "maybe")
     upstream = bool(push.plain) and (push.mode or settings.mode) in {"upstream", "tracking"}
     sets = settings.sends or settings.mirrors or settings.options or upstream
     if settings.unread or not sets:
         return push
-    names = {push.remote}
-    if not push.remote:
+    names = {remote}
+    if not remote:
         seen = remotes_of(push.folder)
         names = seen.bare() if seen is not None else {*settings.sends, *settings.mirrors}
     forced, rewrites, prunes = push.forced, push.rewrites, push.prunes
@@ -5416,6 +5460,20 @@ def as_configured(push: Push) -> Push:
     unknown = push.unknown or (upstream and push.upstreams_set)
     return replace(push, forced=forced, rewrites=rewrites, prunes=prunes, branches=branches,
                    unknown=unknown)  # fmt: skip
+
+
+def has_modules(folder: str) -> bool:
+    """Whether a folder's checkout lists submodules (`.gitmodules` at its top)."""
+    here = Path(os.path.realpath(folder))
+    for top in itertools.islice((here, *here.parents), MOST_ABOVE):
+        if os.path.lexists(top / ".gitmodules"):
+            return True
+        if os.path.lexists(top / ".git"):
+            return False
+    return True
+
+
+MOST_ABOVE = 40
 
 
 def sent_as(source: str, target: str, name: str) -> str:
@@ -5456,6 +5514,8 @@ def bare_reading(
         return base | also, True, False
     if not (push.configured or push.mapped):
         return base | also, False, bool(also - base)
+    if SHELL_MOVED.get() == "set":
+        return base | also, True, False  # (GIT_DIR, say: of another repository's checkout.)
     settings = settings_of(push.bare_in)
     mode = push.mode or settings.mode
     upstream = mode in {"upstream", "tracking"}
@@ -7759,7 +7819,11 @@ def closing_scopes(
     repos: list[str] = []
     for verb, words in found:
         flags = gh_flags(words, tables[verb]) if verb in tables else None
-        if flags is None or not flags.certain or "--comment" in flags.values:
+        if (
+            flags is None
+            or not flags.certain
+            or {"--comment", "--delete-branch"} & set(flags.values)
+        ):
             return frozenset()
         valued = {name for name, (_, takes) in tables[verb].items() if takes}
         valued |= {f"-{letter}" for letter, takes in tables[verb].values() if letter and takes}
@@ -7807,7 +7871,7 @@ def api_task_kind(method: str, path: str, fields: dict[str, str | None]) -> str:
         return "default-push" if (fields.get("branch", "main") or "") in DEFAULT_BRANCHES else ""
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
-            return TASK_API_SAYS.get(said, "")
+            return api_task_said(method, said)
     return "issue-changes" if API_ISSUES.fullmatch(f"{method} {path}") else ""
 
 
@@ -7847,8 +7911,6 @@ def mcp_task_scopes(tool: str, args: dict) -> frozenset[tuple[str, str]]:
         tool == "issue_write" and method in {"create", "update"}
     ):
         kind = "issue-changes"
-    elif tool == "label_write" and method == "delete":
-        kind = "label-delete"
     elif tool in {"push_files", "create_or_update_file"}:
         kind = "default-push" if (args.get("branch") or "main") in DEFAULT_BRANCHES else ""
     return task_scopes(kind, [repo])
@@ -9896,6 +9958,113 @@ def gh_repo_named(command: str) -> str | None:
     return f"{found[1]}/{found[2]}".lower() if found else ""
 
 
+# What a shell keeps for the lines after one that sets it, and points their git or gh at another
+# repository or its configuration ("set"), or may point them, a `cd` or the shell there
+# elsewhere ("maybe"): shell_moved. Not what changes no repository (GIT_EDITOR, GIT_PAGER,
+# GIT_AUTHOR_NAME), nor a name that isn't git's own (`GIT_SHA=…`), nor PATH, which lines set all
+# the time (a `git` of the worker's own is a script: not read).
+SHELL_SETS = re.compile(
+    r"(?:HOME|XDG_CONFIG_HOME|GIT_(?:DIR|WORK_TREE|COMMON_DIR|CONFIG\w*|EXEC_PATH|NAMESPACE"
+    r"|CEILING_DIRECTORIES|DISCOVERY_ACROSS_FILESYSTEM))"
+)
+SHELL_MAY_SET = re.compile(
+    r"(?:GH_CONFIG_DIR|CDPATH|BASH_ENV|ENV|ZDOTDIR|GIT_(?:SSH\w*|PROXY_COMMAND))"
+)
+# What the lines after run as git, gh or cd, when a line makes a function or an alias of it.
+SHELL_NAMES = frozenset({"git", "gh", "cd"})
+SHELL_FUNCTION = re.compile(r"(?<![\w-])(?:git|gh|cd)\s*\(\s*\)")
+# A line that may do any of it (read only then).
+SHELL_SAYS = re.compile(
+    rf"{SHELL_SETS.pattern}|{SHELL_MAY_SET.pattern}|\b(?:alias|hash|function|source|eval|export"
+    r"|declare|typeset)\b|\(\s*\)|(?:^|[\s;&|(){}])\.\s"
+)
+# Files a shell sources to set itself up: a virtual environment's, nvm's, the shell's own.
+SETUP_FILES = re.compile(
+    r"(?:activate|nvm\.sh|asdf\.sh|conda\.sh|sdkman-init\.sh|ghcup-env|\.(?:bash|zsh)(?:rc|env)"
+    r"|\.(?:bash_|z)?profile)|.*/\.cargo/env"
+)
+SHELL_MOVED: contextvars.ContextVar[str] = contextvars.ContextVar("SHELL_MOVED", default="")
+
+
+def shell_moved(command: str) -> str:
+    """What a line leaves for the lines after it in its shell, of where their git and gh work
+    (Events.shell_moved): "set" where it points them elsewhere (SHELL_SETS exported or set alone,
+    git or gh made something else), "maybe" where it may (SHELL_MAY_SET; a file it sources that
+    isn't the shell's own set-up, code `eval` runs that it makes as it runs, a name it exports
+    that a variable makes), "" for neither. Set for one command (`GIT_DIR=… git status`), it is
+    that command's alone."""
+    if not SHELL_SAYS.search(command):
+        return ""
+    try:
+        commands = line_commands(command)
+    except TooComplexError:
+        return "set" if SHELL_SETS.search(command) else "maybe"
+    found = ""
+    for words, rest in commands:
+        rest = list(rest)
+        while rest and program_of(rest[0]) in {"builtin", "command"}:
+            rest = rest[1:]
+        program = program_of(rest[0]) if rest else ""
+        if defines_git(list(words), rest, command):
+            return "set"
+        if not rest:
+            named = [word for word in words if ASSIGNMENT.match(word) or APPENDS.match(word)]
+        elif program in SETS_VARIABLES | READS_VARIABLES or program == "printf":
+            named = [word for word in rest[1:] if word[:1] != "-"]
+            named += [word[2:] for word in rest[1:] if word[:2] == "-v"]
+        elif program in {"source", "."}:
+            path = rest[1] if len(rest) > 1 else ""
+            setup = SETUP_FILES.fullmatch(path) or SETUP_FILES.fullmatch(path.rsplit("/", 1)[-1])
+            found = found if setup else "maybe"
+            continue
+        elif program == "eval":
+            made = UNSETTLED.search(" ".join(rest[1:]))
+            found = "maybe" if made and not evals_setup(command) else found
+            continue
+        else:
+            continue
+        for word in named:
+            name = re.split(r"\+?=|\[", word, maxsplit=1)[0]
+            if SHELL_SETS.fullmatch(name):
+                return "set"
+            if SHELL_MAY_SET.fullmatch(name) or (program != "printf" and UNSETTLED.search(name)):
+                found = "maybe"
+    return found
+
+
+def defines_git(words: list[str], rest: list[str], command: str) -> bool:
+    """Whether a simple command of a line makes a function, an alias or a path (`hash -p`) of
+    git's, gh's or cd's name."""
+    if len(words) == 1 and words[0] in SHELL_NAMES:
+        return bool(SHELL_FUNCTION.search(command))  # (`git() { …`: its name, as it is read.)
+    name = words[0] if words else ""
+    if name == "function":
+        return len(words) > 1 and words[1].removesuffix("()") in SHELL_NAMES
+    if rest and rest[0] == "alias":
+        return any(word.partition("=")[0] in SHELL_NAMES and "=" in word for word in rest[1:])
+    return bool(rest) and rest[0] == "hash" and "-p" in rest and rest[-1] in SHELL_NAMES
+
+
+EVAL_MADE = re.compile(r"\beval\s+(?:--\s+)?[\"']?\$\(([^()`]*)\)[\"']?\s*(?=$|[;&|\n])")
+EVAL_WORD = re.compile(r"\beval\b")
+
+
+def evals_setup(command: str) -> bool:
+    """Whether every `eval` of a line runs only what a setup generator prints
+    (SETUP_GENERATORS: `eval "$(ssh-agent -s)"`), or words an `echo` prints that leave nothing set
+    (shell_moved)."""
+    bodies = EVAL_MADE.findall(command)
+    if len(bodies) < len(EVAL_WORD.findall(command)):
+        return False
+    for body in bodies:
+        made = body_printed(body)
+        if made is None or program_of(body.split()[0] if body.split() else "") == "cat":
+            return False
+        if made and shell_moved(made):
+            return False
+    return True
+
+
 def sets_gh_repo(command: str) -> bool:
     """Whether a line may leave GH_REPO set for the lines after it in its shell (`export
     GH_REPO=…`, `GH_REPO=…` alone, `declare -x`): Events.repo_elsewhere."""
@@ -9922,23 +10091,21 @@ OWN_BRANCHES: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
 # of action on the same repository run without another card until the task ends (approvals.py).
 # The kinds it is offered for, by what each is called on the card: each a part of one kind of
 # CARD_KINDS, narrower where one word would hold something bigger (a PR's title is not its base; a
-# push to a default branch is not a force push). Never what goes public or is published, a
-# repository, a branch, a tag, a file or the home folder deleted, tokens, secrets and permissions,
-# what the owner says (comments, reviews, approvals), nor what the floor can't read: those have
-# no kind here, as a check added later has none until it is listed. An action is one of them only
-# where its check says which repositories it acts on (task_scopes: `repos`, read as the floor
-# reads whose they are); one not told is never covered.
+# push to a default branch is not a force push). Never what deletes anything (a repository, a
+# branch, a tag, a file, an issue, a label, a milestone, a variable, the home folder), what goes
+# public or is published, tokens, secrets and permissions, what the owner says (comments, reviews,
+# approvals), nor what the floor can't read: those have no kind here, as a check added later has
+# none until it is listed. An action is one of them only where its check says which repositories
+# it acts on (task_scopes: `repos`, read as the floor reads whose they are; a force push, which
+# branch of one too: `owner/repo:branch`); one not told is never covered.
 TASK_KINDS = {
     "pr-words": "edits to PR titles and descriptions in {repo}",
     "pr-changes": "changes to PRs in {repo}",
     "pr-close": "closing PRs in {repo}",
     "issue-changes": "changes to issues in {repo}",
-    "issue-delete": "deleting issues in {repo}",
-    "label-delete": "deleting labels in {repo}",
-    "milestone-delete": "deleting milestones in {repo}",
-    "variables": "changing the Actions variables of {repo}",
+    "variables": "setting Actions variables in {repo}",
     "default-push": "pushes to the default branch of {repo}",
-    "force-push": "force pushes in {repo}, except its default branch",
+    "force-push": "force pushes to {branch} in {repo}",
 }
 # What the owner allowed for the task whose turn it is ((kind, repository) each), while its line
 # is read; and those of them the reading let through (its record, and what its card leans on).
@@ -9954,12 +10121,19 @@ def task_scopes(kind: str, repos: Iterable[str]) -> frozenset[tuple[str, str]]:
     """What "Allow for this task" covers of an action of this kind (TASK_KINDS) on these
     repositories: none where there is no such kind, or one isn't told ("", or not a plain name)."""
     named = list(repos)
-    if kind not in TASK_KINDS or not named or not all(PLAIN_REPO.fullmatch(repo) for repo in named):
+    plain = PLAIN_BRANCH_OF if kind == "force-push" else PLAIN_REPO
+    if kind not in TASK_KINDS or not named or SHELL_MOVED.get():
         return frozenset()
-    return frozenset((kind, repo.lower()) for repo in named)
+    if not all(plain.fullmatch(repo) for repo in named):
+        return frozenset()
+    return frozenset(
+        (kind, repo.lower() + colon + branch)  # (A branch's name has its case.)
+        for repo, colon, branch in (each.partition(":") for each in named)
+    )
 
 
 PLAIN_REPO = re.compile(r"[A-Za-z0-9_-][\w.-]*/[A-Za-z0-9_.-]*[A-Za-z0-9_-]", re.ASCII)
+PLAIN_BRANCH_OF = re.compile(rf"{PLAIN_REPO.pattern}:{BRANCH_NAME.pattern}", re.ASCII)
 
 
 def gh_where(given: str) -> str:
@@ -9988,7 +10162,12 @@ def part_runs_gh(text: str) -> bool:
 
 def task_words(scopes: Iterable[tuple[str, str]]) -> str:
     """What "Allow for this task" covers, as its card and its line in the chat say it."""
-    return "; ".join(TASK_KINDS[kind].format(repo=repo) for kind, repo in sorted(scopes))
+    return "; ".join(
+        TASK_KINDS[kind].format(repo=repo, branch=branch)
+        for kind, (repo, _, branch) in (
+            (kind, where.partition(":")) for kind, where in sorted(scopes)
+        )
+    )
 
 
 def task_lifts(scopes: Iterable[tuple[str, str]]) -> bool:
@@ -12102,12 +12281,12 @@ API_KINDS: tuple[tuple[frozenset[str], re.Pattern[str], str], ...] = tuple(
 )
 PLAIN_FIELD = re.compile(r"[a-z_]+")  # (A field's name, not one a variable makes.)
 API_PULL = re.compile(r"repos/([^/]+/[^/]+)/pulls/(\d+)", re.ASCII)
-# An issue opened or changed, its labels, who it is for, its lock (as "Allow for this task" counts
-# them where Ask first holds them: api_task_kind), by method and path.
+# An issue opened or changed, labels or people added to it, its lock (as "Allow for this task"
+# counts them where Ask first holds them: api_task_kind), by method and path.
 API_ISSUES = re.compile(
     rf"POST {APIREPO}/issues|PATCH {APIREPO}/issues/\d+"
-    rf"|(?:POST|PUT|DELETE) {APIREPO}/issues/\d+/labels(?:/[^/]+)?"
-    rf"|(?:POST|DELETE) {APIREPO}/issues/\d+/assignees|(?:PUT|DELETE) {APIREPO}/issues/\d+/lock",
+    rf"|(?:POST|PUT) {APIREPO}/issues/\d+/labels|POST {APIREPO}/issues/\d+/assignees"
+    rf"|PUT {APIREPO}/issues/\d+/lock",
     re.ASCII,
 )
 # The rest waits for the owner's OK: what it does, in plain words ("*": any method).
@@ -12307,7 +12486,7 @@ def api_write_refusal(
         return None  # (0.1.77, R7: in a repository the task created, on GitHub: QA's I7-1.)
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
-            scopes = task_scopes(TASK_API_SAYS.get(said, ""), [api_where(path)])
+            scopes = task_scopes(api_task_said(method, said), [api_where(path)])
             return gated(unconfirmed(api_repo(path), said) if deleted else said, scopes)
     return gated(GH_API_WRITE.format(what=f"{method} {path or '/'}"))
 
@@ -12429,37 +12608,26 @@ def path_filled(path: str, folder: str) -> str:
 
 
 # The gh commands with a kind of TASK_KINDS, and what of their flags says where they work.
-TASK_REPO_FLAGS = {"--yes": ("", False), "--repo": ("R", True), "--help": ("h", False)}
 TASK_COMMANDS = {
-    ("label", "delete"): ("label-delete", TASK_REPO_FLAGS),
-    ("issue", "delete"): ("issue-delete", TASK_REPO_FLAGS),
     ("variable", "set"): ("variables", VARIABLE_FLAGS),
-    ("variable", "delete"): ("variables", VARIABLE_FLAGS),
 }
-# And gh api's (API_SAYS), by what each does.
-TASK_API_SAYS = {
-    LABEL_DELETED: "label-delete",
-    MILESTONE_DELETED: "milestone-delete",
-    REPO_VARIABLES: "variables",
-}
+# And gh api's (API_SAYS), by what each does; none that deletes (api_task_said).
+TASK_API_SAYS = {REPO_VARIABLES: "variables"}
+
+
+def api_task_said(method: str, said: str) -> str:
+    """The kind of TASK_KINDS of a `gh api` write API_SAYS names ("" for none, or a deletion)."""
+    return "" if method == "DELETE" else TASK_API_SAYS.get(said, "")
 
 
 def gh_task_scopes(group: str, command: str, words: list[str]) -> frozenset[tuple[str, str]]:
     """What "Allow for this task" covers of a gh command (TASK_COMMANDS) by its words: none where
-    they aren't read for certain (an issue named by its URL is that repository's)."""
+    they aren't read for certain."""
     kind, table = TASK_COMMANDS.get((group, command), ("", {}))
     flags = gh_flags(words, table) if kind else None
     if flags is None or not flags.certain or not GH_PLAIN.get():
         return frozenset()
     repo = gh_where(next(iter(flags.values.get("--repo", [])[-1:]), ""))
-    if group == "issue":
-        named = option_free(words, {"-R", "--repo"})
-        if len(named) != 1:
-            return frozenset()
-        if url := ISSUE_URL_NAMED.fullmatch(named[0]):
-            repo = "" if HOST_ELSEWHERE.get() else f"{url[1]}/{url[2]}".lower()
-        elif not PR_NUMBERED.fullmatch(named[0]):
-            return frozenset()
     return task_scopes(kind, [repo])
 
 
@@ -18227,6 +18395,7 @@ def floor_denial(
     unverified: Iterable[str] = (),
     elsewhere: bool = False,
     repo_elsewhere: bool = False,
+    moved: str = "",
     comments: Iterable[str] = (),
     owners_prs: Iterable[str] = (),
     oks: Iterable[tuple[str, str]] = (),
@@ -18243,7 +18412,9 @@ def floor_denial(
     be told to be (head_is_own); `repos`: the repositories
     they created ("owner/repo"), its own; `facts`: GitHub's word on repositories (Gated.wanted);
     `elsewhere`: an earlier line of its shell sent gh to another host (other_host);
-    `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo); `comments`: those its tasks posted
+    `repo_elsewhere`: one may have set GH_REPO (sets_gh_repo); `moved`: one may have pointed git
+    or gh elsewhere otherwise (shell_moved), so that no repository of a folder is known ("set")
+    and nothing is read as covered for the task; `comments`: those its tasks posted
     (OWN_COMMENTS), which it may delete at once; `owners_prs`: PRs the owner opened in repositories
     of their own, whose title and description any task may edit (OWNERS_PRS); `oks`: what the
     owner allowed for the task (TASK_OKS), those the reading leaned on put in `used`."""
@@ -18266,6 +18437,7 @@ def floor_denial(
         (HOST_ELSEWHERE, HOST_ELSEWHERE.set(elsewhere)),
         (ONE_WORDS, ONE_WORDS.set(frozenset())),
         (GH_REPO_EARLIER, GH_REPO_EARLIER.set(repo_elsewhere)),
+        (SHELL_MOVED, SHELL_MOVED.set(moved)),
         (OWN_REPOS, OWN_REPOS.set(frozenset(repo.lower() for repo in repos))),
         (FACTS, FACTS.set({name.lower(): found for name, found in (facts or {}).items()})),
         (LIFTED, LIFTED.set(lifted)),
@@ -19095,10 +19267,7 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
     if tool == "create_repository" and args.get("private") is not True:
         return gated(tool_held(said, PUBLIC_REPO))
     if tool == "label_write" and str(args.get("method") or "").lower() not in {"create", "update"}:
-        deletes = str(args.get("method") or "").lower() == "delete"
-        repo = github_name(f"{args.get('owner') or ''}/{args.get('repo') or ''}")
-        scopes = task_scopes("label-delete", [repo]) if deletes else ()
-        return gated(tool_held(said, LABEL_DELETED), scopes)  # (As `gh label delete`: RC2-3.)
+        return gated(tool_held(said, LABEL_DELETED))  # (As `gh label delete`: RC2-3.)
     if tool in {"push_files", "create_or_update_file", "delete_file"}:
         branch = str(args.get("branch") or "")
         repo = github_name(f"{args.get('owner') or ''}/{args.get('repo') or ''}")
@@ -20652,6 +20821,8 @@ def push_repo(push: Push, added: dict[str, tuple[str, str]]) -> str:
     be told (one of several, a URL git may rewrite otherwise, another repository's folder)."""
     if push.remote is None or push.redirected or push.alias or push.anonymous:
         return ""
+    if push.submodules == "yes" or SHELL_MOVED.get() == "set":
+        return ""  # (Its submodules' own remotes too; another folder's by GIT_DIR, say.)
     if UNSETTLED.search(push.remote) or UNSETTLED.search(push.folder or "$"):
         return ""
     seen = remotes_of(push.folder)
@@ -20968,7 +21139,7 @@ def gh_env_repointed(commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]]
 def gh_line_repointed() -> bool:
     """Whether the line whose gh's repository the floor reads may re-point it (gh_repoint)."""
     line = GH_LINE.get()
-    return line is not None and gh_repoint(*line) == ""
+    return SHELL_MOVED.get() == "set" or (line is not None and gh_repoint(*line) == "")
 
 
 def here_repo() -> str:
@@ -20978,7 +21149,7 @@ def here_repo() -> str:
     if (named := GH_REPO_NAMED.get()) is not None:
         return named  # (GH_REPO's, as gh takes it over the folder's.)
     folder = GH_HERE.get()
-    if not folder:
+    if not folder or SHELL_MOVED.get() == "set":
         return ""  # (Not known, nor what a set-default there named: `env -C …`, QA's G-1.)
     if (line := GH_LINE.get()) is not None and (chosen := gh_repoint(*line)) is not None:
         if not chosen.startswith(EITHER):
@@ -21055,7 +21226,12 @@ def default_push_refusal(command: str, cwd: str) -> str | None:
     owned = {repo for repo in repos if repo_is_own(repo)}  # (Each asked of: GitHub's word on all.)
     if repos and "" not in repos and owned == repos:
         return None
-    told = pushed_plainly(command)
+    # (For the task, a plain push alone: none that forces, deletes, mirrors or hands options, nor
+    # goes into submodules.)
+    told = pushed_plainly(command) and not any(
+        push.forced or push.rewrites or push.prunes or push.unknown or push.submodules
+        for push in found
+    )
     return gated(DEFAULT_PUSH, task_scopes("default-push", repos - owned) if told else ())
 
 
@@ -21145,46 +21321,73 @@ def part_pushes(text: str) -> bool:
     return False
 
 
-# What a force push may move besides the branches it names.
-FORCES_TAGS = re.compile(r"--(?:follow-)?tags\b|\brefs/tags\b|\btag\b")
+# A branch that is published as it is pushed (GitHub Pages').
+PAGES_BRANCHES = frozenset({"gh-pages"})
 
 
 def force_scopes(command: str, cwd: str, found: list[Push]) -> frozenset[tuple[str, str]]:
     """What "Allow for this task" covers of a line's force pushes (`found`: its pushes, judged):
-    none where one may go to a default branch (by its name, or GitHub's word on the repository:
-    asked for when not known), deletes or moves more than branches it names (a tag), or can't be
-    told."""
-    if FORCES_TAGS.search(command) or FORCES_TAGS.search(squashed(command)):
-        return frozenset()
+    the one branch they go to, in the one repository (`owner/repo:branch`); none where that may
+    be a default branch (by its name, or GitHub's word on the repository: asked for when not
+    known) or a tag (force_branch), where one deletes, mirrors, hands options or goes into
+    submodules, or can't be told."""
     if not pushed_plainly(command):
         return frozenset()
     checked, added = checked_branches(found), line_remotes(command, cwd)
-    repos: set[str] = set()
+    places: set[tuple[str, str]] = set()
     for push in found:
+        if push.unknown or push.anonymous or push.made_up or push.rewrites or push.prunes:
+            return frozenset()
+        if push.submodules or push.tags:
+            return frozenset()
         if not push.forced:
             continue
-        if push.unknown or push.anonymous or push.made_up or push.rewrites or push.branches is None:
-            return frozenset()
-        branches = set(push.branches)
-        if push.bare_in is not None:
-            bare, unknown, several = bare_reading(push, checked, command, cwd)
-            if bare is None or unknown or several:
-                return frozenset()
-            branches |= bare
         repo = push_repo(push, added)
         facts = (FACTS.get() or {}).get(repo) or {}
         if repo and not facts.get("default"):
             want(repo)
-        others = {facts.get("default"), *DEFAULT_BRANCHES}
-        if not repo or not facts.get("default") or not branches or branches & others:
+        branch = force_branch(push, checked, command, cwd, facts)
+        if not repo or not facts.get("default") or not branch:
             return frozenset()
-        if not all(BRANCH_NAME.fullmatch(branch) for branch in branches):
+        if branch in {facts["default"]} | DEFAULT_BRANCHES | PAGES_BRANCHES:
             return frozenset()
-        tags = git_output(["-C", push.folder or cwd, "show-ref", "--tags", "--", *branches], 0)
-        if tags is None or tags[0] == 0:
-            return frozenset()  # (A tag of that name there: moved, not a branch.)
-        repos.add(repo)
-    return task_scopes("force-push", repos)
+        places.add((repo, branch))
+    if len(places) != 1:
+        return frozenset()
+    return task_scopes("force-push", [f"{repo}:{branch}" for repo, branch in places])
+
+
+def force_branch(
+    push: Push, checked: dict[str, set[str]], command: str, cwd: str, facts: dict
+) -> str:
+    """The one branch a force push goes to, "" where it may be a tag, several, or can't be told.
+    git sends `x:name` to what the remote calls `name`, a tag (a release's) where it has no such
+    branch; so only one named in full (`refs/heads/name`), the branch it pushes by its own name
+    (a branch of this side, with no tag of that name), or one GitHub says is a branch there."""
+    branches = None if push.branches is None else set(push.branches)
+    current: set[str] = set()
+    if branches is not None and push.bare_in is not None:
+        bare, unknown, several = bare_reading(push, checked, command, cwd)
+        if bare is None or unknown or several:
+            return ""
+        branches |= bare
+        current = {push.bare_new} if push.bare_new else branches_of(push.bare_in)
+    if branches is None or len(branches) != 1:
+        return ""
+    [branch] = branches
+    folder = push.folder or cwd
+    if not BRANCH_NAME.fullmatch(branch) or UNSETTLED.search(folder):
+        return ""
+    tags = git_output(["-C", folder, "show-ref", "--tags", "--", branch], 0)
+    if tags is None or tags[0] == 0:
+        return ""
+    if branch in push.full or branch in (facts.get("branches") or ()):
+        return branch
+    # (Where a push refspec of the configuration may send it: as that says, a tag maybe.)
+    if settings_of(folder).sends or push.redirected:
+        return ""
+    own = branch in current or branch in push.named
+    return branch if own and branch in (local_branches(folder, [branch]) or set()) else ""
 
 
 def line_folder(command: str, cwd: str, unquoted: str | None = None) -> str:

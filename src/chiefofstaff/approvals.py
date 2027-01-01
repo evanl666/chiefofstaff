@@ -779,8 +779,10 @@ class Approvals:
     def allow_for_task(self, draft: dict) -> tuple[dict, list[dict]]:
         """The owner's "Allow for this task": the card's command allowed, as Allow once, and what
         it covers for the rest of the task (its `for_task`). The worker's other cards of the same
-        task that it covers whole are allowed with it. Raises where the card doesn't offer it, or
-        its task isn't at work any more."""
+        task that it covers whole are settled with it, none of them allowed of itself: each runs by
+        what was allowed for the task, read again as it runs (0.1.83: an Allow once of one let it
+        run after its remote was pointed elsewhere). Raises where the card doesn't offer it, or its
+        task isn't at work any more."""
         target, session_id = draft["target"], draft["session_id"]
         scopes = [[kind, repo] for kind, repo in target.get("for_task") or [] if kind in TASK_KINDS]
         if not scopes:
@@ -801,15 +803,22 @@ class Approvals:
         ]
         entry = {
             "card": draft["id"],
-            "cards": [draft["id"], *(other["id"] for other in others)],
+            "cards": [draft["id"]],
             "scopes": scopes,
             "session": session_id,
             "run": run["id"],
             "at": now(),
         }
         self.store.set(f"{TASK_OKS_KEY}{task['id']}", json.dumps([*self.given(task["id"]), entry]))
-        others = [self.allow(other, task=True) for other in others]
-        return self.allow(draft, task=True), others
+        return self.allow(draft, task=True), [self.settled(other) for other in others]
+
+    def settled(self, draft: dict) -> dict:
+        """A card closed as what was allowed for its task covers it."""
+        draft = self.store.update_draft(
+            draft["id"], status="answered", outcome=ALLOWED_TASK_OUTCOME, resolved_at=now()
+        )
+        self.bus.publish("draft", draft)
+        return draft
 
     def take_back_task(self, card_id: str) -> dict:
         """The owner takes back what they allowed for a task on this card: it covers nothing from

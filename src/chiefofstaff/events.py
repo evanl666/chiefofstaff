@@ -64,6 +64,7 @@ from .policy import (
     reworded,
     sets_gh_repo,
     settings_write,
+    shell_moved,
     vouched_labels,
     write_paths,
     written_file,
@@ -485,6 +486,8 @@ class Events:
         self.hosts_seen: dict[str, tuple[int, bool]] = {}
         # The same for GH_REPO (repo_elsewhere): whether one may have set it.
         self.repos_seen: dict[str, tuple[int, bool]] = {}
+        # And for what else may point git or gh elsewhere (moved_before): GIT_DIR, HOME, a function.
+        self.moves_seen: dict[str, tuple[int, str]] = {}
         # The events Chief of Staff acts on; Copilot sends many more.
         self.handlers: dict[str, Callable[[dict, Any], None]] = {
             "user.message": self.user_message,
@@ -1970,6 +1973,7 @@ class Events:
         writable = self.workspaces.writes(row)
         own = None
         if row["role"] == WORKER:
+            given = frozenset() if OWNERS_ONLY.get() else self.runtime.approvals.task_oks(row)
             repos, _ = self.runtime.task_actions.repo_claims(row["id"])
             prs = self.runtime.task_actions.worker_prs(row["id"])
             # (The owner's own PRs reworded through GitHub's API or its MCP server, as the floor
@@ -1979,11 +1983,13 @@ class Events:
                 prs=frozenset(prs),
                 repos=frozenset(repos),
                 edits=frozenset(edits),
-                oks=self.runtime.approvals.task_oks(row) if oks is None else oks,
+                oks=given if oks is None else oks,
                 used=set() if used is None else used,
                 astray=mcp_elsewhere(request, self.store.settings().mcp_servers)
                 if getattr(request, "kind", "") == "mcp"
-                else self.host_elsewhere(row["id"]) or self.repo_elsewhere(row["id"]),
+                else self.host_elsewhere(row["id"])
+                or self.repo_elsewhere(row["id"])
+                or bool(self.moved_before(row["id"])),
             )
         if getattr(request, "kind", "") == "shell":
             return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)
@@ -2048,7 +2054,9 @@ class Events:
         }
         mcp = getattr(request, "kind", "") == "mcp"
         owners_prs: set[str] = set()  # (Of those its words alone are edited: asked below.)
-        oks = self.runtime.approvals.task_oks(row) if oks is None else oks
+        # (Autopilot's OK lets through what it would with nothing allowed for the task.)
+        given = frozenset() if OWNERS_ONLY.get() else self.runtime.approvals.task_oks(row)
+        oks = given if oks is None else oks
         if mcp:
             servers = self.store.settings().mcp_servers
             # (GitHub's MCP server's edit of a PR: the PRs its tasks opened run at once.)
@@ -2069,6 +2077,7 @@ class Events:
             # exported): GitHub's word here is not that host's.
             elsewhere = self.host_elsewhere(row["id"])
             repo_elsewhere = self.repo_elsewhere(row["id"])
+            moved = self.moved_before(row["id"])
             # The PRs its tasks opened, which it may close deleting their branch when their head
             # is its own work (read only for a line that may; asked of GitHub only for those it
             # does so to, unless the owner allowed this very line). A merge needs none (Dec 15).
@@ -2097,7 +2106,7 @@ class Events:
             async def check(known: dict, repos: dict) -> str | None:
                 given = (row, request, own, None, folders, prs, repos, lifted, known)
                 more = {"unverified": unverified, "elsewhere": elsewhere,
-                        "repo_elsewhere": repo_elsewhere, "comments": comments,
+                        "repo_elsewhere": repo_elsewhere, "moved": moved, "comments": comments,
                         "owners_prs": owners_prs, "oks": oks, "used": used}  # fmt: skip
                 if floor_needs_git(request):
                     return await asyncio.to_thread(floor_denial, *given, **more)
@@ -2237,6 +2246,27 @@ class Events:
                 set_before = True
         self.repos_seen[session_id] = (ran[-1]["id"] if ran else seen, set_before)
         return set_before
+
+    def moved_before(self, session_id: str) -> str:
+        """Whether a line of a worker's shell pointed git or gh elsewhere for the lines after it
+        (policy.shell_moved: `export GIT_DIR=…`, a file it sourced: "set", or "maybe"): each of
+        its commands read once, and kept, as host_elsewhere."""
+        seen, moved = self.moves_seen.get(session_id, (0, ""))
+        ran = self.store.all(
+            "SELECT id, command FROM commands WHERE session_id=? AND id>? ORDER BY id",
+            (session_id, seen),
+        )
+        for command in ran:
+            try:
+                now_moved = "" if moved == "set" else shell_moved(command["command"] or "")
+            except Exception:  # (Not read: taken to.)
+                logger.warning(
+                    "Could not read %s's command for GIT_DIR.", session_id, exc_info=True
+                )
+                now_moved = "maybe"
+            moved = "set" if "set" in {moved, now_moved} else moved or now_moved
+        self.moves_seen[session_id] = (ran[-1]["id"] if ran else seen, moved)
+        return moved
 
     async def unverified_heads(
         self, labels: Iterable[str], own: list[str], folders: list[str]

@@ -549,7 +549,7 @@ too while it is the only command waiting. Allowed, it runs once (within half an 
 is told to run it now. Some cards also have **Allow for this task**, and say what it covers (*edits
 to PR titles and descriptions in acme/app*, say): that then runs with no more cards until the task
 ends. The worker's chat shows it, with *Take back*. Cards for what protects you (going public,
-deleting a repository or branch, secrets, comments as you, and the like) never have it. While
+deleting anything, secrets, comments as you, and the like) never have it. While
 [Autopilot](#autopilot) is on, it allows these cards for you, once each, except the permissions that
 protect you, which wait for you as before. The known ways
 of printing your credentials are refused
