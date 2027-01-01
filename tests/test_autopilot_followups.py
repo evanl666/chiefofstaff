@@ -1092,7 +1092,11 @@ async def test_a_question_whose_stored_answer_never_went_is_the_owners_again(
     task = runtime.tasks.find(made["task_id"])
     assert runtime.task_actions.attention(task) == ("question", ASKS_ON), "on its task's card"
     question = runtime.asks.owner_question(f"{made['session_id']}:{made['task_id']}")
-    assert question["text"] == ASKS_ON and question["why"].startswith("Set aside: ")
+    said = {
+        "stopped": "Autopilot was stopped",
+        "opened in a terminal": "you opened it in a terminal",
+    }
+    assert question["text"] == ASKS_ON and question["why"].startswith(f"Set aside: {said[how]}")
     async with judge(harness, **MAY) as seen:
         await runtime.autopilot.check_questions()
     assert seen == [], "and not judged again"

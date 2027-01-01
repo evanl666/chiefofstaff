@@ -636,11 +636,13 @@ class Logbook:
         over = {"cancelled", "failed", "done"} if payload.get("followup") else {"cancelled"}
         if not session or session["closed_at"] or (task and task["status"] in over):
             return
+        named = why.startswith(("Autopilot", "Chief of Staff"))
+        said = why if named else f"{why[0].lower()}{why[1:]}"
         was = {part: value for part, value in (payload.get("asked") or {}).items() if value}
         question = {
             "text": asked.get("text") or "", "task_id": asked.get("task_id") or "",
             "at": asked.get("at") or now(), "kind": "question", "options": [], "next": "",
-            "why": f"Set aside: {why[0].lower()}{why[1:]}.", **was,
+            "why": f"Set aside: {said}.", **was,
         }  # fmt: skip
         self.store.set(f"ownerq:{asked['id']}", json.dumps(question))
         reopen(self.store, "question", asked["id"])
