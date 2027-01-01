@@ -164,6 +164,18 @@ class Origins:
             self.store.delete(f"{STICKY}{session_id}")
         return found
 
+    def never_reached(self, session_id: str, entry: str):
+        """A message that carried this entry's origin to a worker was taken back before it was
+        sent: what the worker does is not that entry's."""
+        kept = self.sticky.get(session_id)
+        if not kept or entry not in kept["entries"]:
+            return
+        if left := [one for one in kept["entries"] if one != entry]:
+            self.sticky[session_id] = {**kept, "entries": left}
+            self.store.set(f"{STICKY}{session_id}", json.dumps(self.sticky[session_id]))
+        else:
+            self.handed_back(session_id)
+
     def forget(self, session_id: str):
         """A closed session's."""
         self.handed_back(session_id)

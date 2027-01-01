@@ -32,7 +32,7 @@ from ..envelope import wrap
 from ..models import AS_SAVED, Settings
 from ..store import now
 from . import grammar, summary
-from .answers import Answers, Later, Withdrawn
+from .answers import ENDED_FIRST, Answers, Later, Withdrawn
 from .followups import FOLLOWED, FollowUps
 from .logbook import (
     DONE,
@@ -294,12 +294,25 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
 
     # The switch.
 
-    def run(self) -> dict | None:
-        """The run on now (None when none is, or the line is unticked)."""
+    def open_run(self) -> dict | None:
+        """The run on, past its time or not (the tick that ends it may come later: this computer
+        slept): what Stop, a new start and that tick act on."""
         if not self.ticked:
             return None
         found = self.book.open_runs()
         return next((run for run in found if run["state"] == ON), None)
+
+    def run(self) -> dict | None:
+        """The run on now (None when none is, its time passed, or the line is unticked): nothing
+        is done for one that is over, whether or not its end was seen yet."""
+        found = self.open_run()
+        return None if found is None or self.over(found) else found
+
+    @staticmethod
+    def over(run: dict) -> bool:
+        """Whether a run's time passed."""
+        until = parsed(run.get("until"))
+        return until is not None and until <= datetime.now(UTC)
 
     def ticket(self) -> tuple[str, int] | None:
         """What work in flight acts for: the run on now and its generation (None: none on)."""
@@ -307,12 +320,18 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
         return (run["id"], self.book.generation()) if run else None
 
     def holds(self, ticket: tuple[str, int] | None) -> bool:
-        """Whether work that began under `ticket` may still be filed: that run is still on and
-        no Stop came since (its generation). Read in the caller's transaction."""
+        """Whether work that began under `ticket` may still be filed, or go out: that run is
+        still on, its time not passed, and no Stop came since (its generation). Read in the
+        caller's transaction."""
         if not ticket or not self.ticked:
             return False
         run = self.book.run(ticket[0])
-        return bool(run) and run["state"] == ON and self.book.generation() == ticket[1]
+        return (
+            bool(run)
+            and run["state"] == ON
+            and not self.over(run)
+            and self.book.generation() == ticket[1]
+        )
 
     def abandon(self):
         """Stop, or a run's end: what is in flight stops at once (the judge's wait ends with no
@@ -360,6 +379,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
             raise ValueError(OFF_WORDS)
         moment = moment or local_now()
         self.book.ensure()
+        if (before := self.open_run()) and self.over(before):
+            await self.end(before, by="time", at_its_time=True)  # (Its end not seen yet.)
         said = grammar.said_on(until, moment, language)
         async with self.run_lock:
             settings = self.store.settings()
@@ -422,7 +443,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
     async def stop(self, *, by: str, why: str, language: str = "en") -> dict:
         """The brake: nothing it queued goes out; the run ends, with its summary. Returns the
         header's state and what the toast says."""
-        run = self.run()
+        run = self.open_run()
         if run is None:
             return {**self.state(), "said": grammar.said_off(False, language)}
         async with self.run_lock:
@@ -438,6 +459,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
                 )
                 self.book.bump()
                 withdrawn = self.book.withdraw(why, run["id"])
+                # A follow-up stored for its worker and not sent to it yet (followups.py).
+                withdrawn += self.unsend_followups(run["id"], f"Autopilot was stopped: {why}")
                 # An Allow once it gave that wasn't used yet: withdrawn, its card the owner's.
                 taken = take_back_oks(self.store, self.book)
             self.abandon()
@@ -497,7 +520,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
     async def end(self, run: dict, *, by: str, at_its_time: bool):
         """The run's end: its `ended` entry, the head kept, the summary card, the Router told; an
         Allow once it gave that wasn't used yet taken back, as Stop takes it back (0.1.80 RC2,
-        QA's L-timed: one ran after its run ended at its time); a Slack reply queued, too."""
+        QA's L-timed: one ran after its run ended at its time); so is a Slack reply, and anything
+        for a worker, that hasn't gone out, and what is in flight (its generation)."""
         self.abandon()
         with self.store.transaction():
             if not self.book.move_run(
@@ -505,8 +529,15 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
             ):
                 return
             taken = take_back_oks(self.store, self.book)
+            self.book.bump()
             # A Slack reply it would have sent: its card the owner's again (replies.py).
             self.take_replies_back(RUN_OVER)
+            returned = [
+                item for item in self.book.outbox(QUEUED)
+                if item["run_id"] == run["id"] and item["kind"] == "worker"
+                and self.book.withdraw_item(item, ENDED_FIRST, ENDED_FIRST)
+            ]  # fmt: skip
+            self.unsend_followups(run["id"], ENDED_FIRST)
             actions, _ = self.counted(run["id"])
             entry = self.book.append(
                 run["id"],
@@ -517,6 +548,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
                 payload={"actions": actions},
             )
             self.book.queue(run["id"], entry["id"], "summary", {}, self.book.generation())
+        self.draw_returned(returned)
         for card in taken:
             self.runtime.approvals.taken_back(card)
         self.book.keep_head()
@@ -693,7 +725,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
             row["id"], "owner", text, {"autopilot_command": True, "ingress": "page"}
         )
         if command.action == "off":
-            if self.run() is None:
+            if self.open_run() is None:
                 return self.runtime.add_message(
                     row["id"], "notice", grammar.said_off(False, command.language)
                 )
@@ -824,8 +856,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
         each is a job of its own (one at a time), so no other periodic job waits."""
         if not self.ticked:
             return
-        run = self.run()
-        if run and (until := parsed(run["until"])) and until <= datetime.now(UTC):
+        run = self.open_run()
+        if run and self.over(run):
             await self.end(run, by="time", at_its_time=True)
         if self.book.outbox(QUEUED) and not self.dispatch_lock.locked():
             self.runtime.background(self.dispatch())
@@ -862,7 +894,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies):
             self.book.ensure()
             self.ticked = True
             return
-        if self.run():
+        if self.open_run():
             await self.stop(by="settings", why="you unticked Autopilot in Settings")
         self.ticked = False
 

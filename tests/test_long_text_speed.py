@@ -256,6 +256,14 @@ for phrase in (
 ):  # fmt: skip
     SHAPES[f"{phrase}, one clause"] = lambda n, phrase=phrase: repeated(f"{phrase} ", n)
 
+# A word a follow-up's rules look for, then a run of spaces (and tabs): each rule that let spaces
+# stand in several places tried every way to share the run among them (an independent review of
+# 0.1.82: 0.5 s on 2,000 for a step of the owner's, 5 s on 1,000 for one a goal rules out).
+TRIGGERS = ("删除数据库", "通知客户", "发布", "review 处理", "review 修改", "跑", "提", "drop the table",
+            "run the", "open a", "should i")  # fmt: skip
+for word in TRIGGERS:
+    SHAPES[f"{word}, then spaces"] = lambda n, word=word: word + " \t" * ((n - len(word)) // 2) + "x"
+
 # The words of random texts (seeded: the same in every run), a group at a time, and a word
 # sometimes in a run of hundreds: what each rule here looks for, what ends one, and what it
 # skips over.
@@ -343,7 +351,7 @@ KNOWN = [
     "a reactions line of one word", "a reactions line of marks",
     "a Slack block's line, again and again", "spaces, then a word", "blank lines, then a word",
     "tabs", "a.a.a.", "end marks, then a word", "links without spaces", "PRs after marks",
-    "email addresses",
+    "email addresses", *(f"{word}, then spaces" for word in TRIGGERS),
 ]  # fmt: skip
 QUICK_SCANS = KNOWN + random.Random(72).sample(sorted(set(SHAPES) - set(KNOWN)), 12)  # noqa: S311
 QUICK_LIVES = [

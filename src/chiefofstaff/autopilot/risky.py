@@ -14,6 +14,8 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from bisect import bisect_right
+from collections.abc import Callable
 
 # In every message that tells a worker to go on, whatever was read before it.
 STOP_FIRST = (
@@ -39,9 +41,14 @@ SIMPLER = str.maketrans(
     "个请问确认点头说声让环顾码报进运档设为变换过给对络销轮应该几写实现样见议这",
 )
 
+SPACES = re.compile(r"\s+")
+LINE_END = re.compile(r"[\n\r\x0b\x0c\x85\u2028\u2029]")
 CLAUSE_END = re.compile("[;?!\n\u3002]|[.:](?=\\s|$)")
 WORDS = re.compile(r"\d[\d,.]*\d|[a-z0-9$#][\w'@/.\-]*|[,()\u2014\u2013\-]")
 LATIN = re.compile(r"[a-z]{2}")
+HAN = re.compile("[\u3400-\u9fff]")
+# What joins one thing to another in a clause, as JOINS, in its text.
+PARTS = re.compile(r"[,()\u2014\u2013]|\b(?:and|then|or|plus|but|while)\b")
 
 
 def words(text: str) -> frozenset[str]:
@@ -82,18 +89,45 @@ AFTER = STOPS | words(
     "have were will should the a an our their this that its"
 )
 # Said of what is no one's data (made for tests, or made again): the judge reads it. And of where
-# a deploy is no production.
+# a deploy is no production. Each counts only where it says what the act is done to ("drop the
+# test database", "the tables in the local database"), never for standing near it ("drop the
+# users table and run the tests"), and never in words that name production or customers (at_home).
 AT_HOME = words(
     "dev development test tests testing local localhost sandbox mock mocks fixture fixtures sample "
-    "dummy cache caches build dist target node_modules venv artifacts tmp temp temporary unused"
+    "dummy cache caches build dist node_modules venv artifacts tmp temp temporary"
 )
 NOT_LIVE = AT_HOME | words("staging stage preview ci qa demo")
+# On this computer is no less the owner's.
+LOCAL = words("local localhost")
+KEPT_LOCALLY = words(
+    "backup backups disk disks repo repos repository repositories account accounts history "
+    "everything"
+)
+NEVER_HOME = words(
+    "production prod live customer customers subscriber subscribers patients members"
+)
+# What begins another thing done, or ends the words on this one.
+JOINS = words("and then or plus but while , ( ) - \u2014 \u2013")
+WHERE = words("in on from of at for to inside within into onto")
 
 DATA = words(
     "table tables database databases db dbs schema schemas collection collections bucket buckets "
     "column columns partition partitions record records row rows user users account accounts "
     "customer customers data dataset datasets backup backups volume volumes cluster clusters disk "
     "disks repo repos repository repositories server servers instance instances everything history"
+)
+# What makes of the word before it a part of some code or page ("the users table header").
+CODE = words(
+    "header headers footer component components page pages view views model models class classes "
+    "type types interface function functions method methods test tests spec module modules file "
+    "files icon icons button buttons form forms list lists widget menu modal dialog dropdown tab "
+    "tabs panel card layout style styles css name names helper helpers loader parser validator "
+    "serializer adapter client api endpoint endpoints route routes controller service hook hooks "
+    "template templates field fields label labels text string strings link links section docs doc "
+    "documentation story stories fixture fixtures import imports export code logic handler query "
+    "queries filter filters state prop props selector store cell cells config configuration "
+    "settings env variable variables constant parameter argument flag editor picker guide readme "
+    "comment comments migration script"
 )
 HARD_DATA = words(
     "database databases db dbs schema bucket buckets backup backups cluster clusters disk disks "
@@ -268,6 +302,7 @@ Z_PEOPLE = (
 Z_LIVE = (
     r"(?:生产|线上|正式环境|正式服|主分支|主干|(?<![a-z])(?:prod(?:uction)?|main|master)(?![a-z]))"
 )
+Z_OBJECT = re.compile(Z_DATA)
 CHINESE = re.compile(
     rf"删库|清库|删表|清表|删号|强推|强制推送|强制\s*push|群发"
     rf"|{Z_DESTROY}{GAP}{{0,10}}?{Z_DATA}{Z_THING}"
@@ -296,8 +331,17 @@ Z_TO_COME = re.compile(
 Z_OVER = re.compile("已经?|刚刚?|刚才|之前|上次|昨天|了$|完$|完了|过$")
 Z_NOT = re.compile("不会|不要|不能|不用|不必|无需|没有?|别|未")
 Z_HOME = re.compile(
-    "测试数据|测试库|测试环境|测试用|假数据|样例|示例|缓存|临时|本地|未使用|没用到|"
-    "(?<![a-z])(?:mock|fixture|staging|dev|demo)(?![a-z])",
+    "测试数据|测试库|测试表|测试环境|测试用|假数据|样例|示例|缓存|临时|本地|"
+    "(?<![a-z])(?:mock|fixture|staging|test|dev|demo)(?![a-z])",
+)
+Z_KEPT = re.compile("备份|磁盘|硬盘|仓库|账号|账户")
+Z_NEVER_HOME = re.compile(
+    "生产(?!者)|线上|正式(?:环境|库|服|版)|客户(?!端)|顾客|会员|"
+    "(?<![a-z])(?:prod|production|customers?)(?![a-z])"
+)
+# What begins another thing done in the same part ("删除生产数据库并重建缓存").
+Z_JOIN = re.compile(
+    "并且?|然后|接着|随后|再|同时|以及|顺便|和|、|完(?!整|全|成)|(?<!最)(?:之|以)?后(?!端|台|续|缀|面)"
 )
 Z_CODE = re.compile(
     "实现|编写|写(?!入)|重构|修复|文档|样式|单测|注释|函数|代码|页面|组件|接口|用例"
@@ -306,8 +350,11 @@ Z_CODE = re.compile(
 
 def flat(text: str) -> str:
     """As the words above are written: NFKC, straight apostrophes, simplified Chinese, no case,
-    no markup of emphasis or code."""
+    no markup of emphasis or code; each run of spaces one, or one line end when it holds any (a
+    rule that lets spaces stand in several places tried every way to share a run among them: 5 s
+    on a thousand)."""
     text = unicodedata.normalize("NFKC", str(text)).translate(APOSTROPHES)
+    text = SPACES.sub(lambda run: "\n" if LINE_END.search(run.group()) else " ", text)
     for traditional, simple in SIMPLER_WORDS:
         text = text.replace(traditional, simple)
     return text.translate(SIMPLER).casefold().replace("*", "").replace("`", "").replace('"', "")
@@ -319,9 +366,14 @@ def step(text: str) -> str:
     said = flat(text)
     if found := COMMANDS.search(said):
         return shown(said, found.start(), found.end())
-    for clause in CLAUSE_END.split(said):
-        if LATIN.search(clause) and (found := in_english(clause)):
+    coming, at = False, 0
+    for end in [*CLAUSE_END.finditer(said), None]:
+        clause = said[at : end.start() if end else len(said)]
+        if LATIN.search(clause) and (found := in_english(clause, coming)):
             return found
+        # "Next: the production deploy".
+        coming = bool(end) and end.group() == ":" and bool(COMING.search(clause))
+        at = end.end() if end else at
     for part in Z_PARTS.split(said):
         if found := in_chinese(part):
             return found
@@ -334,25 +386,64 @@ def shown(text: str, start: int, end: int) -> str:
     return " ".join(text[start : end + (more.end() if more else 0)].split())[:60].strip(" ,.")
 
 
-def in_english(clause: str) -> str:
+def in_english(clause: str, coming: bool = False) -> str:
+    """`coming`: what it names comes next (as the words before its colon say)."""
     found = WORDS.findall(clause)
     tokens = [word.rstrip(".-/'") or word for word in found]
     for at in range(len(tokens) - 1):  # "shut down the servers", "write to everyone"
         if (joined := f"{tokens[at]}-{tokens[at + 1]}") in PAIRS:
             tokens[at], tokens[at + 1] = PAIRS[joined], "the"
+    # Words that name production or customers: nothing done there is at home (at_home).
+    live = bool(NEVER_HOME & set(tokens))
     for at, word in enumerate(tokens):
         if word in BY_VERB or word in ALONE or word in MADE:
-            if (end := acts_on(tokens, at)) and to_come(tokens, at):
+            if (end := acts_on(tokens, at, live)) and to_come(tokens, at):
                 return " ".join(tokens[at:end])[:60]
         elif word in DONE_TO and tokens[at - 1 : at] in (["be"], ["being"], ["get"], ["getting"]):
-            before = tokens[max(0, at - AHEAD) : at]
-            if not NOT & set(before) and not AT_HOME & set(before) and (
-                (DATA | LIVE | NAMES | SHIPPED | SECRETS | MONEY) & set(before)
+            first = at
+            while first and at - first < AHEAD and tokens[first - 1] not in JOINS:
+                first -= 1
+            what = tokens[first:at]
+            if not NOT & set(what) and (live or not at_home(what)) and (
+                (DATA | LIVE | NAMES | SHIPPED | SECRETS | MONEY) & set(what)
             ):  # fmt: skip
                 return " ".join(tokens[max(0, at - 4) : at + 1])[:60]
-    if COMING.search(clause) and not ABOUT.search(clause) and (named := NAMED.search(clause)):
-        return named.group(0)
+    if coming or COMING.search(clause):
+        for named in NAMED.finditer(clause):
+            # What the words on it alone are about: "the docs for the DNS switch", not "the DNS
+            # switch and the docs".
+            before = clause[max(0, named.start() - 200) : named.start()]
+            after = clause[named.end() : named.end() + 200]
+            around = f"{PARTS.split(before)[-1]} {PARTS.split(after)[0]}"
+            if not ABOUT.search(around):
+                return named.group(0)
     return ""
+
+
+def at_home(said: list[str], harmless: frozenset[str] = AT_HOME, what: str = "") -> bool:
+    """Whether the words on what an act is done to (`said`) make it no one's data (`what`: a
+    backup on this computer is still one)."""
+    found = harmless & set(said)
+    return bool(found - LOCAL if what in KEPT_LOCALLY else found)
+
+
+def described(tokens: list[str], at: int, object_at: int) -> list[str]:
+    """The words that say which object an act at `at` is done to: those before it since the act,
+    or since what joins it to another ("the cache and the users table"), and where it is ("the
+    tables in the local database")."""
+    first = object_at
+    while first > at + 1 and tokens[first - 1] not in JOINS:
+        first -= 1
+    said = tokens[first:object_at]
+    last = object_at + 1
+    if tokens[last : last + 1] and tokens[last] in WHERE:
+        last += 1
+        while last < len(tokens) and last < object_at + AHEAD and tokens[last] not in JOINS and (
+            tokens[last] not in STOPS or tokens[last] in WHERE
+        ):  # fmt: skip
+            said.append(tokens[last])
+            last += 1
+    return said
 
 
 def to_come(tokens: list[str], at: int) -> bool:
@@ -372,13 +463,15 @@ def to_come(tokens: list[str], at: int) -> bool:
     return word in TO_COME or word.endswith("'ll")
 
 
-def acts_on(tokens: list[str], at: int) -> int:
-    """Where the object of the act at `at` ends (0: none of its kind near)."""
+def acts_on(tokens: list[str], at: int, live: bool) -> int:
+    """Where the object of the act at `at` ends (0: none of its kind near). `live`: its clause
+    names production or customers."""
     verb = tokens[at]
     after = tokens[at + 1 : at + 1 + AHEAD]
     if verb in ALONE:
         following = after[0] if after else ""
-        if NOT_LIVE & set(after) or following == "attention":
+        what = after[: next((n for n, word in enumerate(after) if word in JOINS), len(after))]
+        if (not live and at_home(what, NOT_LIVE)) or following == "attention":
             return 0
         told = at and tokens[at - 1] not in {"and", "or", ",", ")", "-"}
         if not told and following and not (following in DETERMINERS or following in AFTER
@@ -396,8 +489,6 @@ def acts_on(tokens: list[str], at: int) -> int:
             ):  # fmt: skip
                 return at + 2 + index
     for objects, past, home in BY_VERB.get(verb, ()):
-        if home and AT_HOME & set(after):
-            continue
         for index, word in enumerate(after):
             if objects is NAMES and word in {"record", "records"} and index and (
                 after[index - 1] in RECORDS or after[index - 2 : index] == ["the", "a"]
@@ -408,8 +499,12 @@ def acts_on(tokens: list[str], at: int) -> int:
                 if word in NAMES and NAMES_TAIL & set(after[index + 1 : index + 2]):
                     end += 1
                 following = tokens[end] if end < len(tokens) else ""
-                if following and following not in AFTER:
+                if following and following not in AFTER and (
+                    following in CODE or following in objects or not whole(tokens, end - 1, objects)
+                ):  # fmt: skip
                     continue  # "the users table header": not the table.
+                if home and not live and at_home(described(tokens, at, at + 1 + index), what=word):
+                    continue
                 if objects is MAIL and following == "to" and MACHINES & set(tokens[end : end + 5]):
                     break  # A message to a queue.
                 return end
@@ -418,14 +513,51 @@ def acts_on(tokens: list[str], at: int) -> int:
     return 0
 
 
+def whole(tokens: list[str], at: int, objects: frozenset[str]) -> bool:
+    """Whether the object at `at` is one by itself, whatever word comes after it: several of them
+    ("the users"), a table named before ("the users table"), or where something is done ("to
+    production"). Else the next word may be the thing ("the user avatar")."""
+    word = tokens[at]
+    before = tokens[at - 1] if at else ""
+    if objects is LIVE:
+        return before in WHERE or (before in {"against", "the"} and tokens[at - 2 : at - 1] in (
+            ["to"], ["on"], ["in"], ["against"]))  # fmt: skip
+    return objects in (DATA, HARD_DATA, PEOPLE) and (
+        (word.endswith("s") and word not in {"dbs", "everybodys"})
+        or (word in {"table", "database", "db"} and before in DATA)
+    )
+
+
 def in_chinese(part: str) -> str:
-    if not (found := CHINESE.search(part)) or Z_HOME.search(part):
+    """The step a part of a sentence names (its words Chinese, some English among them). What is
+    said of it is said in its own words: of one thing done ("写完文档后" is another, Z_JOIN)."""
+    if not HAN.search(part) or not (found := CHINESE.search(part)):
         return ""
-    if Z_OVER.search(part) and not Z_TO_COME.search(part):
-        return ""
-    code = Z_CODE.search(part)
-    while found and not (code and code.start() < found.start()):
-        if not Z_NOT.search(part[max(0, found.start() - 4) : found.start() + 3]):
+    ends = [0, *(join.start() for join in Z_JOIN.finditer(part) if join.start()), len(part)]
+
+    def own(at: int) -> tuple[int, int]:
+        """Where the words on the one thing done that holds `at` begin and end."""
+        after = min(bisect_right(ends, at), len(ends) - 1)
+        return ends[after - 1], ends[after]
+
+    to_come, never_home = bool(Z_TO_COME.search(part)), bool(Z_NEVER_HOME.search(part))
+    while found:
+        start = found.start()
+        first, last = own(start)
+        if not (
+            (not to_come and Z_OVER.search(part[first:last]))
+            or Z_CODE.search(part, first, start)
+            or Z_NOT.search(part, max(first, start - 4), start + 3)
+            or (not never_home and z_at_home(part, own, found))
+        ):
             return found.group(0)[:60]
         found = CHINESE.search(part, found.end())
     return ""
+
+
+def z_at_home(part: str, own: Callable[[int], tuple[int, int]], found: re.Match) -> bool:
+    """Whether what the words found are done to is no one's data, as its own words say: the
+    object is first in them ("用户表…清空") or last ("清空…用户表")."""
+    first, last = own(found.start() if Z_OBJECT.match(part, found.start()) else found.end() - 1)
+    home = Z_HOME.search(part, first, last)
+    return bool(home) and not (home.group() == "本地" and Z_KEPT.search(part, first, last))

@@ -552,6 +552,24 @@ class Logbook:
             self.give_back(row, withdrawn["id"], returned)
         return True
 
+    def unsend(self, row: dict, message: dict, why: str) -> dict:
+        """An item whose message was stored for a worker and not sent to it yet: never sent, its
+        prompt gone (so nothing gives it to anyone later), with its `withdrawn` entry (returned).
+        In the caller's transaction."""
+        kept = {key: value for key, value in message["meta"].items() if key != "prompt"}
+        self.store.update_message_meta(message["id"], {**kept, "withdrawn": True})
+        self.store.execute(
+            "UPDATE autopilot_outbox SET state=?, outcome=?, ended_at=? WHERE id=?",
+            (WITHDRAWN, why, now(), row["id"]),
+        )
+        action = self.entry(row["entry"]) or {}
+        return self.append(
+            row["run_id"], WITHDRAWN, f"Withdrawn: {action.get('title') or row['kind']}",
+            state=WITHDRAWN, of=row["entry"], subject=action.get("subject") or "",
+            task_id=action.get("task_id") or "", why={"rule": "stopped", "reason": why},
+            payload={"item": row["id"], "kind": row["kind"], "message": message["id"]},
+        )  # fmt: skip
+
     def withdraw_claimed(self, row: dict, why: str, returned: str = RETURNED) -> bool:
         """A claimed item Stop overtook before it was stored for its session (or what it
         answers was settled otherwise meanwhile): withdrawn, with its entry (one transaction);

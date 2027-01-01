@@ -63,6 +63,9 @@ CHARGE_SETTLE = 1.0
 OWNER_ONLY = ("access", "a key", "the key", "money", "budget", "account", "sign in", "log in")
 
 
+# Why what was for a worker doesn't go out once the run is over, or its project isn't its to act in.
+ENDED_FIRST = "Autopilot's run ended before it went out"
+NOT_ITS = "its project isn't one Autopilot acts in any more"
 # Why what was in flight when Autopilot stopped goes to the owner instead.
 STOPPED = "Autopilot was stopped before it decided"
 # A decision card it was judging when Chief of Staff stopped (kept across it: cut_short).
@@ -912,10 +915,12 @@ class Answers:
             raise Later("the owner's work waits for a slot")
 
         def holds():
-            """Stop since its claim withdraws it (Withdrawn), and a follow-up the owner took back
-            or today's credits since (still_followup); nothing else is done here."""
-            if not self.ticked or self.book.generation() != item["generation"]:
-                raise Withdrawn("Autopilot was stopped before it went out.")
+            """Stop since its claim, its run's end or its time passed withdraws it (Withdrawn), as
+            does its project left out of *Acts in*, and all that decides a follow-up read again
+            (still_followup); nothing else is done here."""
+            self.still_on(item)
+            if not self.takes(self.store.find_session(row["id"]) or row):
+                raise Withdrawn(NOT_ITS, NOT_ITS)
             self.still_followup(item)
 
         def still():
@@ -958,6 +963,17 @@ class Answers:
         if payload.get("question"):
             self.runtime.publish_state()
         return ""
+
+    def still_on(self: Autopilot, item: dict):  # type: ignore[misc]
+        """What was queued for a worker goes only while the run it was queued in is on."""
+        if self.holds((item["run_id"], item["generation"])):
+            return
+        run = self.book.run(item["run_id"]) or {}
+        if self.ticked and self.book.generation() == item["generation"] and self.over(run):
+            raise Withdrawn(ENDED_FIRST, ENDED_FIRST)
+        if run.get("ended_by") == "time":
+            raise Withdrawn(ENDED_FIRST, ENDED_FIRST)
+        raise Withdrawn("Autopilot was stopped before it went out.")
 
     def draw_returned(self: Autopilot, rows: list[dict]):  # type: ignore[misc]
         """What withdrawn answers were for, the owner's again (Logbook.give_back): each card

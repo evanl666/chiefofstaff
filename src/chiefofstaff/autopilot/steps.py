@@ -96,6 +96,8 @@ WORK_END = re.compile(r",|\band\b|\bthen\b|\u3001|然后|接着|并|再")
 def taught(text: str) -> list[str]:
     """The steps a message of the owner's orders plainly ([] when any part of it is more than a
     step, a courtesy or a plain work order)."""
+    if len(text) > 4 * PLAIN_LENGTH:
+        return []  # (Not read at all: its spaces are made one in reading it.)
     said = flat(text)
     if not said.strip() or len(said) > PLAIN_LENGTH:
         return []

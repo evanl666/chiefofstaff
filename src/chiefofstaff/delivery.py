@@ -363,6 +363,10 @@ class Delivery:
             raise RuntimeError(f"Could not deliver the message: {failed}.") from exc
         if sent:
             self.runtime.update_session(session_id, status="working")
+        elif claimed and row["role"] == WORKER and not self.has_unsent(session_id):
+            # Nothing was left to send (Autopilot took its follow-up back at the last moment).
+            self.states[session_id].busy = False
+            self.runtime.background(self.runtime.workers.pump())
         return message
 
     async def send_kept(self, session_id: str, message_id: int, attempt: int = 0):
@@ -899,6 +903,13 @@ class Delivery:
             return False
         if worker["role"] == ROUTER:
             pending, mode = self.one_pick(session_id, pending, mode)
+        if worker["role"] == WORKER and any("outbox" in m["meta"] for m in pending):
+            # What Autopilot stored for it, read again now: nothing is awaited from here to its
+            # send (followups.py).
+            going = self.runtime.autopilot.still_to_send(worker, pending)
+            if len(going) < len(pending) and all(m["meta"].get("deferred") for m in going):
+                return False  # (What waits for its next message starts no turn.)
+            pending = going
         if any(TAG in message["meta"] for message in pending):
             # Messages that carry Autopilot's origin: so does the turn that takes them in.
             self.runtime.autopilot.origins.taken(worker, pending)

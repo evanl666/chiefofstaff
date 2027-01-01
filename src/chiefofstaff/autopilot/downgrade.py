@@ -206,6 +206,8 @@ def prepare_downgrade(store: Store) -> list[str]:
                 why={"rule": "stopped", "by": "downgrade"},
             )  # fmt: skip
         said.append("Stopped Autopilot.")
+    # Of a run that had ended already, too: nothing stays queued for another version to send.
+    book.withdraw(f"Stopped {WHY}.")
     if taken := take_back_oks(store, book):
         count = len(taken)
         said.append(

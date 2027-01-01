@@ -18,6 +18,7 @@ from test_autopilot_answers import asked, judging, on, said_in_page, until, work
 from chiefofstaff import ingress
 from chiefofstaff.autopilot import answers as answering
 from chiefofstaff.autopilot import followups, risky, steps
+from chiefofstaff.autopilot.downgrade import prepare_downgrade
 from chiefofstaff.autopilot.judge import PARKED_ANSWER
 from chiefofstaff.models import Settings
 from chiefofstaff.store import now
@@ -869,3 +870,266 @@ async def test_a_no_pr_wherever_it_was_told_is_kept(harness, said_in):
     await check(harness, 11)
     [entry] = entries(runtime, FOLLOWED)
     assert [step["step"] for step in entry["why"]["steps"]] == ["tests"]
+
+
+# An independent review of the branch (R-1, R-5, R-9, R-10, and R-11, the eleventh): all that
+# decides a follow-up is read again at the last moment, when its worker is given it.
+
+
+def past(runtime):
+    """Its run's time passes."""
+    run = runtime.autopilot.book.runs(1)[0]
+    runtime.autopilot.book.move_run(run["id"], "on", until=(now_utc() - ONE_MINUTE).isoformat())
+
+
+def now_utc() -> datetime:
+    return datetime.now(UTC)
+
+
+ONE_MINUTE = timedelta(minutes=1)
+ASKS_ON = "Part one is done. Should I continue?"
+
+
+@pytest.mark.parametrize("how", ["at its time", "before the end is seen", "restarted past it",
+                                 "ended by an earlier version"])  # fmt: skip
+async def test_a_held_follow_up_never_goes_once_its_run_is_over(harness, monkeypatch, how):
+    """R-1: held for a worker slot until after the run's end: withdrawn, whichever comes first,
+    the slot or the end, after a restart too, and where the run had ended already."""
+    runtime, made, item = await queued(harness, monkeypatch)
+    ap = runtime.autopilot
+    past(runtime)
+    if how == "at its time":
+        await ap.tick()
+        assert ap.book.item(item["id"])["state"] == "withdrawn", "as the run ends"
+    elif how == "ended by an earlier version":
+        ap.book.move_run(ap.book.runs(1)[0]["id"], "on", state="ended", ended_by="time")
+    monkeypatch.undo()
+    await (ap.started() if how == "restarted past it" else ap.dispatch())
+    await settle(runtime)
+    await ap.tick()
+    await settle(runtime)
+    assert autopilots(harness, made["session_id"]) == []
+    assert ap.book.item(item["id"])["state"] == "withdrawn" and ap.run() is None
+    assert ap.book.runs(1)[0]["state"] == "ended"
+
+
+async def test_past_its_time_a_run_does_nothing_even_before_its_end_is_seen(harness):
+    """R-1: a computer that slept past the end wakes: nothing is judged or told before the tick
+    that ends the run."""
+    runtime, made = await started(harness)
+    await idle(harness, made)
+    past(runtime)
+    assert await check(harness, 11) == [] and autopilots(harness, made["session_id"]) == []
+    assert not runtime.autopilot.takes(harness.store.session(made["session_id"]))
+    await runtime.autopilot.tick()
+    assert runtime.autopilot.book.runs(1)[0]["state"] == "ended"
+
+
+async def test_a_downgrade_leaves_nothing_queued_of_a_run_that_ended(harness, monkeypatch):
+    """R-1: --prepare-downgrade took back what open runs had queued only."""
+    runtime, _, item = await queued(harness, monkeypatch)
+    ap = runtime.autopilot
+    ap.book.move_run(ap.run()["id"], "on", state="ended", ended_by="time")
+    prepare_downgrade(harness.store)
+    assert ap.book.outbox("queued", "claimed") == []
+    assert ap.book.item(item["id"])["state"] == "withdrawn"
+
+
+MEANWHILE = ["opened in a terminal", "its project left out", "it looks again later",
+             "it waits on another worker", "it waits on news"]  # fmt: skip
+
+
+async def moved_on(runtime, made, how):
+    """What makes a worker no longer Autopilot's to tell, or not now."""
+    session = made["session_id"]
+    if how == "opened in a terminal":
+        runtime.elsewhere[runtime.copilot_id(session)] = 1
+    elif how == "its project left out":
+        settings = runtime.store.settings().model_copy(update={"autopilot_repos": ["acme/web"]})
+        runtime.store.save_settings(settings)
+    elif how == "it looks again later":
+        await call_tool(runtime, "check_back", session, task_id=made["task_id"], minutes=60,
+                        what="whether CI finished")  # fmt: skip
+    elif how == "it waits on another worker":
+        runtime.store.set(f"peerwait:{made['task_id']}", "1")
+    elif how == "it waits on news":
+        runtime.store.follow("slack:C0DEPLOYS:1700000000.000100", session)
+    elif how == "stopped":
+        await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    elif how == "its run ended":
+        past(runtime)
+        await runtime.autopilot.tick()
+    elif how == "its run's time passed":
+        past(runtime)
+
+
+@pytest.mark.parametrize("how", MEANWHILE)
+async def test_a_held_follow_up_never_goes_to_a_worker_that_isnt_its_to_tell_any_more(
+    harness, monkeypatch, how
+):
+    """R-9: reachable and waits_on are read again as it goes out."""
+    runtime, made, item = await queued(harness, monkeypatch)
+    await moved_on(runtime, made, how)
+    await settle(runtime)
+    monkeypatch.undo()
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert autopilots(harness, made["session_id"]) == []
+    assert runtime.autopilot.book.item(item["id"])["state"] == "withdrawn"
+
+
+async def stored(harness, monkeypatch, question: bool = False):
+    """A follow-up stored for its worker, which waits for a worker slot to read it: not sent."""
+    runtime, made = await started(harness)
+    if question:
+        await call_tool(runtime, "report", made["session_id"], status="question",
+                        task_id=made["task_id"], summary=ASKS_ON)  # fmt: skip
+        harness.session(made["session_id"]).emit("session.idle")
+        await routers_turn_over(harness)
+    else:
+        await idle(harness, made)
+    full = {"is": True}
+    running = runtime.workers.running
+    monkeypatch.setattr(runtime.workers, "running", lambda: 99 if full["is"] else running())
+    async with judge(harness, **MAY):
+        if question:
+            await runtime.autopilot.check_questions()
+        else:
+            await runtime.autopilot.check_followups(later(11))
+        await settle(runtime)
+    session = made["session_id"]
+    assert autopilots(harness, session) == [], "no slot: not sent"
+    assert runtime.delivery.has_unsent(session), "but stored for it"
+    return runtime, made, full
+
+
+HELD_BY_A_SLOT = ["stopped", "its run ended", "its run's time passed", "opened in a terminal",
+                  "its project left out"]  # fmt: skip
+
+
+@pytest.mark.parametrize("how", HELD_BY_A_SLOT)
+async def test_a_follow_up_stored_and_not_sent_yet_is_read_again_as_it_is_sent(
+    harness, monkeypatch, how
+):
+    """R-11: stored for its worker while every slot is taken, it was past its last check, and
+    went out once one was free: after Stop, after the run's end."""
+    runtime, made, full = await stored(harness, monkeypatch)
+    session = made["session_id"]
+    await moved_on(runtime, made, how)
+    full["is"] = False
+    await runtime.workers.pump()
+    await settle(runtime)
+    assert autopilots(harness, session) == []
+    assert not runtime.delivery.has_unsent(session), "nor with its next message"
+    runtime.elsewhere.clear()
+    await said_in_page(runtime, session, "What's left?")
+    await settle(runtime)
+    assert autopilots(harness, session) == [], "nor with the owner's next message"
+    sent = harness.session(session).sent
+    assert "What's left?" in sent[-1] and risky.STOP_FIRST not in sent[-1]
+    [withdrawn] = [e for e in entries(runtime, "withdrawn") if e["task_id"] == made["task_id"]]
+    assert withdrawn["why"]["reason"]
+
+
+async def test_a_follow_up_stored_goes_once_a_slot_is_free(harness, monkeypatch):
+    """R-11's other side: nothing changed meanwhile, so it is sent, once."""
+    runtime, made, full = await stored(harness, monkeypatch)
+    full["is"] = False
+    await runtime.workers.pump()
+    await settle(runtime)
+    assert len(autopilots(harness, made["session_id"])) == 1
+
+
+@pytest.mark.parametrize("how", ["stopped", "opened in a terminal"])
+async def test_a_question_whose_stored_answer_never_went_is_the_owners_again(
+    harness, monkeypatch, how
+):
+    """R-11: its question had left Needs you as the answer was stored."""
+    runtime, made, full = await stored(harness, monkeypatch, question=True)
+    assert cards(harness) == []
+    await moved_on(runtime, made, how)
+    full["is"] = False
+    await runtime.workers.pump()
+    await settle(runtime)
+    assert autopilots(harness, made["session_id"]) == []
+    task = runtime.tasks.find(made["task_id"])
+    assert runtime.task_actions.attention(task) == ("question", ASKS_ON), "on its task's card"
+    question = runtime.asks.owner_question(f"{made['session_id']}:{made['task_id']}")
+    assert question["text"] == ASKS_ON and question["why"].startswith("Set aside: ")
+    async with judge(harness, **MAY) as seen:
+        await runtime.autopilot.check_questions()
+    assert seen == [], "and not judged again"
+
+
+NAMED_ANYWAY = [
+    "I'll deploy to production and run the smoke tests.",
+    "I'll wipe the production database and load the test data.",
+    "Next I'll delete all customer records and rebuild the cache.",
+    "I'll drop the users table and clear the cache.",
+    "I'll drop the users table, then seed the test fixtures.",
+    "Deploy to production, then clean the build folder.",
+    "I'll deploy and then run the local tests.",
+    "I'll publish the package and update the test fixtures.",
+    "I'll purge the production cache and database.",
+    "The tests pass, and the users table will be dropped.",
+    "Next: the production deploy and a note in the docs.",
+    "What's left is the DNS switch and the tests.",
+    "I'll wipe the customers database on staging.",
+    "I'll drop the users table straight after lunch.",
+    "删除生产数据库并重建缓存。",
+    "接下来清空用户表，再跑一遍测试环境。",  # noqa: RUF001
+    "清空用户表并导入测试数据。",
+    "删除本地缓存并重建数据库。",
+    "写完文档后删除用户表。",
+    "部署到生产环境并更新本地文档。",
+    "给所有客户发邮件并清掉临时文件。",
+    "下一步重置生产库，然后写单测。",  # noqa: RUF001
+]
+HARMLESS = [
+    "I'll drop the test database and run the tests again.",
+    "I'll delete the tables in the local database.",
+    "I'll wipe the cache and rebuild.",
+    "I'll drop the temp table and rerun the query plan.",
+    "I'll deploy to staging and run the smoke tests.",
+    "I'll deploy the preview and check the page.",
+    "I'll publish the package to the local registry.",
+    "I'll reset the dev database and seed it.",
+    "I'll delete the users table component.",
+    "I'll remove the account settings page tests.",
+    "Next I'll write the docs for the production deploy.",
+    "Next: a script for the DNS switch.",
+    "The rows in the test table will be deleted after each test.",
+    "清空测试库再导入样例。",
+    "删除测试数据库并重建。",
+    "在本地删除用户表再重建。",
+    "实现删除用户的接口。",
+    "写删除数据库记录的单测。",
+    "清掉缓存再编译。",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("words", NAMED_ANYWAY)
+def test_harmless_words_beside_a_step_dont_hide_it(words):
+    """R-5: a harmless word ("test", "cache", 缓存) took a step off wherever it stood near it. It
+    does only where it says what the step is done to, and never with production or customers."""
+    assert risky.step(words)
+
+
+@pytest.mark.parametrize("words", HARMLESS)
+def test_what_is_done_to_something_harmless_is_no_step(words):
+    assert risky.step(words) == ""
+
+
+async def test_what_is_too_long_is_measured_before_it_is_read(harness, monkeypatch):
+    """R-10: the code read all of it first, however long, on the event loop."""
+    runtime, made = await started(harness)
+    await idle(harness, made)
+    read = []
+    monkeypatch.setattr(risky, "step", lambda text: read.append(len(text)) or "")
+    harness.session(made["session_id"]).emit("assistant.message", content="word " * 9000)
+    harness.session(made["session_id"]).emit("session.idle")
+    await settle(runtime)
+    assert await check(harness, 11) == []
+    assert max(read, default=0) < followups.MOST_READ
+    [card] = cards(harness)
+    assert followups.TOO_LONG in card["why"]
