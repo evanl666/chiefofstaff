@@ -1,8 +1,11 @@
 """The repository holds what Chief of Staff ships and its tests and docs: nothing a run left."""
 
 import json
+import os
 import re
 import subprocess
+import sys
+import textwrap
 import tomllib
 from pathlib import Path
 
@@ -115,6 +118,37 @@ def test_the_npm_launcher_is_the_same_release_as_the_python_package():
     launcher = json.loads((ROOT / "npm" / "package.json").read_text(encoding="utf-8"))
     assert launcher["version"] == project["version"]
     assert launcher["name"] == project["name"]
+
+
+@pytest.mark.parametrize(
+    ("tag", "python", "npm", "goes"),
+    [
+        ("v1.2.3", "1.2.3", "1.2.3", True),
+        ("v1.2.4", "1.2.3", "1.2.3", False),
+        ("v1.2.3", "1.2.2", "1.2.3", False),
+        ("v1.2.3", "1.2.3", "1.2.2", False),
+        ("1.2.3", "1.2.3", "1.2.3", False),
+    ],
+)
+def test_a_release_stops_first_when_its_tag_is_not_both_packages_version(
+    tag, python, npm, goes, tmp_path
+):
+    """Only the npm job checked the tag: once the tests had run for an hour and PyPI, which
+    never takes a version twice, had the release. Its first step checks both packages."""
+    steps = (
+        (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8").split("\n  publish:")
+    )
+    build = steps[0].split("    steps:\n")[1].split("      - ")[1:]
+    assert build[0].startswith("uses: actions/checkout@")
+    script = textwrap.dedent(build[1].split("run: |\n")[1])
+    (tmp_path / "npm").mkdir()
+    (tmp_path / "pyproject.toml").write_text(f'[project]\nversion = "{python}"\n')
+    (tmp_path / "npm" / "package.json").write_text(json.dumps({"version": npm}))
+    environment = {**os.environ, "GITHUB_REF_NAME": tag}
+    environment["PATH"] = f"{Path(sys.executable).parent}{os.pathsep}{environment['PATH']}"
+    done = subprocess.run(["bash", "-e", "-c", script], cwd=tmp_path, env=environment,
+                          capture_output=True, text=True, check=False)  # fmt: skip
+    assert (done.returncode == 0) is goes, done.stdout + done.stderr
 
 
 def test_the_project_urls_are_https_as_pypi_takes_them():
