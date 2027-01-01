@@ -167,6 +167,35 @@ def test_the_page_asks_for_models_copilot_cant_list_for_the_network_quietly(
     ]
 
 
+def test_the_page_asks_for_models_before_copilots_sign_in_is_known(app_client, monkeypatch, caplog):
+    """The page opened as Chief of Staff starts: Copilot's CLI runs and refuses the models, for
+    it is signed out, which Chief of Staff has not heard yet. That got a 500 and a traceback;
+    now it is told plainly, as what is asked of a Copilot not connected is."""
+    from copilot._jsonrpc import JsonRpcError
+
+    sign_in(app_client)
+
+    async def signed_out():
+        raise JsonRpcError(
+            -32603,
+            "Request models.list failed with message: Not authenticated. Please authenticate "
+            "first.",
+        )
+
+    monkeypatch.setattr(app_client.fake, "list_models", signed_out)
+    runtime = app_client.app.state.runtime
+    runtime.models_cache = (0.0, [])
+    caplog.set_level(logging.WARNING)
+    page = TestClient(app_client.app, base_url="http://127.0.0.1:8765",
+                      headers={"X-Chief-Key": TOKEN}, raise_server_exceptions=False)  # fmt: skip
+    asked = page.get("/api/models")
+    assert (asked.status_code, asked.json()) == (409, {"detail": "Copilot is not signed in."})
+    assert not [record for record in caplog.records if record.exc_info]
+    # Heard: none, and no error.
+    runtime.copilot_problem = "Copilot is not signed in."
+    assert page.get("/api/models").json() == []
+
+
 def test_owner_talks_to_the_router(app_client):
     sign_in(app_client)
     router = app_client.get("/api/state").json()["router_id"]

@@ -911,6 +911,10 @@ CATALOG_TIMED_OUT = (
     'Request models.list failed with message: GenericFailure, {"kind":"network","message":'
     '"Model catalog request timed out after 30000ms"}'
 )
+# And when it is signed out.
+CATALOG_SIGNED_OUT = (
+    "Request models.list failed with message: Not authenticated. Please authenticate first."
+)
 CATALOG_FAULT = "Request models.list failed with message: Unexpected token '<' in JSON"
 
 
@@ -921,7 +925,7 @@ async def test_a_catalog_of_models_timed_out_leaves_no_traceback_and_a_fault_doe
     """Live, 0.1.65 (a slow network): Copilot's catalog of models timed out as Chief of Staff
     started, and the terminal showed the SDK's traceback for it (JsonRpcError … models.list …
     "kind":"network"). With the real SDK and a stand-in CLI: none for a failure of the
-    network; one of another kind keeps it."""
+    network, nor for a Copilot that is signed out; one of another kind keeps it."""
     caplog.set_level(logging.WARNING)
     cli = fake_copilot(tmp_path / "bin" / "copilot", "1.0.112", 3)
 
@@ -938,6 +942,7 @@ async def test_a_catalog_of_models_timed_out_leaves_no_traceback_and_a_fault_doe
         return [record.getMessage() for record in caplog.records if record.exc_info]
 
     assert await listed(CATALOG_TIMED_OUT) == []
+    assert await listed(CATALOG_SIGNED_OUT) == []
     assert await listed(CATALOG_FAULT) == ["JsonRpcClient.request JSON-RPC request finished"]
 
 

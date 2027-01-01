@@ -574,14 +574,21 @@ def network_failure(error: BaseException | None) -> bool:
     return type(error).__name__ == "JsonRpcError" and bool(NETWORK_FAILURE.search(str(error)))
 
 
+def signed_out(error: BaseException | None) -> bool:
+    """Whether Copilot refused a request for being signed out ("Not authenticated. Please
+    authenticate first.")."""
+    return type(error).__name__ == "JsonRpcError" and "Not authenticated" in str(error)
+
+
 class ModelsReadFailed(logging.Filter):
     """The SDK's warning, with its traceback, for a read of Copilot's catalog of models
-    (models.list) that failed for the network: said once for its reason instead, in a line
-    (Runtime.models_unread). One that failed for another reason keeps it."""
+    (models.list) that failed for the network, or for Copilot being signed out: said in a line
+    instead (Runtime.available_models). One that failed for another reason keeps it."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         error = record.exc_info[1] if record.exc_info else None
-        return not (getattr(record, "method", "") == "models.list" and network_failure(error))
+        expected = network_failure(error) or signed_out(error)
+        return not (getattr(record, "method", "") == "models.list" and expected)
 
 
 logging.getLogger("copilot._jsonrpc").addFilter(ModelsReadFailed())

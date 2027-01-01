@@ -9099,6 +9099,8 @@ class Runtime:
                 if not model.policy or model.policy.state != "disabled"
             ]
         except Exception as exc:
+            if backend_module.signed_out(exc):  # (Not known yet: asked as it starts, say.)
+                raise NotReadyError("Copilot is not signed in.") from None
             if not backend_module.network_failure(exc):
                 raise
             # (A slow network, or none: expected. The last list known stands.)
