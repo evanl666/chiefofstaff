@@ -951,9 +951,49 @@ def text_words(text: str) -> tuple[str, ...]:
     """shell_words' words of a text, kept, each function's head parted from its body
     (function_heads)."""
     words = words_of(text)
+    if "((" in text and REDIRECTS.search(text):
+        words = arithmetic_read(words)
     if "function" in text or ")" in text:
         return tuple(function_heads(words))
     return tuple(words)
+
+
+def arithmetic_read(words: Sequence[str]) -> list[str]:
+    """A text's words with those of arithmetic (`((1<<2))`, `for ((i=1; i<9; i++))`) holding no
+    redirection: `<`, `>`, `<<` and `>>` compare and shift there (0.1.82: `((1<<2))` was read as a
+    heredoc on descriptor 1, so a `sh -c '…'` after it as a shell fed code the floor can't read).
+    Arithmetic is what bash and zsh take for it: two `(` with nothing between them closed by two
+    `)` with nothing between them; two subshells, one in the other (`((a) < f)`), are read as
+    before, as is one that names a shell or a descriptor (`<&3`): a `sh` without arithmetic runs
+    it."""
+    out = list(words)
+    opened: list[tuple[int, int]] = []  # (Each `(` not closed yet: its word, where in it.)
+    closed: tuple[tuple[int, int], tuple[int, int]] | None = None  # (The last pair closed.)
+    spans: list[tuple[int, int]] = []  # (The outermost arithmetic: from its word to its end's.)
+    for at, word in enumerate(words):
+        if not isinstance(word, Separator):
+            continue
+        for index, char in enumerate(word):
+            if char == "(":
+                opened.append((at, index))
+            elif char == ")" and opened:
+                start = opened.pop()
+                if closed == ((start[0], start[1] + 1), (at, index - 1)):
+                    while spans and spans[-1][0] >= start[0]:
+                        spans.pop()
+                    spans.append((start[0], at))
+                closed = (start, (at, index))
+    for start, end in spans:
+        inside = words[start + 1 : end]
+        if fed_named(squashed(" ".join(inside))) or any(
+            isinstance(word, Redirecting) and word[-1:] == "<" and following[:1] == "&"
+            for word, following in itertools.pairwise(inside)
+        ):
+            continue
+        for at in range(start + 1, end):
+            if isinstance(words[at], Redirecting):
+                out[at] = str(words[at])
+    return out
 
 
 def words_of(text: str) -> list[str]:

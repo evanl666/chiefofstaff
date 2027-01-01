@@ -4,7 +4,7 @@ copy of chiefofstaff.policy with these in place of its own). Only for that test.
 the policy's own since RC4-1 changed what it names (read here by these readers), and fed_scripts
 since 0.1.82 reads code fed to a shell however the line gives it its input (QA's E-4r2 on 0.1.81:
 a line it can't read so is refused or asked as one it can't read, whatever these readers make of
-it)."""
+it). Since 0.1.83 they read no redirection in arithmetic (arithmetic_read)."""
 
 import re
 from collections.abc import Iterable
@@ -78,6 +78,7 @@ from chiefofstaff.policy import (
     Separator,
     TooComplexError,
     approves,
+    arithmetic_read,
     assigned,
     brace_forms,
     branches_made,
@@ -215,6 +216,8 @@ def shell_words(text: str) -> list[str]:
         # (`B=(x)`: an array, no assignment of a word.)
         array = assignment and index < size and text[index] == "(" and text[index - 1] == "="
         words.append(made_word(word, at, assignment and not array, splits, quoted, expands))
+    if "((" in text:
+        words = arithmetic_read(words)  # (0.1.83, as the policy's.)
     return function_heads(words)  # (RC6-3, as the policy's.)
 
 
