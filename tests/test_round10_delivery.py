@@ -10,7 +10,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from conftest import settle
+from conftest import call_tool, settle
 from test_progress import busy_worker, spawn
 
 from chiefofstaff import delivery, events
@@ -730,3 +730,40 @@ async def test_what_an_adapter_gave_back_from_a_failed_turn_goes_at_once(
     await quiet(runtime, session)
     assert sum(first in prompt for prompt in session.sent) == 2, session.sent
     assert sum(second in prompt for prompt in session.sent) == 2, session.sent
+
+
+async def test_two_messages_while_a_background_step_gives_up_its_slot_keep_the_workers(
+    harness, monkeypatch
+):
+    """0.1.83 N7: both of the owner's messages wait for a background step to give up its slot,
+    both find the worker at rest, and the first sends both. The second has nothing left to send;
+    its turn runs on all the same, and its slot stays taken."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Lint")
+    session = harness.session(worker)
+    task = runtime.tasks.current(worker)
+    await call_tool(runtime, "report", worker, status="done", task_id=task["id"],
+                    summary="Linted.")  # fmt: skip
+    session.emit("session.idle")
+    await settle(runtime)
+    assert not runtime.states[worker].busy
+    given_up, waiting = asyncio.Event(), []
+
+    async def yield_steps(row):
+        waiting.append(row["id"])
+        await given_up.wait()
+
+    monkeypatch.setattr(runtime.workers, "yield_steps", yield_steps)
+    monkeypatch.setitem(runtime.shepherd.stepping, "another", "step")
+    before = len(session.sent)
+    both = [
+        asyncio.create_task(runtime.owner_send(worker, text)) for text in ("First.", "Second.")
+    ]
+    while len(waiting) < 2:
+        await asyncio.sleep(0)
+    given_up.set()
+    await asyncio.gather(*both)
+    [sent] = session.sent[before:]
+    assert "First." in sent and "Second." in sent
+    assert harness.store.session(worker)["status"] == "working"
+    assert runtime.states[worker].busy, "its turn runs: its slot is taken"

@@ -292,7 +292,15 @@ class Delivery:
             # Its sandbox went on during the turn it is in: kept for its sandboxed session,
             # which opens once that turn is over (Runtime.reattach).
             return message
-        claimed = not self.states[session_id].busy
+        claimed, sends = not self.states[session_id].busy, self.states[session_id].sends
+
+        def slot_back():
+            """The slot this took, free again: not once another message's turn was sent with it
+            (two that found the worker at rest, its slot then held up by a background step)."""
+            if self.states[session_id].sends == sends:
+                self.states[session_id].busy = False
+                self.runtime.background(self.runtime.workers.pump())
+
         if row["role"] == WORKER and not await self.runtime.workers.claim_slot(session_id):
             return message
         # A worker that asked the owner (waiting) while its turn goes on is at work in that turn
@@ -321,20 +329,17 @@ class Delivery:
             )
         except asyncio.CancelledError:
             if claimed:
-                self.states[session_id].busy = False
-                self.runtime.background(self.runtime.workers.pump())
+                slot_back()
             raise
         except SettingsChangedError:
             # Its folder's settings changed as it opened: this waits, as above.
             if claimed:
-                self.states[session_id].busy = False
-                self.runtime.background(self.runtime.workers.pump())
+                slot_back()
             self.runtime.background(self.runtime.settings_stop(session_id))
             return message
         except Exception as exc:
             if claimed or row["role"] != WORKER:
-                self.states[session_id].busy = False
-                self.runtime.background(self.runtime.workers.pump())  # Its slot is free.
+                slot_back()
             if self.copilot_gone(exc, backend, connection, agent):
                 # Kept to send: it goes out once Copilot runs again (Runtime.resume_working).
                 self.copilot_down(session_id)
@@ -365,8 +370,7 @@ class Delivery:
             self.runtime.update_session(session_id, status="working")
         elif claimed and row["role"] == WORKER and not self.has_unsent(session_id):
             # Nothing was left to send (Autopilot took its follow-up back at the last moment).
-            self.states[session_id].busy = False
-            self.runtime.background(self.runtime.workers.pump())
+            slot_back()
         return message
 
     async def send_kept(self, session_id: str, message_id: int, attempt: int = 0):
@@ -1025,6 +1029,7 @@ class Delivery:
                 if before_ids is not None:
                     state.echo_ids[marker["digest"]] = before_ids
             raise
+        state.sends += 1
         if rules_digest:
             self.runtime.rules_noted(session_id, sent=True, upto=upto)
         self.runtime.ledger.given(session_id, given)

@@ -137,6 +137,8 @@ class SessionState:
     # a dev server) holds Copilot's session.idle until it ends, and with it every queued
     # message: messages go in at once ("immediate"), which starts a turn (see Events.held_idle).
     held: bool = False
+    # Counts the sends of what it was given (Delivery.send_pending).
+    sends: int = 0
     # Counts its turns' starts and ends: a check scheduled at a turn's end sees whether another
     # began or ended since.
     turn_mark: int = 0
