@@ -21516,6 +21516,9 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
                                    autopilot.ticket())  # fmt: skip
 
     try:
+        for session in (told, held, kept):  # Their turns over: nothing goes to one at work.
+            runtime.states[session].busy = False
+            runtime.update_session(session, status="idle", activity="")
         assert follow(told)
         await autopilot.dispatch()
         runtime.workers.wants_slot = lambda row: True  # Held: the owner's work first.
@@ -21613,7 +21616,8 @@ async def round_autopilot_sends_a_slack_reply(runtime, browser, failures: list[s
         queued = autopilot.queue_reply(store.session(worker), draft,
                                        {"kind": "dm", "key": "D0ALICE01",
                                         "names": frozenset({"Alice Chen"}),
-                                        "newest": {"ts": target["latest_ts"], "text": "notes?"}},
+                                        "newest": {"ts": target["latest_ts"], "text": "notes?"},
+                                        "since": [f"{target['latest_ts']}:0"]},
                                        [], autopilot.ticket())  # fmt: skip
     finally:
         replies.DELAY = delay
