@@ -1360,6 +1360,9 @@ and the sidebar *Autopilot until 6:00 PM*.
   Slack conversation is about.
   - **When:** someone else wrote last there, in the last 24 hours; not a bot or an app, nor a
     message that looks automatic (one that ends with a robot, say: another person's own Autopilot).
+    Nobody there is from outside your workspace, as Slack says it: no reply goes to someone of
+    another workspace or a guest, nor into a channel shared with another (Slack Connect). Where
+    Slack doesn't say, the reply waits for you.
   - **What:** one line of plain text whose every sentence is a greeting, thanks or *I'll get back to
     you* in one of the usual forms, or your own words exactly as you wrote them, from that same
     conversation and the last week (at least three words of them; never words of yours that say no,
@@ -1368,20 +1371,25 @@ and the sidebar *Autopilot until 6:00 PM*.
     address, an internal address…), or English or Chinese words it knows for a date or time, a
     promise, a decision, or what only you decide.
   - **Which words of yours count:** your messages in that conversation, what you type on its card
-    (*Ask to redo…*), and what you tell the Router for that person: *Tell Alice in her DM: the export
-    is fixed*. Chief of Staff reads your own message for whom it is for, whatever the Router says of
-    it: one person, by a name only they go by among those it has seen in Slack. Only the sentence
-    after that address may be repeated (or all you put in quotes), and only there. Without *in her
-    DM*, it is for the conversation the Router names. What you say for one conversation never goes to
-    another, another thread of the same channel included.
+    (*Ask to redo…*), and what you tell the Router for that person: *Tell Alice in her DM: the
+    export is fixed*. Chief of Staff reads your own message for whom it is for, whatever the Router
+    says of it: one person, by a name only they go by among those it has seen in Slack, and the
+    whole of the name you wrote: *Alice Wong*, *Alice from finance* or *Alice (legal)* is nobody it
+    knows when it knows only Alice Chen, and waits for you. Only the sentence after that address may
+    be repeated (or all you put in quotes), and only there. Without *in her DM*, it is for the
+    conversation the Router names. What you say for one conversation never goes to another, another
+    thread of the same channel included.
   - **Its judge reads every reply that repeats your words** (or uses a name someone gave themself),
     with what was asked, and must be sure that it commits you to nothing and means there what you
     meant. It is a model and may misread; without its yes, the reply waits for you.
-  - Just before it goes, all of it is checked again. It waits for you instead if someone wrote there
-    since, if the message it answers was edited or deleted, or after *Cancel*, **Stop**, the end of
-    its run, today's credits used, *Pause watching*, your answer on the card, or a message of yours
-    there or to the session that drafted it. Any other reply waits on its card, saying why (*Set
-    aside: it says something you didn't say for this conversation*).
+  - Just before it goes, at the moment of its post, all of it is read again; what can't be read then
+    isn't sent. It waits for you instead if anyone wrote there since, if any message there since you
+    last wrote was edited or deleted, if it is more than three minutes late (this computer slept, or
+    Chief of Staff was stopped), or after *Cancel*, **Stop**, the end of its run, today's credits
+    used, *Pause watching*, your answer on the card, or a message of yours there or to the session
+    that drafted it. Any other reply waits on its card, saying why (*Set aside: it says something
+    you didn't say for this conversation*). If Slack may have taken one but never answered, it isn't
+    sent again: its card says it isn't known, for you to look.
 - **Nothing else goes out in your name**: no other Slack message, PR, comment or merge of its own (a
   worker whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged).
   GitHub comments and reviews stay yours. What a turn it continued would send (a reply you handed
