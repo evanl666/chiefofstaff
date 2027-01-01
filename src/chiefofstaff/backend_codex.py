@@ -79,7 +79,7 @@ from .backend import (
 from .blocked import CODEX_POLICIES
 from .envelope import inert, wrap
 from .machine import kill_process_tree
-from .policy import GITHUB_MCP, github_server
+from .policy import GITHUB_MCP, github_elsewhere, github_server
 from .processes import kill_now
 from .roles import subagent_refusal
 
@@ -3960,6 +3960,7 @@ class CodexSession:
                 tool_title=meta.get("tool_name") or "",
                 read_only=read_only,
                 args=meta.get("tool_params"),
+                elsewhere=github and server != CODEX_APPS and self.github_elsewhere(server),
             )
             refused = await self.permitted(request, context)
             return {"action": "decline" if refused else "accept"}
@@ -3986,6 +3987,9 @@ class CodexSession:
 
     def github(self, server: str) -> bool:
         return github_server(server, (self.options.get("mcp_configs") or {}).get(server))
+
+    def github_elsewhere(self, server: str) -> bool:
+        return github_elsewhere("", (self.options.get("mcp_configs") or {}).get(server))
 
     async def tool_call(self, params: dict) -> dict:
         name = params.get("tool") or ""

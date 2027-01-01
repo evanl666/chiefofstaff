@@ -7541,9 +7541,10 @@ def permission_denial(
             tool = getattr(request, "tool_name", "") or "a tool"
             args = getattr(request, "args", None)
             args = args if isinstance(args, dict) else {}
-            if own and tool == "update_pull_request" and mcp_reworded(args) in own.edits:
+            told = own is not None and not own.astray
+            if own and told and tool == "update_pull_request" and mcp_reworded(args) in own.edits:
                 return None  # (The owner's own PR reworded: as gh's command, 0.1.83.)
-            scopes = mcp_task_scopes(tool, args)
+            scopes = mcp_task_scopes(tool, args) if told else frozenset()
             if task_lifts(scopes) or lifted:
                 return None
             return asked_first(TOOL_HELD.format(tool=tool), scopes=scopes)
@@ -7662,8 +7663,8 @@ class OwnWork:
     repos: frozenset[str] = frozenset()
     edits: frozenset[str] = frozenset()
     # What the owner allowed for the task (TASK_OKS), and where what it lets through is noted
-    # (TASK_USED); `astray`: an earlier line of its shell may have pointed gh elsewhere, so none
-    # of it is read as covered.
+    # (TASK_USED); `astray`: an earlier line of its shell may have pointed gh elsewhere, or
+    # GitHub's MCP server is another host's (mcp_elsewhere), so none of it is read as covered.
     oks: frozenset[tuple[str, str]] = frozenset()
     used: set[tuple[str, str]] = field(default_factory=set, compare=False)
     astray: bool = False
@@ -7785,6 +7786,13 @@ def places_of(given: str, command: str, cwd: str) -> list[str]:
     return gh_candidates(command, cwd, line_folder(command, cwd))
 
 
+def places_named(path: str, command: str, cwd: str) -> list[str]:
+    """The repositories a REST path of a line's gh may be about (path_filled), outside the
+    floor's reading of it: "" for one not told."""
+    folders = places_of("", command, cwd) if path_placed(path) else [""]
+    return [path_filled(path, folder) for folder in folders]
+
+
 def api_task_kind(method: str, path: str, fields: dict[str, str | None]) -> str:
     """The kind of TASK_KINDS a `gh api` write that Ask first holds is ("" for none), as the floor
     reads the same write where it holds it too."""
@@ -7796,7 +7804,7 @@ def api_task_kind(method: str, path: str, fields: dict[str, str | None]) -> str:
             return "pr-words"
         return "pr-close" if fields == {"state": "closed"} else "pr-changes"
     if method == "PUT" and re.fullmatch(rf"{APIREPO}/contents/.+", path):
-        return "default-push" if fields.get("branch", "main") in DEFAULT_BRANCHES else ""
+        return "default-push" if (fields.get("branch", "main") or "") in DEFAULT_BRANCHES else ""
     for methods, pattern, said in API_SAYS:
         if ("*" in methods or method in methods) and pattern.fullmatch(path):
             return TASK_API_SAYS.get(said, "")
@@ -7811,7 +7819,7 @@ def api_task_scopes(command: str, cwd: str) -> frozenset[tuple[str, str]]:
         return frozenset()
     found: frozenset[tuple[str, str]] = frozenset()
     for _, words in calls:
-        method, endpoint, fields, _, inputs, host = gh_api_options(words)
+        method, endpoint, fields, typed, inputs, host = gh_api_options(words)
         if method.upper() in GH_API_READS or not (method or fields or inputs):
             continue
         path = api_path(endpoint)
@@ -7820,9 +7828,8 @@ def api_task_scopes(command: str, cwd: str) -> frozenset[tuple[str, str]]:
             return frozenset()
         if "%" in path or {".", ".."} & set(parts) or len(parts) < 3:
             return frozenset()
-        kind = api_task_kind((method or "POST").upper(), path, api_fields(fields))
-        repos = places_of("" if path_placed(path) else f"{parts[1]}/{parts[2]}", command, cwd)
-        scopes = task_scopes(kind, repos)
+        kind = api_task_kind((method or "POST").upper(), path, api_fields(fields, typed))
+        scopes = task_scopes(kind, places_named(path, command, cwd))
         if not scopes:
             return frozenset()
         found |= scopes
@@ -7870,12 +7877,7 @@ def api_reworded(command: str, cwd: str) -> list[str] | None:
             or not set(api_fields(fields)) <= PR_WORD_FIELDS
         ):
             return None
-        if path_placed(path):
-            if not placed_plainly(command, part_runs_gh):
-                return None
-            repos = gh_candidates(command, cwd, line_folder(command, cwd))
-        else:
-            repos = [github_name(named[1])]
+        repos = places_named(path, command, cwd)
         if "" in repos:
             return None
         found += [f"{repo}#{int(named[2])}" for repo in repos]
@@ -10511,6 +10513,65 @@ def github_server(name: str, config: Any) -> bool:
     return any(isinstance(part, str) and GITHUB_NAMED.search(part) for part in parts)
 
 
+def github_elsewhere(name: str, config: Any) -> bool:
+    """Whether a GitHub MCP server may write to another host than github.com, as its
+    configuration says (0.1.83: one of an Enterprise server's repository was read as github.com's
+    of that name): the host of its URL, or the one it is given (GITHUB_HOST, GH_HOST,
+    `--gh-host`, a URL among its arguments). Copilot's own (GITHUB_MCP) is github.com's; one
+    whose configuration isn't known may be any's."""
+    if not isinstance(config, dict) or not config:
+        return name != GITHUB_MCP
+    if url := config.get("url"):
+        return not mcp_host_github(url)
+    env = config.get("env")
+    env = env if isinstance(env, dict) else {}
+    words = [str(config.get("command") or ""), *(str(word) for word in config.get("args") or [])]
+    hosts = [value for key, value in env.items() if MCP_HOST_NAMED.fullmatch(str(key))]
+    passed = config.get("env_vars") or []  # (Codex: those of its own environment.)
+    hosts += ["" for name in passed if MCP_HOST_NAMED.fullmatch(str(name))]
+    for at, word in enumerate(words):
+        if word.partition("=")[0] == "--env-file":
+            return True
+        hosts += MCP_URL.findall(word)
+        for named, equals, value in MCP_HOST_GIVEN.findall(word):
+            if not equals and named.startswith("-"):
+                value = words[at + 1] if at + 1 < len(words) else ""
+            elif not equals:
+                value = env.get(named, "")  # (`docker run -e GITHUB_HOST`: its environment's.)
+            hosts.append(value)
+    return not all(mcp_host_github(host) for host in hosts)
+
+
+# What gives a GitHub MCP server its host: a variable of its environment, or an option.
+MCP_HOST_NAMED = re.compile(r"(?:GITHUB|GH)_(?:\w+_)?(?:HOST|URL)", re.IGNORECASE)
+MCP_HOST_GIVEN = re.compile(
+    r"(?<![\w-])((?:GITHUB|GH)_(?:\w+_)?(?:HOST|URL)|--?gh-host)(?:(=)[\"']?([^\s\"']*))?",
+    re.IGNORECASE,
+)
+MCP_URL = re.compile(r"(?i)\bhttps?://[^\s\"']+")
+MCP_HOST = re.compile(r"(?i)(?:https?://)?([a-z0-9.-]+)(?::443)?(?:/\S*)?")
+
+
+def mcp_host_github(given: Any) -> bool:
+    """Whether a host or URL a GitHub MCP server is given is github.com's."""
+    found = MCP_HOST.fullmatch(str(given).strip())
+    host = found[1].lower() if found else ""
+    return host in GITHUB_HOSTS | GITHUB_API_HOSTS or bool(re.fullmatch(MCP_REMOTE, host))
+
+
+MCP_REMOTE = r"api(?:\.[a-z]+)?\.githubcopilot\.com"  # (GitHub's own remote server.)
+
+
+def mcp_elsewhere(request: Any, servers: dict | None) -> bool:
+    """github_elsewhere, of a request: as its agent says of a server it names as GitHub's
+    (`elsewhere`, Codex and Claude Code), else by Settings' servers."""
+    told = getattr(request, "elsewhere", None)
+    if told is not None:
+        return bool(told)
+    server = str(getattr(request, "server_name", "") or "")
+    return github_elsewhere(server, (servers or {}).get(server))
+
+
 # gh's commands by what they do as the owner (0.1.73). Those that only read (or work on this
 # machine only: a clone, a checkout, a download), by command group (GH_READS; None: any of the
 # group's), and ordinary work (GH_FREE) run at once; some are read by their words first (a PR's
@@ -11944,7 +12005,8 @@ def gh_api_refusal(words: list[str]) -> str | None:
             return None
         if UNSETTLED.search(method) or UNSETTLED.search(endpoint):
             return gated(GH_API_WRITE.format(what="its method or endpoint in a variable"))
-        return api_write_refusal((method or "POST").upper(), path, fields, body, unsaid)
+        read = api_fields(fields, typed)
+        return api_write_refusal((method or "POST").upper(), path, read, body, unsaid)
     finally:
         HOST_ELSEWHERE.reset(token)
 
@@ -12217,26 +12279,29 @@ def api_path(endpoint: str) -> str:
     return API_HOST.sub("", endpoint.partition("?")[0].partition("#")[0]).strip("/")
 
 
-def api_fields(fields: list[str]) -> dict[str, str | None]:
+def api_fields(fields: list[str], typed: Sequence[str] = ()) -> dict[str, str | None]:
     """`gh api`'s fields by name (`names[]`'s as `names`); None for a value the floor can't read
-    (from a file, `@x`; a variable or a substitution)."""
+    (from a file, `@x`; a variable or a substitution; one of `typed`, `-F`'s, that gh fills in
+    as it runs: `branch={branch}`, GH_PLACEHOLDERS)."""
     found: dict[str, str | None] = {}
     for given in fields:
         key, _, value = given.partition("=")
         key = key.partition("[")[0]
-        found[key] = None if value.startswith("@") or UNSETTLED.search(value) else value
+        unread = value.startswith("@") or UNSETTLED.search(value)
+        filled = given in typed and GH_PLACEHOLDERS.search(value)
+        found[key] = None if unread or filled else value
     return found
 
 
 def api_write_refusal(
-    method: str, path: str, fields: list[str], body: bool, unsaid: str | None = None
+    method: str, path: str, fields: dict[str, str | None], body: bool, unsaid: str | None = None
 ) -> str | None:
     """A `gh api` write by its endpoint: ordinary work (API_KINDS) runs, as its fields say
     (api_kind_refusal); the rest waits for the owner's OK (API_SAYS, else said as it is).
     `unsaid`: why what it sends can't be marked on a comment's card (api_words_refusal)."""
     for methods, pattern, kind in API_KINDS:
         if method in methods and pattern.fullmatch(path):
-            return api_kind_refusal(kind, path, api_fields(fields), body, unsaid, method)
+            return api_kind_refusal(kind, path, fields, body, unsaid, method)
     deleted = method == "DELETE" and API_REF_DELETED.fullmatch(path) is not None
     if deleted and not HOST_ELSEWHERE.get() and repo_is_own(api_repo(path)):
         return None  # (0.1.77, R7: in a repository the task created, on GitHub: QA's I7-1.)
@@ -12337,14 +12402,30 @@ def api_kind_refusal(
 
 
 def api_repo(path: str) -> str:
-    """The repository a REST path is about ("owner/repo", lowercase; `{owner}/{repo}` as gh
-    fills it in, the folder's); "" for none."""
+    """The repository a REST path is about ("owner/repo", lowercase; `{owner}` and `{repo}` as gh
+    fills them in, the folder's: path_filled); "" for none."""
+    return path_filled(path, here_repo() if path_placed(path) else "")
+
+
+# What of a REST path's owner and name gh fills in, each on its own.
+OWNER_FILLED = frozenset({"{owner}", ":owner"})
+NAME_FILLED = frozenset({"{repo}", ":repo"})
+
+
+def path_filled(path: str, folder: str) -> str:
+    """The repository a REST path names ("owner/repo", lowercase) where gh works on `folder`'s:
+    each of `{owner}` and `{repo}` (`:owner`, `:repo`) is filled in on its own, so that
+    `repos/acme/{repo}/…` is acme's of that name (0.1.83: read as the folder's, a PR of another
+    repository was edited as its own); "" for none, and where gh fills in any other part of a
+    name (`my-{repo}`, `{branch}`)."""
     parts = path.split("/")
     if parts[:1] != ["repos"] or len(parts) < 3:
         return ""
-    if parts[1] in {"{owner}", ":owner"} or parts[2] in {"{repo}", ":repo"}:
-        return here_repo()
-    return github_name(f"{parts[1]}/{parts[2]}")
+    owner, _, name = folder.partition("/")
+    return github_name(
+        f"{owner if parts[1] in OWNER_FILLED else parts[1]}/"
+        f"{name if parts[2] in NAME_FILLED else parts[2]}"
+    )
 
 
 # The gh commands with a kind of TASK_KINDS, and what of their flags says where they work.
@@ -12383,10 +12464,9 @@ def gh_task_scopes(group: str, command: str, words: list[str]) -> frozenset[tupl
 
 
 def path_placed(path: str) -> bool:
-    """Whether a REST path names the repository of gh's folder (`{owner}/{repo}`)."""
-    parts = path.split("/")
-    owner, name = (*parts[1:3], "", "")[:2]
-    return owner in {"{owner}", ":owner"} or name in {"{repo}", ":repo"}
+    """Whether gh fills in any of the repository a REST path names, from the one it works on or
+    its branch (path_filled)."""
+    return any(GH_PLACEHOLDERS.search(part) for part in path.split("/")[1:3])
 
 
 def api_where(path: str) -> str:
@@ -12395,7 +12475,7 @@ def api_where(path: str) -> str:
     parts = path.split("/")
     if HOST_ELSEWHERE.get() or not GH_PLAIN.get() or "%" in path or {".", ".."} & set(parts):
         return ""
-    return gh_where("") if path_placed(path) else api_repo(path)
+    return path_filled(path, gh_where("") if path_placed(path) else "")
 
 
 def graphql_refusal(fields: list[str], body: bool, unsaid: str | None = None) -> str | None:
@@ -18953,10 +19033,16 @@ def mcp_floor(request: Any, servers: dict | None) -> str | None:
     read_only = getattr(request, "read_only", False)
     if github_server(server, (servers or {}).get(server)) and not read_only:
         args = getattr(request, "args", None)
-        plain = GH_PLAIN.set(True)
+        # (Another host's: no repository or PR there is known.)
+        other = mcp_elsewhere(request, servers)
+        elsewhere, plain = (
+            HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or other),
+            GH_PLAIN.set(not other),
+        )
         try:
             reason = github_tool_refusal(tool or "a tool", args if isinstance(args, dict) else {})
         finally:
+            HOST_ELSEWHERE.reset(elsewhere)
             GH_PLAIN.reset(plain)
         return floor_said(reason, WANTED.get() or ()) if reason else None
     # Slack's by its server, or by a tool that names Slack (on a server of the agent's own
@@ -19016,8 +19102,9 @@ def github_tool_refusal(tool: str, args: dict) -> str | None:
     if tool in {"push_files", "create_or_update_file", "delete_file"}:
         branch = str(args.get("branch") or "")
         repo = github_name(f"{args.get('owner') or ''}/{args.get('repo') or ''}")
-        if (not branch or branch in DEFAULT_BRANCHES) and not repo_is_own(repo):
-            scopes = task_scopes("default-push", [repo]) if tool != "delete_file" else ()
+        if (not branch or branch in DEFAULT_BRANCHES) and not gh_repo_own(repo):
+            told = tool != "delete_file" and GH_PLAIN.get()
+            scopes = task_scopes("default-push", [repo]) if told else ()
             return gated(tool_held(said, DEFAULT_COMMIT), scopes)
     return None
 
@@ -19582,7 +19669,7 @@ class Remotes:
     pushinsteadof: list[tuple[str, str]] = field(default_factory=list)
     pushdefault: str = ""
     branch_remotes: set[str] = field(default_factory=set)
-    resolved: list[str] = field(default_factory=list)
+    resolved: dict[str, str] = field(default_factory=dict)
 
     def push_urls(self, name: str) -> list[str]:
         """Where a push to this remote (or URL) goes, as git rewrites it."""
@@ -19595,6 +19682,31 @@ class Remotes:
         """The remotes a push that names none may go to: the branches' own, remote.pushDefault,
         else origin."""
         return (self.branch_remotes | {self.pushdefault or "origin"}) if self.urls else set()
+
+    def gh_repo(self) -> str:
+        """The repository gh works on of these remotes ("owner/repo", lowercase), "" when not
+        known: what `gh repo set-default` chose, which it keeps with a remote (`gh-resolved`):
+        "base" for that remote's own repository, or the name of another (a fork's parent, where
+        no remote is it; 0.1.83: that one was read as no choice, and a fork's origin taken); else
+        the first of its remotes, by GH_REMOTES, or the one there is."""
+        chosen = [name for name, value in self.resolved.items() if value]
+        if any("." in name for name in chosen):
+            return ""  # (gh reads such a remote's name to its first dot.)
+        names = [name for name in chosen if name in self.urls] or list(self.urls)
+        rank = min((GH_REMOTES.get(name.lower(), len(GH_REMOTES)) for name in names), default=0)
+        first = [n for n in names if GH_REMOTES.get(n.lower(), len(GH_REMOTES)) == rank]
+        if len(first) != 1:
+            return ""
+        repo = remote_repo(rewritten(self.urls[first[0]][0], self.insteadof))
+        value = self.resolved.get(first[0], "")
+        if value in {"", "base"}:
+            return repo
+        named = REPO_NAMED.fullmatch(value)  # (On the host its remote is of.)
+        return f"{named[1]}/{named[2]}".lower() if named and repo else ""
+
+
+# The remotes gh takes first, in this order, whatever their case.
+GH_REMOTES = {"upstream": 0, "github": 1, "origin": 2}
 
 
 def rewritten(url: str, rules: list[tuple[str, str]]) -> str:
@@ -19626,7 +19738,7 @@ def remotes_of(folder: str) -> "Remotes | None":
             elif lower.startswith("remote.") and lower.endswith(".url"):
                 seen.urls.setdefault(key[7:-4], []).append(value)
             elif lower.startswith("remote.") and lower.endswith(".gh-resolved"):
-                seen.resolved += [key[7:-12]] if value == "base" else []
+                seen.resolved[key[7:-12]] = value  # (The last counts, as gh reads them.)
             elif lower == "remote.pushdefault":
                 seen.pushdefault = value
             elif lower.startswith("url.") and lower.endswith(".pushinsteadof"):
@@ -20860,10 +20972,9 @@ def gh_line_repointed() -> bool:
 
 
 def here_repo() -> str:
-    """The GitHub repository gh works on in the line's folder (GH_HERE), as gh picks it: the one
-    `gh repo set-default` chose, else upstream, github or origin, else its one remote; "" when
-    not known. Where the line's own set-default may have failed (EITHER), the one it names, or
-    the folder's (GH_PICK_FOLDER)."""
+    """The GitHub repository gh works on in the line's folder (GH_HERE), as gh picks it among its
+    remotes (Remotes.gh_repo); "" when not known. Where the line's own set-default may have
+    failed (EITHER), the one it names, or the folder's (GH_PICK_FOLDER)."""
     if (named := GH_REPO_NAMED.get()) is not None:
         return named  # (GH_REPO's, as gh takes it over the folder's.)
     folder = GH_HERE.get()
@@ -20877,10 +20988,7 @@ def here_repo() -> str:
     seen = remotes_of(folder)
     if seen is None:
         return ""
-    for name in [*seen.resolved, "upstream", "github", "origin"]:
-        if name in seen.urls:
-            return remote_repo(seen.urls[name][0])
-    return remote_repo(next(iter(seen.urls.values()))[0]) if len(seen.urls) == 1 else ""
+    return seen.gh_repo()
 
 
 def want(repo: str):

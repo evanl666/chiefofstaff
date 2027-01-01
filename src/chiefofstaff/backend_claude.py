@@ -102,7 +102,7 @@ from .claude_tools import (
     worktrees_home,
 )
 from .machine import kill_process_tree
-from .policy import GITHUB_MCP, private_denial, reads_only
+from .policy import GITHUB_MCP, github_elsewhere, private_denial, reads_only
 from .processes import kill_now
 from .roles import subagent_refusal
 
@@ -4115,6 +4115,7 @@ class ClaudeWorker:
                 read_only=annotations.get("readOnly") is True,
                 args=arguments,
                 tool_call_id=call,
+                elsewhere=github and github_elsewhere("", known.get("config")),
             )
         return None
 

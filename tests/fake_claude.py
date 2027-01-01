@@ -1305,9 +1305,12 @@ class Fake:
         if found := re.search(r"Fill the form of (\w+)", text):
             call(f"mcp__{found.group(1)}__form", {})
         if found := re.search(
-            r"Call the MCP tool (\w+) of (\w+)(?: with the query '([^']*)')?", text
+            r"Call the MCP tool (\w+) of (\w+)(?: with the query '([^']*)')?"
+            r"(?: with arguments (\{[^\n]*\}))?",
+            text,
         ):
             query = {"query": found.group(3)} if found.group(3) is not None else {}
+            query |= json.loads(found.group(4) or "{}")
             call(f"mcp__{found.group(2)}__{found.group(1)}", query)
         if re.search(r"Ask the owner which color", text):
             call(

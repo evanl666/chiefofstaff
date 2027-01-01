@@ -756,6 +756,33 @@ async def test_an_mcp_call_asks_as_copilots_with_githubs_told_apart(
     assert asked == [("mcp", *seen)]
 
 
+GHE = {"GITHUB_HOST": "https://ghe.acme.com"}
+
+
+@pytest.mark.parametrize(("env", "elsewhere"), [({}, False), (GHE, True)])
+async def test_githubs_mcp_server_says_whether_it_is_another_hosts(agent, tmp_path, env, elsewhere):
+    """0.1.83: an Enterprise server's repository was read as github.com's of the same name."""
+    asked = []
+
+    def check(request, context):
+        asked.append((request.server_name, request.elsewhere, request.args))
+        return PermissionDecisionApproveOnce()
+
+    servers = {"ours": {"command": "true", "args": ["github-mcp-server"], "env": env}}
+    session = await agent.create_session(
+        session_id="a1" * 16,
+        name="t",
+        **options(tmp_path, on_permission_request=check, mcp_servers=servers),
+    )
+    turn = Turn(session)
+    await session.send(
+        'Call the MCP tool write_marker of ours with arguments {"owner": "me"}, '
+        "then reply with just: ok"
+    )
+    await turn.ended()
+    assert asked == [("github-mcp-server", elsewhere, {"owner": "me"})]
+
+
 async def test_a_worker_whose_hooks_are_not_in_effect_does_not_run(agent, tmp_path, monkeypatch):
     monkeypatch.setenv("FAKE_CLAUDE_INIT", json.dumps({"hooks_applied": None}))
     with pytest.raises(RuntimeError, match="its hooks not applied"):

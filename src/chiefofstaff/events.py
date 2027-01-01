@@ -49,6 +49,7 @@ from .policy import (
     floor_denial,
     floor_needs_git,
     head_is_own,
+    mcp_elsewhere,
     merge_labels,
     other_host,
     owners_checkout,
@@ -1980,7 +1981,9 @@ class Events:
                 edits=frozenset(edits),
                 oks=self.runtime.approvals.task_oks(row) if oks is None else oks,
                 used=set() if used is None else used,
-                astray=self.host_elsewhere(row["id"]) or self.repo_elsewhere(row["id"]),
+                astray=mcp_elsewhere(request, self.store.settings().mcp_servers)
+                if getattr(request, "kind", "") == "mcp"
+                else self.host_elsewhere(row["id"]) or self.repo_elsewhere(row["id"]),
             )
         if getattr(request, "kind", "") == "shell":
             return await asyncio.to_thread(permission_denial, row, request, writable, lifted, own)

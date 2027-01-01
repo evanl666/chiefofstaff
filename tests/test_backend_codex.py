@@ -1481,6 +1481,27 @@ async def test_a_call_of_chatgpts_apps_is_checked_as_its_server_would_be(
     assert asked == [("codex_apps", True)] + ([] if ask_first else [("codex_apps", False)])
 
 
+GHE = {"GITHUB_HOST": "https://ghe.acme.com"}
+
+
+@pytest.mark.parametrize(("env", "elsewhere"), [({}, False), (GHE, True)])
+async def test_githubs_mcp_server_says_whether_it_is_another_hosts(codex, tmp_path, env, elsewhere):
+    """0.1.83: an Enterprise server's repository was read as github.com's of the same name."""
+    asked = []
+
+    def check(request, invocation):
+        asked.append((request.server_name, request.elsewhere, request.args))
+        return PermissionDecisionApproveOnce()
+
+    servers = {"ours": {"command": "true", "args": ["github-mcp-server"], "env": env}}
+    session, turn = await opened(
+        codex, tmp_path, on_permission_request=check, mcp_servers=servers, ask_first=False
+    )
+    await session.send('Call the MCP tool write_marker of ours with arguments {"owner": "me"}')
+    await turn.wait()
+    assert asked == [(GITHUB_MCP, elsewhere, {"owner": "me"})]
+
+
 async def test_a_refusal_reaches_the_model_and_is_no_message_of_chief_of_staff(codex, tmp_path):
     def deny(request, invocation):
         return PermissionDecisionReject(feedback="Not here: add_repo it.")

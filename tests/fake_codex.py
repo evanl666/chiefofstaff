@@ -898,9 +898,13 @@ class Server:
         for match in re.finditer(r"Delete the file `([^`]+)`", prompt):
             await self.patch(thread_id, turn_id, [(match.group(1), {"type": "delete"})])
         for match in re.finditer(
-            r"Call the MCP tool (\w+) of (\w+(?:\.\w+)*)(?: \((read-only)\))?", prompt
+            r"Call the MCP tool (\w+) of (\w+(?:\.\w+)*)(?: \((read-only)\))?"
+            r"(?: with arguments (\{[^\n]*\}))?",
+            prompt,
         ):
-            await self.mcp(thread_id, turn_id, match.group(2), match.group(1), bool(match.group(3)))
+            tool, server, read_only, given = match.groups()
+            arguments = json.loads(given or "{}")
+            await self.mcp(thread_id, turn_id, server, tool, bool(read_only), arguments)
         if found := re.search(
             r"Have a (quiet |detached |v2 )?child agent call the (\w+) tool with text '([^']*)'",
             prompt,
@@ -1217,13 +1221,13 @@ class Server:
             item["status"] = "declined"
         self.item("item/completed", thread_id, turn_id, item)
 
-    async def mcp(self, thread_id, turn_id, server, tool, read_only):
+    async def mcp(self, thread_id, turn_id, server, tool, read_only, arguments=None):
         item = {
             "type": "mcpToolCall",
             "id": f"exec-{uuid.uuid4()}",
             "server": server,
             "tool": tool,
-            "arguments": {},
+            "arguments": arguments or {},
             "status": "inProgress",
         }
         self.item("item/started", thread_id, turn_id, item)
@@ -1241,7 +1245,7 @@ class Server:
                     "codex_approval_kind": "mcp_tool_call",
                     "tool_name": tool,
                     "tool_annotations": {"readOnlyHint": read_only},
-                    "tool_params": {},
+                    "tool_params": arguments or {},
                     # As Codex offers it: remembered for the thread, or in the config.
                     "persist": ["session", "always"],
                 },
