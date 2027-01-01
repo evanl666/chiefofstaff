@@ -15,7 +15,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Iterable
 from contextlib import asynccontextmanager, suppress
 from contextvars import ContextVar
 from pathlib import Path
@@ -103,6 +103,8 @@ DELEGATE_SINCE = "slack_delegate_since"
 # Watch only these Slack conversations (ids, comma or space apart): wins over the setting.
 CHANNELS_ENV = "CHIEFOFSTAFF_SLACK_CHANNELS"
 CLOCK_SKEW = 120  # Seconds Slack's clock may be behind this machine's.
+# Autopilot's mark at the end of a reply it sends, as it is sent and as Slack writes it.
+ROBOT_LAST = re.compile("(?:\U0001f916|:robot(?:_face)?:)\\s*$")
 # The owner's reaction is read where they are (scan_reactions): Slack's search has a reaction
 # only minutes after it is made. The conversations the owner wrote in, or that wrote to them,
 # lately; a place with a message in the last HOT_SECONDS is read every FAST_SECONDS, the others
@@ -3167,12 +3169,22 @@ class SlackSource:
             raise SlackError(f"Slack answered in a form not read here ({said or 'nothing'})")
         return found
 
-    async def find_sent(self, target: dict, text: str, since: float) -> str:
-        """A permalink to the owner's message with this text in the target conversation, sent
-        after `since` (when the draft was written), or "". An older "Thanks!" is not this one."""
-        words = " ".join(text.replace('"', " ").split()[:12])
+    async def find_sent(
+        self, target: dict, text: str, since: float, others: Collection[str] = ()
+    ) -> str:
+        """A permalink to the owner's message with this text in the target conversation (its
+        thread, or the channel or DM itself when it has none), sent after `since` (when this one
+        began to go out), or "". An older "Thanks!" is not this one, nor one in another thread,
+        nor one of `others` (the keys of what is known to be another draft's)."""
+        from ..conversations import loose
+
+        words = " ".join(
+            word for word in text.replace('"', " ").split() if re.search(r"\w", word)
+        )  # fmt: skip
+        words = " ".join(words.split()[:12])
         if not words:
             return ""
+        channel, thread = target["channel_id"], target.get("thread_ts") or ""
         result = await self.mcp.call(
             SEARCH_TOOL,
             {
@@ -3185,21 +3197,27 @@ class SlackSource:
                 "limit": 20,
             },
         )
+        said = {entry["ts"]: entry["said"] for entry in messages(result)}
+        plainly = not re.search(r"[<>@]|https?:", text)  # (Slack writes those its own way.)
         result = plain(result)
         for stamp, keys in threads.slack_messages(result).items():
-            if float(stamp) < since - CLOCK_SKEW:
+            if float(stamp) < since - CLOCK_SKEW or f"slack:{stamp}" in others:
                 continue
-            if any(key.split(":")[1] == target["channel_id"] for key in keys):
-                return next(
-                    (
-                        link
-                        for link in re.findall(
-                            r"https://[^\s()\[\]]+/archives/[^\s()\[\]]+", result
-                        )
-                        if stamp.replace(".", "") in link
-                    ),
-                    f"slack:{stamp}",
-                )
+            if f"slack:{channel}:{thread or stamp}" not in keys:
+                continue
+            if stamp in said and (
+                bool(ROBOT_LAST.search(said[stamp])) != bool(ROBOT_LAST.search(text))
+                or (plainly and loose(said[stamp]) != loose(text))
+            ):
+                continue  # Another message of theirs with those words in it.
+            return next(
+                (
+                    link
+                    for link in re.findall(r"https://[^\s()\[\]]+/archives/[^\s()\[\]]+", result)
+                    if stamp.replace(".", "") in link
+                ),
+                f"slack:{stamp}",
+            )
         return ""
 
     async def read_conversation(self, channel_id: str, thread_ts: str = "") -> list[dict]:

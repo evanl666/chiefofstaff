@@ -2178,3 +2178,70 @@ async def test_a_thread_the_owner_answered_last_stops_nothing(world, monkeypatch
     assert QUEUED in await reply(world, ask, HOLDING)
     await due(world, monkeypatch)
     assert posted(world, ALICE_DM)[-1] == HOLDING + ROBOT
+
+
+# N5: whether a reply whose post may have failed went out.
+
+
+ALIKE = [
+    "in another thread",
+    "in the DM",
+    "before it",
+    "in other words",
+    "the owner's own, later",
+    "a reply sent before",
+    "itself",
+]
+
+
+@pytest.mark.parametrize("there", ALIKE)
+async def test_only_the_message_itself_says_a_reply_went_out(wired, monkeypatch, there):
+    """N5: Slack's search for its words matched the channel, not the thread, and from when it was
+    drafted: an older "Thanks!" elsewhere marked a reply that never arrived as sent."""
+    world, mcp = wired, wired.runtime.slack.mcp
+    post, before = world.workspace.post, world.workspace.post_old
+    asked = before(ALICE_DM, ALICE, "The notes are up.", 0.05)
+    other = before(ALICE_DM, ALICE, "And the slides too.", 0.04)
+    before(ALICE_DM, ALICE, "both are final", 0.02)["thread_ts"] = asked["ts"]
+    sent = None
+    if there in {"before it", "a reply sent before"}:
+        days = 0.01 if there == "before it" else 0.0005
+        sent = before(ALICE_DM, OWNER, "Thanks! \U0001f916", days)
+        sent["thread_ts"] = asked["ts"]
+        world.store.add_trigger("slack-sent", f"slack:{sent['ts']}", sent["text"])
+    await reply(world, asked, "Thanks!", thread=True)
+    draft = card(world)
+    world.store.execute(  # (Drafted a while before it is sent.)
+        "UPDATE drafts SET created_at=? WHERE id=?", ("2026-12-30T00:00:00+00:00", draft["id"])
+    )
+    if sent and there == "a reply sent before":
+        one = world.store.create_draft(draft["session_id"], "slack", draft["target"], "Thanks!")
+        world.store.update_draft(one["id"], status="sent", outcome=world.workspace.permalink(sent))
+
+    async def meets(name, arguments):
+        if name != "slack_send_message":
+            return
+        if there == "itself":
+            await mcp.server.call_tool(name, arguments)
+        elif there == "in another thread":
+            post(ALICE_DM, OWNER, "Thanks! \U0001f916", thread_ts=other["ts"])
+        elif there == "in the DM":
+            post(ALICE_DM, OWNER, "Thanks! \U0001f916")
+        elif there == "in other words":
+            post(ALICE_DM, OWNER, "Thanks! Both look right to me", thread_ts=asked["ts"])
+        elif there == "the owner's own, later":
+            post(ALICE_DM, OWNER, "Thanks!", thread_ts=asked["ts"])
+        raise anyio.ClosedResourceError
+
+    mcp.meets = meets
+    await due(world, monkeypatch)
+    for _ in range(2):  # Just after, and once Chief of Staff starts again.
+        kept = world.store.draft(draft["id"])
+        if there == "itself":
+            assert kept["status"] == "sent"
+        else:
+            assert kept["status"] == "uncertain"
+            assert "Not known whether it went out" in kept["outcome"]
+            assert "again" not in kept["outcome"], "nothing asks for a second send"
+        mcp.meets = None
+        await world.runtime.drafts.check_uncertain()

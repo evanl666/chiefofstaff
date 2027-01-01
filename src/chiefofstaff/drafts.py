@@ -512,8 +512,8 @@ class Drafts:
             draft = self.store.update_draft(
                 draft_id,
                 status="uncertain",
-                outcome=f"Not known whether it went out: {error}. Look in Slack, then mark it as "
-                "sent, or send it again if it is missing.",
+                outcome=f"Not known whether it went out: {error}. Look in that conversation "
+                "first: if it's there, mark it as sent.",
             )
             self.bus.publish("draft", draft)
             await self.tell_drafter(
@@ -1657,11 +1657,13 @@ class Drafts:
                 outcome="Marked as sent by the owner.",
                 resolved_at=now(),
             )
+            self.store.delete(f"sendingat:{draft['id']}")
             self.bus.publish("draft", draft)
             self.after_sent(draft, "")
             await self.settle_others(draft, sent=True)
             return draft
         if decision.action == "reject":
+            self.store.delete(f"sendingat:{draft['id']}")
             draft = self.store.update_draft(
                 draft["id"], status="rejected", outcome="Not sent again.", resolved_at=now()
             )
@@ -1685,12 +1687,15 @@ class Drafts:
             created = datetime.fromisoformat(draft["created_at"]).timestamp()
             # Only what was posted as the owner since it began to go out is it (by 0.1.56: since
             # it was drafted, a few minutes early as GitHub's clock and this one's may differ).
-            since = self.store.get(f"sendingat:{draft['id']}") or (
-                datetime.fromtimestamp(created - 300, UTC).isoformat()
-            )
+            began = self.store.get(f"sendingat:{draft['id']}")
+            early = 0 if draft["kind"] == "slack" else 300  # (find_sent allows for Slack's.)
+            since = began or datetime.fromtimestamp(created - early, UTC).isoformat()
             try:
                 if draft["kind"] == "slack":
-                    found = await self.runtime.slack.find_sent(draft["target"], text, created)
+                    moment = datetime.fromisoformat(since).timestamp()
+                    found = await self.runtime.slack.find_sent(
+                        draft["target"], text, moment, self.sent_already(draft)
+                    )
                 elif draft["kind"] == "github" and draft["target"].get("in_reply_to"):
                     found = await github.find_reply(draft["target"], text, since=since)
                 elif draft["kind"] == "github" and draft["target"].get("reply_to_comment"):
@@ -1715,8 +1720,21 @@ class Drafts:
                 continue
             async with self.draft_lock:
                 if self.store.draft(draft["id"])["status"] == "uncertain":
-                    self.store.delete(f"sendingat:{draft['id']}")
                     await self.settle_checked(draft, found, when)
+                    if self.store.draft(draft["id"])["status"] != "uncertain":
+                        # (Still not known: a later look reads back from that moment too.)
+                        self.store.delete(f"sendingat:{draft['id']}")
+
+    def sent_already(self, draft: dict) -> set[str]:
+        """The Slack messages known to be other drafts' in that channel (their keys)."""
+        return {
+            key
+            for other in self.store.drafts("sent")
+            if other["kind"] == "slack"
+            and other["id"] != draft["id"]
+            and other["target"].get("channel_id") == draft["target"]["channel_id"]
+            for key in message_keys(other["outcome"] or "")
+        }
 
     async def settle_checked(self, draft: dict, found: str, when: str = "after a restart"):
         """Apply what check_uncertain_drafts found; the caller holds draft_lock."""
@@ -1747,10 +1765,12 @@ class Drafts:
                 outcome=f"Not published (checked {when}).",
             )
         else:
-            # Slack search can lag: the owner decides.
+            # Slack search can lag: still not known, and the owner decides once they looked.
             draft = self.store.update_draft(
                 draft["id"],
-                outcome=f"Not found in Slack {when}. Send it again if it is missing.",
+                outcome=f"Not known whether it went out: Slack's search didn't show it {when}, "
+                "and it can be slow to. Look in that conversation first: if it's there, mark it as "
+                "sent.",
             )
         self.bus.publish("draft", draft)
 

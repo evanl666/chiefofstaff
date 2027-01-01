@@ -25,6 +25,7 @@ import re
 import time
 import unicodedata
 from contextlib import nullcontext, suppress
+from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -646,10 +647,15 @@ class Conversations:
         for status in ("sending", "uncertain"):
             for draft in self.store.drafts(status):
                 target = draft.get("target") or {}
+                began = self.store.get(f"sendingat:{draft['id']}") or draft["created_at"]
+                root = entry.get("thread_ts") or entry["ts"]
                 if (
                     draft["kind"] == "slack"
                     and target.get("channel_id") == channel
                     and loose(draft.get("final_text") or draft["text"]) == words
+                    # (The owner's own of the same words, before it or in another thread: theirs.)
+                    and moment >= datetime.fromisoformat(began).timestamp() - CLOCK_SKEW
+                    and root in {entry["ts"], target.get("thread_ts") or ""}
                 ):
                     self.store.add_trigger("slack-sent", key, draft["text"])
                     return True

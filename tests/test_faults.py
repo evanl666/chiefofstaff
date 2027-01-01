@@ -260,7 +260,9 @@ async def test_drafts_interrupted_while_sending_are_checked_before_anything_is_r
     assert harness.store.draft(slack["id"])["status"] == "sent"
     assert harness.store.draft(review["id"])["status"] == "pending", "not published: approve again"
     assert harness.store.draft(lost["id"])["status"] == "uncertain", "Slack search may lag"
-    assert "Send it again" in harness.store.draft(lost["id"])["outcome"]
+    said = harness.store.draft(lost["id"])["outcome"]
+    assert "Not known whether it went out" in said and "Look in that conversation" in said
+    assert "again" not in said, "no second send is asked for (0.1.83 N5)"
     assert not [call for call in harness.mcp.calls if call[0] == "slack_send_message"]
 
 
