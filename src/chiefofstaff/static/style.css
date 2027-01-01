@@ -883,6 +883,22 @@ button.setup-action.compact { min-height: 24px; padding: 2px 10px; font-size: va
 .card .card-outcome { margin: 6px 0 0; color: var(--muted); font-size: var(--small); }
 .card.agent-refused .resuming { display: inline-flex; align-items: center; color: var(--soft); font-size: var(--small); }
 #mention-list .role-tag { flex: none; margin-left: -2px; padding: 0 5px; border-radius: 4px; background: var(--bubble); color: var(--muted); font-size: var(--small); font-weight: 500; }
+/* A result's whole card, large over the page (Show report): its report runs its full length,
+   and the card scrolls under the ×. */
+.card-dialog { width: min(920px, calc(100vw - 32px)); overflow: hidden; }
+.card-dialog > .close { position: absolute; z-index: 2; top: 12px; right: 12px; border-radius: 50%; background: var(--card); font-size: var(--body); }
+.card-dialog > .close:not(:disabled):hover { background: var(--hover); color: var(--text); opacity: 1; }
+.card-dialog > .items { max-height: min(88vh, 1100px); overflow-y: auto; overscroll-behavior: contain; outline: none; }
+.card-dialog .card.task { display: block; padding: 22px 32px 24px 24px; border: 0; border-radius: 0; background: none; box-shadow: none; cursor: auto; }
+.card-dialog .card.task > .head { flex-wrap: wrap; row-gap: 0; padding-right: 28px; }
+.card-dialog .card.task > .head .title { flex: 1 1 calc(100% - 24px); font-size: var(--title); text-align: left; cursor: default; }
+.card-dialog .card.task > .head .title:hover { color: inherit; opacity: 1; }
+.card-dialog .card.task > .head .meta { margin-left: 16px; }
+.card-dialog .card.task .chips .expand, .card-dialog .card.task .head .fold { display: none; }
+.card-dialog .card.task .report { margin-top: 12px; padding-top: 14px; }
+.card-dialog .card.task .report > .body { max-height: none; padding: 0; border: 0; background: none; overflow: visible; outline: none; line-height: 1.6; }
+.card-dialog .card.task > .actions:not(.inline) { margin: 14px 0 0 12px; }
+@media (max-width: 560px) { .card-dialog .card.task { padding: 18px 16px 18px 12px; } }
 #file-dialog { width: min(900px, calc(100vw - 32px)); }
 #file-dialog .file-head {
   display: flex;
@@ -1451,8 +1467,8 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .event.opens .line:hover .what { color: var(--text); }
 .event.opens.open .what { white-space: normal; }
 /* A sent item's line stays one line, opened too: what it cuts short is in what it opens to (a
-   Pull requests note's too: it opens to the whole note). */
-.event.opens.open.sent .what, .event.opens.open.settings-note .what { white-space: nowrap; }
+   Pull requests note's too: it opens to the whole note; and a line that only repeats its start). */
+.event.opens.open:is(.sent, .settings-note, .repeats) .what { white-space: nowrap; }
 /* A note alone its line shows whole: nothing to open, and it reads as any other line. */
 .event.opens.sent .line:disabled { opacity: 1; }
 .event.opens.sent .line:disabled .what { color: var(--soft); }

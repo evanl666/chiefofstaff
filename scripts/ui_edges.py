@@ -2262,6 +2262,10 @@ async def round_six(runtime, browser, failures: list[str]):
     await expect(reported.get_by_role("button", name="Accept")).to_be_visible()
     await expect(reported.get_by_role("button", name="Request changes")).to_be_visible()
     await reported.get_by_role("button", name="Show report").click()
+    # It opens large over the page too: closed, the card's stays open.
+    await expect(page.locator(".card-dialog")).to_be_visible()
+    await page.keyboard.press("Escape")
+    await expect(page.locator(".card-dialog")).to_have_count(0)
     await expect(reported.locator(".report .tests-elsewhere")).to_have_text(
         "Ran tests in source-v0.1.26 · 592 passed"
     )
@@ -12730,14 +12734,19 @@ async def send_pins(runtime, browser):
             await expect(entry).to_have_count(1)
             await expect(entry.locator(".mark")).to_have_text("\u2198")
             await expect(entry.locator(".what")).to_have_text(line)
+            # (By its body from here on: open, its line keeps only where it is from.)
+            entry = timeline.locator(".event.opens", has_text=text.splitlines()[1])
+            await expect(entry).to_have_count(1)
             body = entry.locator(".markdown")
             await expect(body).to_be_hidden()
             await entry.locator("button.line").click()
             await expect(body).to_be_visible()
             await expect(body).to_contain_text(text.splitlines()[1])
+            await expect(entry.locator(".what")).to_have_text(line.partition(":")[0])
             await expect(entry.locator("button.line")).to_have_attribute("aria-expanded", "true")
             await entry.locator("button.line").click()
             await expect(body).to_be_hidden()
+            await expect(entry.locator(".what")).to_have_text(line)
         assert not errors, errors
         await context.close()
     log("send: Slack, GitHub and watch lines on Home as before, each opening in place")

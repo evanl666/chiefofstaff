@@ -8,7 +8,7 @@ import { boardOf, followingUp, workerSection } from "./board.js";
 import { renderSidebar, renderStatusLine } from "./sidebar.js";
 import { renderHeader, scrollToBottom, select } from "./session.js";
 import { draftCard, draftKey, relabel, uncertainCard, YOUR_OK, yourOkCard, yourOkKey } from "./drafts.js";
-import { expandTask, followUpItem, inTerminal, ownTasks, questionParts, syncTaskMarks, taskItem, terminalItem, unfoldTask } from "./tasks.js";
+import { expandTask, followUpItem, inTerminal, ownTasks, questionParts, refreshWide, syncTaskMarks, taskItem, terminalItem, unfoldTask } from "./tasks.js";
 import { renderArtifactTable } from "./artifacts.js";
 import { preparedItems } from "./prepared.js";
 import { duck } from "./mascot.js";
@@ -207,6 +207,7 @@ export function scheduleHome() {
   });
 }
 export function renderHome() {
+  refreshWide();
   if (state.selected !== HOME || !state.snapshot) return;
   renderHeader();
   keepingPlace(() =>

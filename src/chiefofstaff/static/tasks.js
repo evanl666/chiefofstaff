@@ -1,6 +1,6 @@
 // Task cards on Home: what runs and what it does now, what waits, what is finished.
 
-import { api, boxed, el, foldable, FRESH_START, freshButton, keepFold, keepReading, moreMenu, once, settledWords, startFresh, submits, toast } from "./dom.js";
+import { api, boxed, el, foldable, FRESH_START, freshButton, keepFold, keepReading, moreMenu, once, reconcile, settledWords, startFresh, submits, toast } from "./dom.js";
 import { atTime, monitorParts, obligationsOf, PLAN_STOP, PR_TO_FIX, resetTime, SECTION_DOT, SECTIONS, statusWord, taskPhase, workerContext } from "./board.js";
 import { ago, changesText, clock, compactPaths, displayPath, gist, linkKey, linkName, markdown, notCountedText, ownersCheckoutText, plural, prTitle, shorten, since, taskLinks, threadLabel, uncheckedText } from "./text.js";
 import { deliverablesOf, isHidden, PR_ROLES, prStatus, runStanding, setHidden, toneOf } from "./artifacts.js";
@@ -324,6 +324,44 @@ export function expandTask(node, open = !node.classList.contains("expanded"), se
   if (open && seen) readTask(node.dataset.task);
   if (changed) lookAgain();
 }
+// Show report also opens the whole card large over the page (the owner's call, 0.1.83): a second
+// one of the same task, drawn by the same code and kept as new as the panel's, its buttons at
+// work. A click beside it, Esc or its × closes it; the panel's stays open as it is. It goes by
+// itself once its result is settled, or the page shows something else.
+let wide = null;
+function openWide(taskId) {
+  wide?.close();
+  const items = el("div", { class: "items", tabindex: "-1" });
+  const close = el("button", { type: "button", class: "icon close", "aria-label": "Close", "data-tip": "Close (Esc)", text: "✕", onclick: () => dialog.close() });
+  const dialog = el("dialog", { class: "card-dialog" }, close, items);
+  Object.assign(dialog, { taskId, from: state.selected });
+  dialog.addEventListener("close", () => {
+    dialog.remove();
+    if (wide === dialog) wide = null;
+  });
+  // (What it opens, a worker's chat say, shows in the page behind: it goes.)
+  dialog.addEventListener("click", () => setTimeout(refreshWide));
+  document.body.append(dialog);
+  wide = dialog;
+  dialog.showModal();
+  refreshWide();
+  items.focus({ preventScroll: true });
+}
+export function refreshWide() {
+  if (!wide) return;
+  const task = tasks().find((item) => item.id === wide.taskId);
+  if (task?.status !== "review" || state.selected !== wide.from) {
+    wide.close();
+    return;
+  }
+  wide.setAttribute("aria-label", `Report: ${task.title}`);
+  const items = wide.querySelector(".items");
+  const form = items.querySelector(".card > .actions[data-editing]");
+  reconcile(items, [taskItem(task)], new Map(form ? [[task.id, form]] : []));
+  const node = items.firstElementChild;
+  if (!node.classList.contains("unfolded")) unfoldTask(node, true);
+  expandTask(node, true);
+}
 // A row shows its whole card in place (its title whole), and stays so while redrawn.
 const unfolded = new Set();
 export function unfoldTask(node, open = !node.classList.contains("unfolded"), seen = false) {
@@ -458,7 +496,7 @@ function taskCard(task, phase = phaseOf(task)) {
       { class: "head" },
       el("span", { class: dotClass(task, phase), "data-tip": dotTip(task, phase) || undefined }),
       newTag(task, phase),
-      el("button", { type: "button", class: "title", text: task.title, "data-tip": titleTip(task, phase), "aria-expanded": row ? String(unfolded.has(task.id)) : undefined, onclick: () => (row ? unfoldTask(node, undefined, true) : openAt?.()), disabled: !openAt && !row }),
+      el("button", { type: "button", class: "title", text: task.title, "data-tip": titleTip(task, phase), "aria-expanded": row ? String(unfolded.has(task.id)) : undefined, onclick: () => (inWide() ? null : row ? unfoldTask(node, undefined, true) : openAt?.()), disabled: !openAt && !row }),
       el("span", { class: "tid", text: task.id, "data-tip": "Task id" }),
       el("span", { class: "meta", "data-tip": help }, ...metaParts(meta)),
       menu,
@@ -466,6 +504,7 @@ function taskCard(task, phase = phaseOf(task)) {
       row ? el("button", { type: "button", class: "fold icon", text: "▴", "data-tip": "Fold it back into a row (Esc)", "aria-label": "Fold", onclick: () => foldBack() }) : null,
     ),
   );
+  const inWide = () => Boolean(node.closest(".card-dialog"));  // (Shown whole there, always.)
   function foldBack() {
     unfoldTask(node, false);
     node.querySelector(":scope > .head .title")?.focus();
@@ -483,7 +522,7 @@ function taskCard(task, phase = phaseOf(task)) {
     });
     node.addEventListener("keydown", (event) => {
       // Not while typing in a form on it, nor to close its open menu.
-      if (event.key !== "Escape" || !node.classList.contains("unfolded") || event.target.closest("input, textarea, select") || node.querySelector(".menu:not([hidden])")) return;
+      if (event.key !== "Escape" || inWide() || !node.classList.contains("unfolded") || event.target.closest("input, textarea, select") || node.querySelector(".menu:not([hidden])")) return;
       event.preventDefault();
       foldBack();
     });
@@ -1570,7 +1609,11 @@ export function chips(task, phase) {
   const flags = (receipts?.flags || []).map((flag) => el("div", { class: "flag", text: flag }));
   // Said calmly (CI GitHub never started): no warning, nothing to act on.
   const notes = (receipts?.notes || []).map((note) => el("div", { class: "receipt-note", text: note }));
-  const toggle = el("button", { type: "button", class: "expand link", text: "Show report", onclick: (event) => expandTask(event.currentTarget.closest(".card"), undefined, true) });
+  const toggle = el("button", { type: "button", class: "expand link", text: "Show report", onclick: (event) => {
+    const node = event.currentTarget.closest(".card");
+    expandTask(node, undefined, true);
+    if (node.classList.contains("expanded")) openWide(task.id);
+  } });
   return el("div", { class: "chips" }, el("div", { class: "receipts", "data-tip": "Observed while it worked, not just reported" }, ...items, toggle), more || "", ...flags, ...notes);
 }
 // The whole report: what the worker wrote, each criterion and how it was checked.

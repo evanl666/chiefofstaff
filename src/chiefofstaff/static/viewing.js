@@ -22,7 +22,7 @@ function inSight(node) {
   const bottom = Math.min(window.innerHeight, area?.bottom ?? window.innerHeight);
   return box.bottom > top && box.top < bottom && box.right > 0 && box.left < window.innerWidth;
 }
-const OPEN = ["#panel .card.task.unfolded[data-task]", "#panel .card.task.expanded[data-task]", "#panel .card[data-task] > details.context[open]", '#timeline [data-kind="report"][data-task]'].join(", ");
+const OPEN = ["#panel .card.task.unfolded[data-task]", "#panel .card.task.expanded[data-task]", ".card-dialog .card.task.expanded[data-task]", "#panel .card[data-task] > details.context[open]", '#timeline [data-kind="report"][data-task]'].join(", ");
 // The results to accept (as the page has them) open in front of the owner now.
 export function openResults() {
   if (document.visibilityState !== "visible") return new Set();

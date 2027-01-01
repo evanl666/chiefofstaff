@@ -51,6 +51,12 @@ def report_page(tmp_path, request):
         task = rt.tasks.create(rt.router_id(), TITLE, TITLE)
         rt.tasks.move(task["id"], "review", result=REPORT)
         rt.store.add_message(rt.router_id(), "assistant", REPORT)
+        rt.store.add_message(
+            rt.router_id(),
+            "inbound",
+            "All 12 groups compared.\n\nThe rest is below.",
+            {"from": "worker", "title": "Synthetic run", "status": "done", "task_id": task["id"]},
+        )
         browser = pw.chromium.launch(
             executable_path=os.environ.get("CHIEFOFSTAFF_TEST_BROWSER"),
             args=["--disable-background-networking", "--proxy-server=127.0.0.1:9"],
@@ -87,6 +93,8 @@ def report_page(tmp_path, request):
             card.locator(".head .title").click()
         if not card.locator(".report table").is_visible():
             card.get_by_role("button", name="Show report").click(timeout=5000)
+            page.keyboard.press("Escape")  # (Its whole card, large over the page too.)
+            expect(page.locator(".card-dialog")).to_have_count(0)
         expect(card.locator(".report table")).to_be_visible()
         yield page, card
         browser.close()
@@ -223,3 +231,81 @@ def test_share_redraw_keeps_widths_but_file_has_no_controls(report_page, tmp_pat
     expect(file.locator(".markdown table th")).to_have_count(6)
     expect(file.locator("script, .markdown [role=separator]")).to_have_count(0)
     file.close()
+
+
+def test_show_report_opens_the_whole_card_large_too(report_page):
+    """Over the page, a second card of the task: a click beside it, Esc or Close closes it, and
+    the panel's stays open. What is half written in it stays as the task changes; it goes once
+    its result is settled, or the page shows something else."""
+    from playwright.sync_api import expect
+
+    page, _ = report_page
+    card = page.locator("#needs .card.task")  # (Its title changes below.)
+    wide, toggle = page.locator(".card-dialog"), card.locator(".chips .expand")
+
+    def show():
+        if toggle.inner_text() == "Hide report":
+            toggle.click()
+            expect(card.locator(".report")).to_be_hidden()
+            expect(wide).to_have_count(0)
+        toggle.click()
+        expect(wide.locator(".report table")).to_be_visible()
+
+    for close in (
+        lambda: page.mouse.click(4, 450),
+        lambda: page.keyboard.press("Escape"),
+        lambda: wide.get_by_role("button", name="Close").click(),
+    ):
+        show()
+        expect(wide.locator(".title")).to_have_text(TITLE)
+        expect(wide.locator(".chips .expand")).to_be_hidden()
+        box = wide.bounding_box()
+        assert box and abs(box["x"] + box["width"] / 2 - 720) < 2 and box["width"] > 800
+        close()
+        expect(wide).to_have_count(0)
+        expect(toggle).to_have_text("Hide report")
+        expect(card.locator(".report table")).to_be_visible()
+    # A press inside that ends outside (text selected) closes nothing.
+    show()
+    box = wide.bounding_box()
+    page.mouse.move(box["x"] + 200, box["y"] + 200)
+    page.mouse.down()
+    page.mouse.move(4, 450)
+    page.mouse.up()
+    expect(wide).to_be_visible()
+    # Half-written words stay while its task is drawn again.
+    wide.get_by_role("button", name="Request changes").click()
+    wide.locator("textarea").fill("Round the percentages")
+    page.evaluate(
+        """async () => {
+          const { state } = await import("/static/state.js");
+          const { upsertTask } = await import("/static/tasks.js");
+          const task = state.snapshot.tasks.find((item) => item.status === "review");
+          upsertTask({ ...task, title: "Compared, again", updated_at: new Date().toISOString() });
+        }"""
+    )
+    expect(wide.locator(".title")).to_have_text("Compared, again")
+    expect(wide.locator("textarea")).to_have_value("Round the percentages")
+    page.keyboard.press("Escape")
+    page.mouse.click(4, 450)
+    expect(wide).to_have_count(0)
+    # Accepted there, it goes.
+    show()
+    wide.get_by_role("button", name="Accept").click()
+    expect(wide).to_have_count(0)
+
+
+def test_an_opened_report_line_says_its_words_once(report_page):
+    """The Router chat's line of a report starts with what it came to; opened, that is in the
+    report under it alone (the owner's screenshot, 2027-01-01)."""
+    from playwright.sync_api import expect
+
+    page, _ = report_page
+    line = page.locator("#timeline .event.opens", has_text="Synthetic run finished")
+    what = line.locator(".what")
+    expect(what).to_have_text("Synthetic run finished: All 12 groups compared. The rest is below.")
+    line.locator("button.line").click()
+    assert what.inner_text() == "Synthetic run finished"
+    assert line.inner_text().count("All 12 groups compared") == 1
+    line.locator("button.line").click()
+    assert "All 12 groups compared" in what.inner_text()

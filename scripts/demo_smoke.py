@@ -211,6 +211,12 @@ async def run(scheme: str):
             # Compact until opened: the whole report, with its commit.
             await expect(fix.locator(".report")).to_be_hidden()
             await fix.get_by_role("button", name="Show report").click()
+            # Large over the page too; a click beside it closes that, the card's stays open.
+            wide = page.locator(".card-dialog")
+            await expect(wide.locator(".report .receipt", has_text="commit")).to_be_visible()
+            await page.screenshot(path=SHOTS / f"demo-{scheme}-4-report{OFF}.png")
+            await page.mouse.click(4, 4)
+            await expect(wide).to_have_count(0)
             await expect(fix.locator(".report .receipt", has_text="commit")).to_be_visible(
                 timeout=10000
             )

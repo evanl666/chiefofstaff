@@ -1013,11 +1013,12 @@ function card({ label, body, className = "", status, task = "", time, open, shar
   return node;
 }
 // One line in the Home chat: a mark, what happened, a link to where it is; with `body` (or
-// `content`, drawn already), it opens in place to read it all.
-function eventLine({ mark = "·", kind = "", text, time, view = null, viewText = "View", body = "", content = null, share = null }) {
+// `content`, drawn already), it opens in place to read it all. `said`: how what it opens to
+// starts, after `text`: gone from the line while that is open, never the same words twice.
+function eventLine({ mark = "·", kind = "", text, said = "", time, view = null, viewText = "View", body = "", content = null, share = null }) {
   const parts = [
     el("span", { class: "mark", text: mark }),
-    el("span", { class: "what", text, title: text }),
+    el("span", { class: "what", text: `${text}${said}`, title: `${text}${said}` }),
     view ? el("button", { type: "button", class: "link", text: viewText, onclick: (event) => { event.preventDefault(); event.stopPropagation(); view(); } }) : null,
     share,
     time ? el("time", { text: clock(time), title: new Date(time).toLocaleString() }) : null,
@@ -1031,6 +1032,7 @@ function eventLine({ mark = "·", kind = "", text, time, view = null, viewText =
     content.hidden = !content.hidden;
     node.classList.toggle("open", !content.hidden);
     toggle.setAttribute("aria-expanded", String(!content.hidden));
+    if (said) parts[1].textContent = content.hidden ? `${text}${said}` : text;
   } }, parts[0], parts[1]);
   node.append(el("div", { class: "row" }, toggle, ...parts.slice(2)), content);
   return node;
@@ -1049,7 +1051,7 @@ const SAYS_WHY = new Set(["done", "blocked", "failed"]);
 // An answer the owner asked for (or the Router, for them) stands apart from routine lines: a
 // small Answer label, its worker's short name (not its task's title, cut short), its words.
 function answerLine(id, title = "", said, line) {
-  const node = eventLine({ mark: "↩", kind: "answer", text: `${labelOf(id, title.replace(/^“|”$/g, ""))} · ${said}`, ...line });
+  const node = eventLine({ mark: "↩", kind: "answer", text: labelOf(id, title.replace(/^“|”$/g, "")), said: ` · ${said}`, ...line });
   node.querySelector(".what").before(el("span", { class: "chip answer", text: "Answer" }));
   return node;
 }
@@ -1108,29 +1110,29 @@ function homeEntry(message) {
         // What it found, or why it could not go on, in a line (the whole report opens here;
         // its card has the receipts).
         const said = SAYS_WHY.has(meta.status) ? gist(text) : "";
-        return eventLine({ mark, kind, text: `${meta.title} ${what}${said ? `: ${said}` : ""}`, time, body: said ? text : "", view: () => focusTask(meta.task_id, meta.from), share: shareButton(message, "link") });
+        return eventLine({ mark, kind, text: `${meta.title} ${what}`, said: said ? `: ${said}` : "", time, body: said ? text : "", view: () => focusTask(meta.task_id, meta.from), share: shareButton(message, "link") });
       }
-      if (meta.asked_by) return eventLine({ mark: "?", text: `Question from “${meta.title}”: ${firstLine(text)}`, time, body: text, view: () => select(meta.asked_by), viewText: "Open" });
+      if (meta.asked_by) return eventLine({ mark: "?", text: `Question from “${meta.title}”`, said: `: ${firstLine(text)}`, time, body: text, view: () => select(meta.asked_by), viewText: "Open" });
       if (meta.answered_by) return answerLine(meta.answered_by, meta.title, firstLine(text), { time, body: text, view: () => select(meta.answered_by), viewText: "Open" });
-      if (meta.review) return eventLine({ mark: "·", text: `Review · ${meta.title}: ${firstLine(text)}`, time, body: text, view: () => select(meta.review), viewText: "Open" });
-      if (meta.thread) return eventLine({ mark: "↘", text: `${threadLabel(meta.thread)}: ${firstLine(text)}`, time, body: text });
+      if (meta.review) return eventLine({ mark: "·", text: `Review · ${meta.title}`, said: `: ${firstLine(text)}`, time, body: text, view: () => select(meta.review), viewText: "Open" });
+      if (meta.thread) return eventLine({ mark: "↘", text: threadLabel(meta.thread), said: `: ${firstLine(text)}`, time, body: text });
       if (meta.source === "capture") return sentEntry(meta, text, time);
       if (meta.selfdm) return selfDmEntry(meta.selfdm, time);
       const source = SOURCES[meta.source] || "Event";
       const more = meta.count > 1 ? ` (+${meta.count - 1} more)` : "";
-      return eventLine({ mark: "↘", text: `${meta.delegated ? `Handed over from ${source}` : `From ${source}`}: ${firstLine(text)}${more}`, time, body: text });
+      return eventLine({ mark: "↘", text: meta.delegated ? `Handed over from ${source}` : `From ${source}`, said: `: ${firstLine(text)}${more}`, time, body: text });
     }
     case "ask":
-      return eventLine({ mark: "→", text: `Asked ${meta.title}: ${firstLine(text)}`, time, body: text, view: () => select(meta.target), viewText: "Open" });
+      return eventLine({ mark: "→", text: `Asked ${meta.title}`, said: `: ${firstLine(text)}`, time, body: text, view: () => select(meta.target), viewText: "Open" });
     case "peer": {
       // What workers that work together told each other: the Router's copy, in a line by their
       // short names (a run of them folds: see foldInto).
       const peer = peerOf(message);
-      return eventLine({ mark: "↔", text: peerLine(peer), time, body: peer.text, view: () => openThread(peer.to), viewText: "Open" });
+      return eventLine({ mark: "↔", kind: "repeats", text: peerLine(peer), time, body: peer.text, view: () => openThread(peer.to), viewText: "Open" });
     }
     case "watchdog": {
       const verdict = { stuck: "looks stuck", looping: "looks like it is looping", off_track: "looks off track" }[meta.verdict];
-      return eventLine({ mark: "⚠", kind: "waiting", text: `Watchdog${verdict ? ` · ${verdict}` : ""}: ${firstLine(text)}`, time, body: `${text}${meta.reason ? `\n\nWhy it stepped in: ${meta.reason}` : ""}` });
+      return eventLine({ mark: "⚠", kind: "waiting", text: `Watchdog${verdict ? ` · ${verdict}` : ""}`, said: `: ${firstLine(text)}`, time, body: `${text}${meta.reason ? `\n\nWhy it stepped in: ${meta.reason}` : ""}` });
     }
     case "answer":
       // A worker's answer to what the owner wrote it on Home (@): there too, in a line.
@@ -1140,9 +1142,9 @@ function homeEntry(message) {
       // run where nothing came up: one quiet line).
       if (meta.autopilot_summary?.quiet) return eventLine({ text: meta.autopilot_summary.said, time });
       if (meta.digest || meta.autopilot_summary || meta.watch) return null;
-      return eventLine({ mark: meta.needs_action || meta.urgent ? "!" : "·", kind: meta.needs_action || meta.urgent ? "waiting" : "", text: firstLine(text), time, body: text.includes("\n") || text.length > 140 ? text : "" });
+      return eventLine({ mark: meta.needs_action || meta.urgent ? "!" : "·", kind: meta.needs_action || meta.urgent ? "waiting repeats" : "repeats", text: firstLine(text), time, body: text.includes("\n") || text.length > 140 ? text : "" });
     case "draft": {
-      const node = eventLine({ mark: "✎", text: `${meta.label || "Draft"}: ${firstLine(text)}`, time, body: text });
+      const node = eventLine({ mark: "✎", text: meta.label || "Draft", said: `: ${firstLine(text)}`, time, body: text });
       node.classList.add("draft-record");
       node.dataset.draftId = meta.draft_id;
       node.dataset.label = meta.label || "Draft";
