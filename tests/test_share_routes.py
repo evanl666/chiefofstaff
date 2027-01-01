@@ -147,13 +147,42 @@ async def test_a_done_report_shares_as_filed_whatever_its_task_does_since(world)
     store.execute("DELETE FROM tasks WHERE id=?", (task["id"],))
     store.execute("UPDATE sessions SET title='Login fixes' WHERE id=?", (worker,))
     gone = await shares.preview(task["id"], home["id"])
-    assert gone["as_filed"] == {"at": home["created_at"], "since": ""}
+    assert gone["as_filed"] == {"at": chat["created_at"], "since": ""}
     assert gone["card"]["result"] == RESULT and gone["card"]["title"] == task["title"]
     named = (await shares.preview(task["id"], chat["id"]))["card"]["title"]
     assert named == task["title"]
     with pytest.raises(LookupError):
         await shares.preview(task["id"])
     assert world.fake.calls == before and not world.fake.gists
+
+
+async def test_a_report_and_its_line_on_home_say_the_same_time(world):  # noqa: F811
+    """CI, once: the line on Home is written a moment after the report, here the next second (the
+    Router may be told later still), and its card said that time, so an export of it was
+    refused as changed. Each says when its own report was filed."""
+    from conftest import call_tool, settle
+
+    runtime, shares, store = world.runtime, world.shares, world.store
+    task = await finished_task(world)
+    await runtime.task_actions.follow_up(task["id"], "Also cover the token refresh path.")
+    await call_tool(runtime, "report", task["session_id"], status="done", summary="Both fixed.",
+                    task_id=task["id"])  # fmt: skip
+    await settle(runtime)
+    await runtime.task_actions.follow_up(task["id"], "And the remember-me path.")
+    filed = done_reports(store, task["id"])
+    assert [found["kind"] for found in filed] == ["report", "inbound"] * 2
+    for found, second in zip(filed, (1, 2, 5, 9), strict=True):
+        at = f"2026-12-31T10:51:{second:02}.900000+00:00"
+        store.execute("UPDATE messages SET created_at=? WHERE id=?", (at, found["id"]))
+    for (chat, home), second in ((filed[:2], 1), (filed[2:], 5)):
+        said = await shares.preview(task["id"], chat["id"])
+        shown = await shares.preview(task["id"], home["id"])
+        assert shown == said and said["card"]["finished_at"] == f"2026-12-31T10:51:{second:02}Z"
+        decisions = {hit["id"]: "remove" for hit in said["hits"]}
+        assert shares.file(task["id"], decisions, said["digest"], message_id=home["id"])
+    store.execute("DELETE FROM messages WHERE id=?", (filed[2]["id"],))  # (Its report not there.)
+    alone = await shares.preview(task["id"], filed[3]["id"])
+    assert alone["card"]["finished_at"] == "2026-12-31T10:51:09Z"
 
 
 async def test_a_report_as_filed_keeps_the_title_it_was_filed_under(world):  # noqa: F811

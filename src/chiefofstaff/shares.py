@@ -201,8 +201,16 @@ class Shares:
                 return None
         worker = meta["from"] if home else message["session_id"]
         status = task["status"] if task else ""
+        # Home's line is written after the report it tells of, a moment or more: both share the
+        # same card, filed when that report was (its own time when that is not found).
+        reported = home and self.store.one(
+            "SELECT created_at FROM messages WHERE session_id=? AND kind='report' AND id<? "
+            "AND json_extract(meta, '$.task_id')=? AND json_extract(meta, '$.status')='done' "
+            "AND text IN (?, ?) ORDER BY id DESC LIMIT 1",
+            (worker, message["id"], task_id, words, said),
+        )
         return {
-            "at": message["created_at"],
+            "at": (reported or message)["created_at"],
             "since": "at_work" if status in OPEN else "newer" if status in FINISHED else "",
             "said": said,
             "title": self.filed_title(task_id, task, message, worker),
