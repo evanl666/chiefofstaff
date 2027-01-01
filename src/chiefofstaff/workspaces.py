@@ -812,6 +812,13 @@ def recorded_origin(git_folder: Path) -> str:
     return url if plain_address(url) else ""
 
 
+def made_of(git_folder: str | Path) -> str:
+    """The GitHub repository ("owner/name", lowercase; "" for none) a checkout is of, by its
+    `origin` as Chief of Staff makes it, kept with it (`github`): a worker can rewrite its git
+    config, or its project's, later."""
+    return policy.remote_repo(recorded_origin(Path(git_folder)))
+
+
 # Repository -> when its default branch was last fetched; parallel workers fetch once.
 FETCHED: dict[str, float] = {}
 FETCH_LOCKS: dict[str, asyncio.Lock] = {}
@@ -4077,6 +4084,7 @@ class Workspaces:
             checkout = {"project": str(path), "path": str(path), "branch": "", "shared": True}
             if git_dir := await common_git_dir(path):
                 checkout["git_dir"] = git_dir
+                checkout["github"] = await asyncio.to_thread(made_of, git_dir)
                 # Where its agent settings are read up to (settings_guard.checkout_top), as
                 # git says now, before any worker had it.
                 with suppress(ValueError):
@@ -4101,6 +4109,7 @@ class Workspaces:
                 "changes)"
             )
         common = await common_git_dir(top) or str(top / ".git")
+        github = await asyncio.to_thread(made_of, common)
         copied: list[str] = []
         left: list[str] = []
         async with self.staging() as staging:
@@ -4136,6 +4145,7 @@ class Workspaces:
             "base": base,
             "base_ref": start,
             "git_dir": common,
+            "github": github,
             "admin": admin,
             "carried": carried,
         }
@@ -4241,6 +4251,7 @@ class Workspaces:
             "base_ref": start,
             "remote": repo,
             "origin": url.strip() if plain_address(url) else "",
+            "github": policy.remote_repo(url),
             **made,
         }
 

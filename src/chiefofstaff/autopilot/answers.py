@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -29,6 +30,7 @@ from ..backend import COPILOT_AGENT
 from ..decisions import Decisions
 from ..envelope import wrap
 from ..ledger import SharedAskError, option_words, related
+from ..policy import remote_repo
 from ..store import now
 from . import basis as owner
 from . import judge
@@ -85,6 +87,22 @@ SHARED = "others asked the same choice, so one answer from you reaches them all"
 
 class Later(Exception):  # noqa: N818  (not an error: delivered later)
     """A delivery that waits (stays queued): the owner's work goes first."""
+
+
+def in_projects(checkouts: list, repos: Sequence[str]) -> bool:
+    """Whether a worker works only in these repositories (*Acts in*, "owner/name"): each checkout
+    Chief of Staff made for it is of one of them, as it was recorded when it was made (`github`,
+    Workspaces.make_checkout; none recorded before 0.1.83), and none it cloned itself is of
+    another. What it cloned itself brings it into none."""
+    inside = False
+    for checkout in checkouts:
+        made = "github" in checkout or bool(checkout.get("project"))
+        name = checkout.get("github") if made else remote_repo(checkout.get("origin") or "")
+        if name in repos:
+            inside = inside or made
+        elif made or name:
+            return False
+    return inside
 
 
 class Withdrawn(Exception):  # noqa: N818  (not an error: Stop came first)
@@ -277,8 +295,7 @@ class Answers:
         repos = self.store.settings().autopilot_repos
         if not repos:
             return True
-        found = {r.lower() for r in json.loads(row.get("repos") or "[]") if isinstance(r, str)}
-        return bool(found & set(repos))
+        return in_projects(json.loads(row.get("repos") or "[]"), repos)
 
     def given(self: Autopilot, task_id: str, ids: list[int]):  # type: ignore[misc]
         """The owner's messages to the Router a task was given by their refs ({owner:<ref>}):

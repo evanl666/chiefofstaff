@@ -4,6 +4,7 @@ its decisions kept apart from the owner's."""
 
 import asyncio
 import json
+import subprocess
 import sys
 import time
 
@@ -12,7 +13,7 @@ from conftest import Harness, call_tool, owner_framed, settle
 from test_agents_anywhere import codex_log  # noqa: F401  (a fixture)
 
 from chiefofstaff import ingress
-from chiefofstaff.autopilot.answers import ENDED_FIRST, NOT_ITS, SHARED
+from chiefofstaff.autopilot.answers import ENDED_FIRST, NOT_ITS, SHARED, in_projects
 from chiefofstaff.autopilot.judge import PARKED_ANSWER
 from chiefofstaff.autopilot.logbook import RETURNED
 from chiefofstaff.models import Settings
@@ -1720,3 +1721,64 @@ async def test_an_answer_waits_while_the_router_hears_the_owner(harness, monkeyp
     await runtime.autopilot.dispatch()
     await settle(runtime)
     assert len(autopilots(harness, session)) == 1
+
+
+# *Acts in*: Only these… (0.1.83: it took no worker at all, since 0.1.63).
+
+
+def git(folder, *arguments: str):
+    subprocess.run(["git", "-C", str(folder), *arguments], check=True, capture_output=True)
+
+
+async def in_repository(harness, git_repo, url: str, isolate: bool = True) -> dict:
+    """A worker on the owner's checkout of a repository whose origin is `url`: its session."""
+    git(git_repo, "remote", "add", "origin", url)
+    harness.store.save_settings(Settings(projects=[str(git_repo)]))
+    runtime = await harness.connect()
+    await on(runtime, autopilot_repos=["acme/web"])
+    made = await call_tool(
+        runtime, "spawn_worker", harness.router_id, title="Fix the header", why_new="test",
+        instructions="Fix it.", project=str(git_repo), isolate=isolate,
+    )  # fmt: skip
+    return harness.store.session(json.loads(made.text_result_for_llm)["session_id"])
+
+
+@pytest.mark.parametrize(
+    ("url", "isolate", "takes"),
+    [
+        ("https://github.com/Acme/Web.git", True, True),
+        ("git@github.com:acme/web.git", True, True),
+        ("https://github.com/acme/web.git", False, True),
+        ("https://github.com/acme/other.git", True, False),
+        ("https://gitlab.com/acme/web.git", True, False),
+    ],
+)
+async def test_only_these_projects_takes_their_workers_and_no_others(
+    harness, git_repo, url, isolate, takes
+):
+    """By the origin its checkout had as Chief of Staff made it: what its worker writes in git's
+    config later changes nothing."""
+    row = await in_repository(harness, git_repo, url, isolate)
+    takes_now = harness.runtime.autopilot.takes
+    assert takes_now(row) == takes
+    other = "https://github.com/acme/other.git" if takes else "https://github.com/acme/web.git"
+    git(row["cwd"], "remote", "set-url", "origin", other)
+    assert takes_now(harness.store.session(row["id"])) == takes
+
+
+def test_a_worker_is_in_a_project_only_by_what_was_made_for_it():
+    web = {"project": "/p/web", "github": "acme/web"}
+    own = {"project": "", "origin": "https://github.com/acme/web.git"}
+    other = {"project": "", "origin": "https://github.com/acme/other.git"}
+    for checkouts, inside in (
+        ([web], True),
+        ([web, own], True),
+        ([web, {"project": "", "origin": ""}], True),
+        ([web, other], False),  # It works on another too.
+        ([web, {"project": "/p/other", "github": "acme/other"}], False),
+        ([own], False),  # It cloned it itself.
+        ([], False),
+        ([{"project": "/p/web"}], False),  # Made before 0.1.83: not known.
+        ([{"project": "/p/web", "github": ""}], False),
+    ):
+        assert in_projects(checkouts, ["acme/web"]) is inside, checkouts
