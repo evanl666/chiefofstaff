@@ -1343,12 +1343,14 @@ and the sidebar *Autopilot until 6:00 PM*.
     it, says when it comes, or says you'll do it.
   - **Its limits:** at most 3 times per task in a run, answers included; the second at least 20
     minutes after the one before, the third 40, and only once the worker did something since. Then
-    the task waits for you. Never a task you stopped or cancelled, nor finished work; nor a worker
-    with a question or a card open for you, one that waits on something (a time it looks again,
-    another worker, a PR it follows, a command it left running), one open in your terminal, or one
-    you wrote to during the run (unless it then shows *No progress*: it is asked once where it
-    stands). **Stop**, today's credits used, your own message to the worker, or anything new in its
-    chat takes back one that hasn't gone out.
+    the task waits for you. All of it is read again as the message goes to its worker, however long
+    it waited: nothing is sent once its run is over, the task changed, or anything can't be read.
+    Never a task you stopped or cancelled, nor finished work; nor a worker with a question or a card
+    open for you, one that waits on something (a time it looks again, another worker, a PR it
+    follows, a command it left running), one open in your terminal, or one you wrote to during the
+    run (unless it then shows *No progress*: it is asked once where it stands). **Stop**, today's
+    credits used, your own message to the worker, or anything new in its chat takes back one that
+    hasn't gone out.
 - **It replies on Slack for you** (since 0.1.82), in the conversation the message came in: a DM to
   you, the thread of a message that mentions you, or a thread you handed over with 🤖. The reply your
   Slack session, or a worker that reads Slack, drafted goes out two minutes later, as your own
@@ -1393,14 +1395,15 @@ Writing to a worker yourself hands it back to you. (Before 0.1.65 its own *While
 workers ask first* put those turns under *Ask first*; that setting is gone, and is kept in the
 saved settings only for an earlier version.)
 
-**Stop** ends it at once: nothing it queued goes out, the turns it continued (and the Router's,
-when one carries its work) stop, their tasks waiting with *Go on*, and what it was deciding or
-checking is yours again (a card it was judging is drawn for you; an answer that hadn't gone out
-yet comes back under *Needs you*, saying so). An *Allow once* it gave that its worker hasn't used
-yet is withdrawn: its card comes back under *Needs you*, saying so, and the worker's run of it is
-refused until you allow it. A command already running on its OK runs on. A run that ends at its
-time (or that Chief of Staff, starting, finds past it) takes back such an *Allow once* the same
-way. A Slack reply it hadn't sent yet never goes: its card is yours, saying so.
+**Stop** ends it at once: nothing it queued goes out, the turns it continued (and the Router's, when
+one carries its work) stop, their tasks waiting with *Go on*, and what it was deciding or checking
+is yours again (a card it was judging is drawn for you; an answer that hadn't gone out yet comes
+back under *Needs you*, saying so). An *Allow once* it gave that its worker hasn't used yet is
+withdrawn: its card comes back under *Needs you*, saying so, and the worker's run of it is refused
+until you allow it. A command already running on its OK runs on. A run that ends at its time (or
+that Chief of Staff, starting, finds past it) takes back such an *Allow once* the same way. Nothing
+else it had for a worker goes out after its end either, one stored for a worker that waited for a
+slot included. A Slack reply it hadn't sent yet never goes: its card is yours, saying so.
 
 **Spend.** *Credits a day* is a daily limit on what Autopilot spends. Its judge and the turns it
 starts count against it, each turn once it ends (Copilot's credits as Copilot counts them; on
