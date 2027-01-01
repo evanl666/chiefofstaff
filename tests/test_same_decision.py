@@ -219,6 +219,16 @@ DIFFERENT = {
     ),
     "中文：另一个人": ("让张三审核这个改动吗？", AGREE, "同意", "让李四审核这个改动吗？"),
     "中文：另一个频道": ("发到 #公告 频道吗？", AGREE, "同意", "发到 #通知 频道吗？"),
+    # Plain words that say more closely which one
+    "one of the servers": ("Restart the server?", DO, "Do it", "Restart the billing server?"),
+    "one server, then any": ("Restart the billing server?", DO, "Do it", "Restart the server?"),
+    "one more thing": (
+        "Delete the backups?",
+        DO,
+        "Do it",
+        "Delete the backups and the database?",
+    ),
+    "中文：其中一台": ("重启服务器吗？", AGREE, "同意", "重启计费服务器吗？"),
     # Versions
     "another version": ("Upgrade Node to v20?", DO, "Do it", "Upgrade Node to v22?"),
     "another patch": ("Release 1.4.0 now?", DO, "Do it", "Release 1.4.1 now?"),

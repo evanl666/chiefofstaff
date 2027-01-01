@@ -1099,9 +1099,12 @@ common tool does: `git push …`), a file or folder, a branch or repository, a P
 an @name, a #channel, a version, an amount, or a date or time. "Run `npm test`?" and "Run
 `npm publish`?" are two choices, and so may be "Merge the PR?" and "Merge PR 13?" (only one says
 which). The same name written another way is the same: backticks or none, other spacing or quotes
-in a command, *PR 12*, *#12* or its link, *v22* or *22*, *May 3* or *3 May*. It reads words, not
-meaning: when it can't tell, you see a second card rather than an answer you gave to something
-else.
+in a command, *PR 12*, *#12* or its link, *v22* or *22*, *May 3* or *3 May*. A plain word that
+says more closely which thing is meant ("Restart the server?", "Restart the billing server?")
+tells two asks apart too. It reads words, not meaning, and leans to a second card over an answer
+you gave to something else; still, a detail only one of them adds ("… for the beta users") may go
+unseen: the worker given your answer reads which question you answered, and asks its own if it is
+another.
 
 - **Within one request** (a team's workers) **or one worker's tasks**, asks of one choice are one
   card: *Asked by 2 workers + the Router: one answer reaches them all*, with each ask folded in

@@ -74,18 +74,20 @@
 - **A worker's question about something else is yours to answer.** A worker that asked "Run
   `caffeinate -i nc …`?" was told "The owner decided this already" with the answer to "Run
   `echo 'sudo true' | sh`?": the options were the same, and the answer, a longer message in its
-  chat, had mentioned both commands. (No command ran for it: *Ask first* still held each one.) The
-  same could happen to two questions that differ only in a number, an option of a command or
-  what their options name: *Merge PR 12?* and *PR 13?*, *v20* and *v22*, `git push` and
-  `git push --force`, *Deploy to staging* and *Deploy to prod*. Now what a question names tells it
-  apart, in English and Chinese: for example another command, file, branch, repository, PR, link,
-  person, channel, version, amount or date is another decision, whatever the options, wherever
-  asks are joined or an answer is reused (decision cards, reported questions, the agent's own
-  question card, a decision the Router records or you change, a Router note, a Slack thread,
+  chat, had mentioned the second command. (Nothing ran, and *Ask first* still asks for a command
+  itself.) The same could happen to two questions that differ only in a number, an option of a
+  command or what their options name: *Merge PR 12?* and *PR 13?*, *v20* and *v22*, `git push`
+  and `git push --force`, *Deploy to staging* and *Deploy to prod*. Now what a question names
+  tells it apart, in English and Chinese: for example another command, file, branch, repository,
+  PR, link, person, channel, version, amount or date is another decision, whatever the options,
+  wherever asks are joined or an answer is reused (decision cards, reported questions, the agent's
+  own question card, a decision the Router records or you change, a Router note, a Slack thread,
   Autopilot's own answers). The same question in other words still isn't asked twice, also with
   the command in other spacing or quotes, a PR by its number or its link, or a date the other way
-  round. When it can't tell, you see a second card. A worker given your earlier answer now reads
-  which question you answered and how to ask its own.
+  round. When only one of two questions names such a thing, or says more closely which one it
+  means ("Restart the billing server?"), you may see a second card; a detail in plain words that
+  only one adds may still go unseen. A worker given your earlier answer now reads which question
+  you answered and how to ask its own.
 - **Your words in a worker's chat answer the card they are about.** With two of its decision cards
   open, one message ("Allow once") was kept as your decision on both. Now it answers the card it
   points to (its command, file or PR, or an option only that card has), or all when you say so

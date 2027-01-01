@@ -26,6 +26,7 @@ import unicodedata
 from collections.abc import Sequence
 from contextlib import suppress
 from datetime import datetime
+from itertools import pairwise
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
@@ -154,6 +155,42 @@ ADDS = re.compile(r"\b(?:and|plus|also)\b|&|和|以及|并且|还有|同时", re
 POLITE = re.compile("可不可以|能不能|要不要|行不行|可以吗|行吗|好吗|可否|能否|是否|可以|请问|吗|呢")
 
 
+# Words that join two others: a word more after one is no closer name ("cents or whole units").
+JOINS = frozenset("or and to of in on for with".split())
+
+
+def shared_start(one: str, other: str) -> int:
+    """How many characters two texts start with alike."""
+    return next(
+        (at for at, (a, b) in enumerate(zip(one, other, strict=False)) if a != b),
+        min(len(one), len(other)),
+    )
+
+
+def closer(one: str, other: str, words: frozenset[str]) -> bool:
+    """Whether a question says more closely which thing another is about, one of `words` (its
+    own) set within the other's: "Restart the billing server?" of "Restart the server?",
+    重启计费服务器 of 重启服务器."""
+    mine, theirs = (
+        POLITE.sub(" ", unicodedata.normalize("NFKC", heuristic_view(text)).casefold())
+        for text in (one, other)
+    )
+    said, beside = ([stem(word) for word in LATIN.findall(text)] for text in (mine, theirs))
+    pairs = set(pairwise(beside))
+    if any(
+        word in words
+        and before not in JOINS
+        and not after[0].isdigit()  # ("Publish version 0.1.82?")
+        and (before, after) in pairs
+        for before, word, after in zip(said, said[1:], said[2:], strict=False)
+    ):
+        return True
+    a, b = ("".join(catalog.CJK.findall(text)) for text in (mine, theirs))
+    start = shared_start(a, b)
+    end = shared_start(a[start:][::-1], b[start:][::-1])
+    return bool(start and end) and start + end == len(b) and len(a) - len(b) > 1
+
+
 def words_of(new: Ask, old: Ask) -> tuple[frozenset[str], frozenset[str]]:
     """The telling words of two asks, a command or a file both name as one word each."""
     left, mine = without(new.text, old)
@@ -171,8 +208,14 @@ def weighed(
     if verdict == Verdict.UNSURE or verdict == Verdict.OTHER:
         return verdict, a, b
     values |= chosen(new) | chosen(old) | both(new, old)
-    more = bool(ADDS.search(new.text)) and not ADDS.search(old.text) and bool(a - b - values)
-    if more or other_values(new, old) or apart(a, b, values):
+    more, less = a - b - values, b - a - values
+    if (
+        (more and ADDS.search(new.text) and not ADDS.search(old.text))
+        or (more and closer(new.text, old.text, more))
+        or (less and closer(old.text, new.text, less))
+        or other_values(new, old)
+        or apart(a, b, values)
+    ):
         verdict = Verdict.UNSURE
     return verdict, a, b
 
