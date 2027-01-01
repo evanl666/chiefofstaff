@@ -14,7 +14,7 @@ from conftest import Harness, call_tool, owner_framed, settle
 from test_agents_anywhere import codex_log  # noqa: F401  (a fixture)
 
 from chiefofstaff import ingress
-from chiefofstaff.autopilot.answers import ENDED_FIRST, NOT_ITS, SHARED, in_projects
+from chiefofstaff.autopilot.answers import ENDED_FIRST, NOT_ITS, SHARED, in_projects, picks
 from chiefofstaff.autopilot.judge import PARKED_ANSWER
 from chiefofstaff.autopilot.logbook import RETURNED
 from chiefofstaff.models import Settings
@@ -1895,6 +1895,80 @@ async def test_what_failed_as_stop_came_is_taken_back(harness, monkeypatch, what
         assert kept["status"] == "withdrawn", "never in force"
     else:
         assert len(questions(harness)) == 1
+
+
+# H2: the owner's words to a worker whose answer, or decision, hadn't gone out.
+
+README = "Also update the README when you are done."
+
+
+@pytest.mark.parametrize("decide", [True, False])
+@pytest.mark.parametrize("waits", ["stored", "queued"])
+@pytest.mark.parametrize(
+    ("text", "answers"),
+    [
+        (README, False),
+        ("yes", False),
+        ("The README still says sessions_v1, fix that too.", False),
+        ("sessions_v2", True),
+        ("Call it sessions_v2, please.", True),
+        ("2", True),
+    ],
+)
+async def test_a_message_answers_only_what_it_picks_of_what_came_back_with_it(
+    harness, monkeypatch, decide, waits, text, answers
+):
+    """H2: a message to a worker takes back the answer Autopilot had ready for it, and was then
+    itself taken for the answer: "update the README" was saved as the owner's decision, and the
+    question was gone. Only words that just pick an option answer it; else the worker gets them
+    alone, and the card or the question is under Needs you as it was asked."""
+    await harness.connect()
+    if waits == "queued":  # (Its item waits: the owner's work wants the slot.)
+        slot_wanted(harness.runtime, monkeypatch)
+        await worker(harness.runtime, harness.router_id, title="Cache store")
+    runtime, made, full, before = await no_slot(
+        harness, monkeypatch, decide=decide, stored=waits == "stored"
+    )
+    session, full["is"] = made["session_id"], False
+    with ingress.through(ingress.PAGE):
+        await runtime.owner_send(session, text)
+    monkeypatch.setattr(runtime.workers, "wants_slot", lambda row: False)
+    await slot_free(runtime, full)
+    sent = harness.session(session).sent[-1]
+    assert text in sent and autopilots(harness, session) == []
+    pending = [d for d in harness.store.drafts("pending") if d["kind"] == "decision"]
+    decisions = [one["text"] for one in runtime.decisions.active()]
+    if answers:
+        assert pending == [] and questions(harness) == []
+        asked_it = "What is the table called?" if decide else before["text"]
+        [kept] = decisions
+        assert kept.startswith(f"{asked_it} → ") and ("sessions_v2" in kept or kept.endswith("2"))
+        return
+    assert decisions == [], "nothing is saved as theirs"
+    assert "decision card" not in sent and "answers your question" not in sent
+    if decide:
+        [card] = pending
+        assert card["target"]["question"] == "What is the table called?"
+        assert [o["choice"] for o in card["target"]["options"]] == ["sessions_v1", "sessions_v2"]
+        [ask] = asks_of(harness, "decision", card["id"])
+    else:
+        assert runtime.asks.owner_question(before["id"]) == before
+        [ask] = asks_of(harness, "question", before["id"])
+    assert (ask["status"], ask["answer"]) == ("open", "")
+    assert runtime.tasks.get(made["task_id"])["status"] == "waiting"
+
+
+def test_words_that_only_pick_an_option():
+    options = ["Postgres", "Redis, in memory", "Yes, keep both"]
+    for text in ("postgres", "Use Postgres.", "“Redis, in memory” please", "option 3", "#1",
+                 "the 2", "yes, Postgres", "选 2 吧", "用 Postgres",
+                 "Yes, keep both!"):  # fmt: skip
+        assert picks(options, text), text
+    for text in ("", "yes", "ok", "no", "not Postgres", "Postgres or Redis?", "4", "12",
+                 "Postgres, and update the README", "no, Postgres is too slow", "redis",
+                 "use the README", "好的", "Postgres?"):  # fmt: skip
+        assert not picks(options, text), text
+    assert not picks([], "1") and not picks([], "yes")
 
 
 async def test_a_downgrade_takes_back_its_note_to_the_router(harness):

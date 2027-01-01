@@ -20,6 +20,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
+import unicodedata
 from collections.abc import Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -87,6 +89,37 @@ SHARED = "others asked the same choice, so one answer from you reaches them all"
 
 class Later(Exception):  # noqa: N818  (not an error: delivered later)
     """A delivery that waits (stays queued): the owner's work goes first."""
+
+
+# What may stand around an option in words that only pick it ("Call it …", "use the …, please").
+LEADS = (
+    r"(?:(?:yes|ok(?:ay)?|please|let's|lets|just|i'd|i|we|the|use|take|pick|choose|go with|"
+    r"going with|go for|call it|name it|make it|want|prefer|like|it's|option|number|#|"
+    r"(?:the |my )?(?:answer|pick|choice)(?: is)?|用|选项?|就|要|叫|那|请|第|是)"
+    r"[\s,:\uff0c\uff1a]*){0,6}"
+)
+TRAILS = r"(?:[\s,\uff0c]*(?:please|thanks|thank you|then|it is|个|吧|好了|就行|谢谢)){0,3}"
+# Past this, the owner's words say more than which option.
+PICK = 300
+
+
+def picks(options: Sequence[str], text: str) -> bool:
+    """Whether the owner's words only pick one of these options: it exactly, or its number, with at
+    most words of choosing around it. Anything more in them may be about something else."""
+
+    def plain(words: str) -> str:
+        words = " ".join(unicodedata.normalize("NFKC", words).casefold().split())
+        words = re.sub(r"[\"\u201c\u201d\u300c\u300d`]", "", words.replace("\u2019", "'"))
+        return words.strip(" .!\u3002")
+
+    said = plain(text)
+    if not said or len(said) > PICK:
+        return False
+    return any(
+        re.fullmatch(rf"{LEADS}(?:{re.escape(plain(option))}|{number}){TRAILS}", said)
+        for number, option in enumerate(options, 1)
+        if plain(option)
+    )
 
 
 def in_projects(checkouts: list, repos: Sequence[str]) -> bool:

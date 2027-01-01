@@ -17,7 +17,7 @@ import logging
 import os
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -419,16 +419,19 @@ class Asks:
         by: str = "owner",
         went_on: bool = True,
         text: str = "",
+        but: Collection[str] = (),
     ) -> list[dict]:
         """The owner answered (or someone did for them), or the worker moved on: the question
         of that task ("": those it asked with no task), or (no task named) all of the
         worker's. `by`: "owner" (the Router hears it is no longer open, and `text`, their
         answer), "router" or "worker". `went_on`: also those it went on without (never when it
-        is the worker that moves on: it did so without their answer). The questions closed."""
+        is the worker that moves on: it did so without their answer). `but`: those their words
+        aren't about (by id). The questions closed."""
         questions = [
             question
             for question in self.session_questions(session_id)
             if (task_id is None or (question.get("task_id") or "") == task_id)
+            and question["id"] not in but
             and not (question.get("went_on") and (by == "worker" or not went_on))
         ]
         gone = []

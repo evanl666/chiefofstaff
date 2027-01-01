@@ -43,7 +43,7 @@ from ..ingress import PAGE
 from ..ledger import SharedAskError
 from ..store import now
 from . import basis, judge, risky
-from .answers import NOT_ITS, SHARED, SOON, STOPPED, UNJUDGED, Withdrawn
+from .answers import NOT_ITS, SHARED, SOON, STOPPED, UNJUDGED, Withdrawn, picks
 from .logbook import CLAIMED, PARKED, QUEUED
 from .steps import SAY, owner_steps, ruled_out
 
@@ -699,13 +699,15 @@ class FollowUps:
 
     # Read again as it goes out.
 
-    def take_worker_back(self: Autopilot, row: dict):  # type: ignore[misc]
+    def take_worker_back(self: Autopilot, row: dict, text: str = "") -> frozenset[str]:  # type: ignore[misc]
         """The owner writes to this worker (Runtime.owner_send, before what they say is read as
         its answer): whatever Autopilot has for it, queued or stored and not sent, is withdrawn at
-        once, what it answered theirs again, which their words then answer. (Written in the page,
-        their_turn keeps Autopilot from following up again in this run.)"""
+        once, what it answered theirs again. The questions and cards among those that their `text`
+        doesn't answer: it came back with this very message, so only words that pick one of its
+        options are about it (picks). (Written in the page, their_turn keeps Autopilot from
+        following up again in this run.)"""
         if not self.book.exists():
-            return
+            return frozenset()
         taken = []
         for item in self.book.outbox(QUEUED):
             ours = item["kind"] == "worker" and item["payload"].get("session_id") == row["id"]
@@ -715,6 +717,19 @@ class FollowUps:
             self.unsend(item, message, THEIRS)
             taken.append(item)
         self.draw_returned(taken, alert=False)  # (They are writing to it now.)
+        left = set()
+        for item in taken:
+            asked = (item["payload"].get("question") or {}).get("id") or ""
+            question = self.runtime.asks.owner_question(asked) if asked else None
+            if question and not picks(question["options"], text):
+                left.add(asked)
+            decision = self.book.decision(item["payload"].get("decision") or "") or {}
+            card = decision.get("card_id") and self.store.draft(decision["card_id"])
+            if card and card["status"] == "pending":
+                options = [str(one["choice"]) for one in card["target"].get("options") or []]
+                if not picks(options, text):
+                    left.add(card["id"])
+        return frozenset(left)
 
     def still_followup(self: Autopilot, item: dict, message: int = 0):  # type: ignore[misc]
         """A follow-up about to be stored for its worker, or (`message`: as stored) about to be

@@ -13270,10 +13270,12 @@ class Runtime:
             await self.workers.reopen(session_id, restore=True)
         if row["role"] == WORKER:
             self.release_schedules(session_id)  # The owner's word: its schedules fire again.
-        if row["role"] == WORKER:
-            # Theirs, by any road: what Autopilot has for it and hasn't sent is taken back, so it
-            # never gets both (autopilot/followups.py).
-            self.autopilot.take_worker_back(row)
+        # Theirs, by any road: what Autopilot has for a worker and hasn't sent is taken back, so it
+        # never gets both (autopilot/followups.py). What comes back with this message waits for
+        # their answer still, unless the message picks one of its options (`unanswered`).
+        unanswered = (
+            self.autopilot.take_worker_back(row, text) if row["role"] == WORKER else frozenset()
+        )
         if row["role"] == WORKER and ingress.current() == ingress.PAGE:
             # Written in the page: its work is the owner's again, not Autopilot's (origin.py).
             self.autopilot.handed_back(row)
@@ -13318,18 +13320,21 @@ class Runtime:
             # back, they have not answered it yet: it stays open (as a decision card does).
             kept = self.asks.asked_back(session_id, about["id"] if about else "", text)
             kept += self.asks.asked_back(session_id, "", text) if about else []
+            kept = [question for question in kept if question["id"] not in unanswered]
             if not kept:
-                answered = self.asks.answered(session_id, about["id"] if about else "", text=text)
-                answered += self.asks.answered(session_id, "", text=text)
+                answered = self.asks.answered(
+                    session_id, about["id"] if about else "", text=text, but=unanswered
+                )
+                answered += self.asks.answered(session_id, "", text=text, but=unanswered)
         # Waiting on its decision card: what the owner writes it is their answer to it (unless
         # they ask something back: then the card stays, and this is chat).
         decided = (
-            await self.decisions.answered_in_chat(session_id, about, text.strip())
+            await self.decisions.answered_in_chat(session_id, about, text.strip(), unanswered)
             if row["role"] == WORKER and clear_questions and text.strip()
             else []
         )
         asked_back = (
-            self.decisions.asked_back(session_id, about, text.strip())
+            self.decisions.asked_back(session_id, about, text.strip(), unanswered)
             if row["role"] == WORKER and clear_questions and text.strip() and not decided
             else []
         )
@@ -13486,7 +13491,8 @@ class Runtime:
             self.forget_go_on_at(session_id)
         if row["role"] == WORKER and tell_router:
             self.owner_told(row, text, message, client_id=client_id)
-        if about and about["status"] == "waiting" and clear_questions and not (asked_back or kept):
+        waits = asked_back or kept or unanswered
+        if about and about["status"] == "waiting" and clear_questions and not waits:
             # It has the owner's answer now: it goes on (not "waits for your answer" until its
             # next report).
             self.asks.go_on(about)

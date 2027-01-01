@@ -17,7 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from contextlib import suppress
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -1116,14 +1116,18 @@ class Decisions:
             display=f"Its decision card closed: “{task['title']}” ended.",
         )
 
-    async def answered_in_chat(self, session_id: str, task: dict | None, text: str) -> list[dict]:
+    async def answered_in_chat(
+        self, session_id: str, task: dict | None, text: str, but: Collection[str] = ()
+    ) -> list[dict]:
         """The owner wrote to a worker that waits on its decision card: that is their answer to
         it, for that worker (the card leaves once nobody else waits on it), kept as their
         decision for its task (asked again, it is the answer). The cards. Not a question back
-        ("before I pick: what does B change?"): the card stays (`asked_back`)."""
+        ("before I pick: what does B change?"): the card stays (`asked_back`); nor a card their
+        words aren't about (`but`, by id)."""
         if asks_back(text):
             return []
-        cards = self.meant(self.own_cards(session_id, task), text)
+        cards = [card for card in self.own_cards(session_id, task) if card["id"] not in but]
+        cards = self.meant(cards, text)
         # Claimed before the asker leaves its cards (claim).
         claims = {card["id"]: self.claim(card, text, session_id) for card in cards}
         left = self.drop_askers(
@@ -1165,10 +1169,13 @@ class Decisions:
             await self.settled(card, claimed, text, recorded["decision"] if recorded else None)
         return left
 
-    def asked_back(self, session_id: str, task: dict | None, text: str) -> list[dict]:
+    def asked_back(
+        self, session_id: str, task: dict | None, text: str, but: Collection[str] = ()
+    ) -> list[dict]:
         """The decision cards this worker waits on that the owner's message leaves open: it asks
-        about them instead of answering, or does not say which of them it answers (`meant`)."""
-        cards = self.own_cards(session_id, task)
+        about them instead of answering, or does not say which of them it answers (`meant`); but
+        those their words aren't about (`but`, by id: answered_in_chat)."""
+        cards = [card for card in self.own_cards(session_id, task) if card["id"] not in but]
         return cards if asks_back(text) or not self.meant(cards, text) else []
 
     @staticmethod
