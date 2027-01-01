@@ -1012,9 +1012,25 @@ LINE_SHAPES = {
     ),
     # (0.1.83: where a line runs, each `cd` of it followed, and a folder's dot names there.)
     "cds, then a folder's dot names": lambda n: repeated("cd a; ", n - 6) + "ls .*",
-    "a folder's dot names": lambda n: "ls " + repeated(".a*/.b* .* ", n - 3),
+    "a folder's dot names": lambda n: "ls " + repeated("assets/icons/.* .github/* ", n - 3),
     "finds by a dot name": lambda n: repeated("find . -name '.*'; ", n),
     "moves of a pattern each": lambda n: repeated("mv src/*/* a; ", n),
+    # (0.1.83: an id not in quotes, git's settings by variables, the environment's names.)
+    "ids in a list, each given gh api": lambda n: (
+        "for j in $(gh run list --json number -q '.[].number'); "
+        "do gh api repos/o/r/x/$j; done; echo " + repeated("ab ", n - 94)
+    ),
+    "variables set, one given gh api": lambda n: (
+        repeated("b=1; c=2; ", n - 22) + "gh api repos/o/r/x/$b"
+    ),
+    "git settings by variables, then gits": lambda n: (
+        "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.ui GIT_CONFIG_VALUE_0=never; "
+        + repeated("git status; ", n - 79)
+    ),
+    "names of the environment": lambda n: repeated("env | grep '^AB=' | cut -d= -f1; ", n),
+    "names of the environment, open brackets": lambda n: (
+        "env | grep '^" + "[" * (n - 32) + "AB=' | cut -d= -f1"
+    ),
     "one long word": lambda n: "echo " + "a" * (n - 5),
     "one quoted word": lambda n: "echo '" + "a" * (n - 7) + "'",
     "a line of finds": lambda n: repeated("find . -name x; ", n),

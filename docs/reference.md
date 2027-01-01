@@ -2395,7 +2395,12 @@ variables named whole runs, the whole line `env | grep '^PATH='` or
 `printenv | grep -E '^(PATH|HOME)='` (`grep` anchored to the names, with no `-v` or context lines;
 `| sort`, `| head` around it), when no name is a token's: grep matches values too, so any other
 pattern may print one (`env | grep ghp_`); so does a token's variable only tested for being set
-(`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line that doesn't trace (`set -x`). A
+(`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}" ]`) in a line that doesn't trace (`set -x`).
+Since 0.1.83 so does one another names (`[ -n "${!v}" ]`, `${!v:+set}`), and, anywhere in a line, the
+environment's names without their values: `env` piped to a `grep` for lines that start with a name
+and its `=` (`'^(OPENAI|GEMINI)[A-Z_]*='`), with `-o`, `-c` or `-q`, or cut at the `=` right after
+(`| cut -d= -f1`, `| sed 's/=.*/=<set>/'`). `env | grep -i proxy` stays refused: a proxy's address may
+hold a password, and the pattern may match another variable's value. A
 token can't be taken back once it is in a conversation, so no card or yes lifts this. It is a check
 on the text of the worker's commands, not a wall: a worker runs as your account and can read what
 you can, and a way to print a credential the check doesn't know runs. Chief of Staff puts no token

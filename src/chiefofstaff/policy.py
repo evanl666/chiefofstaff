@@ -189,6 +189,7 @@ SETTING_COMMANDS = frozenset(
      "unalias", "bind", "complete", "compgen", "compopt", "enable", "fc", "history", "trap",
      "read", "mapfile", "readarray", "printf", "getopts", "wait", "declare", "typeset",
      "local", "export", "readonly", "unset", "let", "set", "shift", "shopt", "cd", "pushd",
+     "integer", "float", "vared", "zparseopts", "zstyle", "zstat", "strftime", "sysread", "print",
      "popd", "dirs", "select", "for", "case", "function", "in", "do", "done", "then", "else",
      "elif", "fi", "if", "while", "until", "esac", "{", "}", "!", "[[", "]]", "caller", "hash",
      "emulate"}
@@ -10014,6 +10015,117 @@ def gh_path(words: list[str]) -> tuple[list[str], list[str]]:
     return path, words[at:]
 
 
+# The variables of the floor's line whose value, given unquoted, is one word whatever it is, and
+# "\x00" where each substitution's is (one_words).
+ONE_WORDS: contextvars.ContextVar[frozenset[str]] = contextvars.ContextVar(
+    "ONE_WORDS", default=frozenset()
+)
+# What a jq filter that gives one field of GitHub's answer names: a number, or an id.
+ID_FIELD = re.compile(r"\.(?:[\w.\[\]?-]*\.)?(?:databaseId|number|id|run_id)")
+ONE_WORD_UNKNOWN = re.compile(r"ifs|gh_host|gh_enterprise")
+ID_FIRST = re.compile(r"(?:head|tail)(?: -(?:n ?)?\d+)?")
+JQ_PATH = re.compile(r"\.[\w.\[\]?-]*")
+JQ_SELECT = re.compile(r"\bselect\((?:[^()]|\([^()]*\))*\)")
+# The options whose answer stays that (each as a word of its own: gh takes the last `-q`).
+ID_OPTION = re.compile(
+    r"-(?:[qRbwseuc]|L\d*)|--(?:jq|json|repo|limit|branch|workflow|status|event|commit|state|paginate"
+    r"|head|base|author|label)"
+)
+# An endpoint whose answer is GitHub's own, no file's text of a repository's.
+ID_ENDPOINT = re.compile(
+    r"/?repos/[\w.-]+/[\w.-]+/(?:actions|check-runs|check-suites|commits|pulls|issues)[\w./?=&-]*"
+)
+MOST_ANSWERS = 32
+VALUE_READ = re.compile(r"\$(?:\{(\w+)\}|(\w+))")
+GH_API_SAID = re.compile(r"\bapi\b")
+
+
+def one_word(word: str) -> bool:
+    """Whether a word of variables and substitutions, unquoted, is given as one word, and no
+    option: it starts with a plain character, and each of them is one of ONE_WORDS."""
+    known = ONE_WORDS.get()
+    left = VALUE_READ.sub(lambda found: "" if (found[1] or found[2]) in known else "$", word)
+    left = left.replace("\x00", "") if "\x00" in known else left
+    return re.match(r"[\w/]", word) is not None and not UNSETTLED.search(left)
+
+
+def one_words(command: str) -> frozenset[str]:
+    """ONE_WORDS of a line: a variable it sets (each of its mentions a setting read here, a use, or
+    where none can be one: placed) to a plain word, or to what an id_answer prints (`id=$(gh run
+    list … -q '.[0].databaseId')`, `for j in $(gh api … -q '.jobs[].id')`: any other's list may
+    hold a pattern, which a shell expands to a file's name with a space in it). None where it
+    gives a shell a script, or names IFS or another host of gh's."""
+    if (
+        "$" not in command
+        or len(command) > MOST_LINE  # (Refused for that: floor_unread.)
+        or not GH_API_SAID.search(command)
+        or ONE_WORD_UNKNOWN.search(squashed(command))
+    ):
+        return frozenset()
+    runs = line_runs(command)
+    if runs is None or any(run.script for run in runs):
+        return frozenset()
+    mentions = mentions_left(command)
+    if mentions is None:
+        return frozenset()
+    bodies = list(dict.fromkeys((shell_commands(command, whole=True) or ((), ()))[1]))
+    if len(bodies) > MOST_ANSWERS:
+        return frozenset()
+    values = {name: value for run in runs if not run.rest
+              for name, value in assigned(run.words).items()
+              if PLAIN_VALUE.fullmatch(value) and mentions.get(name) == 1}  # fmt: skip
+    ids = [body for body in bodies if id_answer(body, values)]
+    single = lambda word: not re.search(r"[$`*?\[\s\x00]", word)  # noqa: E731
+    found: collections.Counter[str] = collections.Counter()
+    for run in runs:
+        if run.words[:1] == ["for"] and run.words[2:3] == ["in"]:
+            found[run.words[1]] += all(map(single, run.words[3:]))
+        for word in run.words if not run.rest else []:
+            name, equals, value = word.partition("=")
+            found[name] += bool(equals and value) and single(value)
+    for body in ids:  # (The whole of the value, or of the list: nothing beside it.)
+        text = re.escape(body)
+        value = rf"(?<!\w)(\w+)=(\x22?)\$\({text}\)\2(?=[\s;&|)]|$)"
+        listed = rf"(?<!\w)for (\w+) in \$\({text}\)(?=\s*[;\n])"
+        found.update(each[1] for each in re.finditer(value, command))
+        found.update(each[1] for each in re.finditer(listed, command))
+    names = {name for name, times in found.items() if times and mentions.get(name) == times}
+    return frozenset(names | ({"\x00"} if bodies and len(ids) == len(bodies) else set()))
+
+
+def id_answer(body: str, values: dict[str, str]) -> bool:
+    """Whether a substitution's command prints only ids of GitHub's (numbers, or an id: no space
+    in any): a gh command that reads, given a jq filter that gives one such field, its `head`; the
+    variables in it those whose plain value is one of `values`."""
+    parsed = shell_commands(body, whole=True)
+    if parsed is None or parsed[1] or not parsed[0]:
+        return False
+    (_, words), *after = parsed[0]
+    given = settled([word for word in words if word != "2>/dev/null"], values)
+    first = all(joiner == "|" and ID_FIRST.fullmatch(" ".join(said)) for joiner, said in after)
+    if not first or any(isinstance(word, Redirecting) for word in given):
+        return False
+    if given[:2] == ["gh", "api"]:
+        if not given[2:] or not ID_ENDPOINT.fullmatch(given[2]):
+            return False
+        options = given[3:]
+    elif given[:1] == ["gh"] and given[1:2] and given[1] in {"run", "pr", "issue"}:
+        if given[2:3] not in (["list"], ["view"]) or "--json" not in given:
+            return False
+        options = given[3:]
+    else:
+        return False
+    filters = [word for option, word in itertools.pairwise(options) if option in {"-q", "--jq"}]
+    known = all(
+        not UNSETTLED.search(word) and (word[:1] != "-" or ID_OPTION.fullmatch(word))
+        for word in options
+    )
+    if not known or len(filters) != 1 or len(filters[0]) > MOST_VALUE or ".." in filters[0]:
+        return False
+    *steps, last = [step.strip() for step in JQ_SELECT.sub(".", filters[0]).split("|")]
+    return all(map(JQ_PATH.fullmatch, steps)) and ID_FIELD.fullmatch(last) is not None
+
+
 def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     """Why a worker may not run gh with these words (what follows `gh`) as it is, None when it
     may: a Gated reason waits for the owner's OK."""
@@ -10026,10 +10138,10 @@ def gh_command(words: list[str], own: frozenset[str]) -> str | None:
     if not path:
         return None  # gh's help, its version.
     group = path[0]
-    if path[:1] == ["api"] and any(isinstance(w, Splitting) for w in rest):
+    if path[:1] == ["api"] and any(isinstance(w, Splitting) and not one_word(w) for w in rest):
         return GH_UNCHECKED  # (`gh api $A`: `-X DELETE` in it, maybe.)
     if group == "api":
-        return gh_api_refusal(rest)
+        return gh_api_refusal([str(w) if isinstance(w, Splitting) else w for w in rest])
     if group not in GH_READS and group not in GH_FREE:
         said = GH_SAYS.get((group, None))
         return gated(gh_held(group, said) if said else GH_HELD_UNKNOWN.format(group=group))
@@ -11791,6 +11903,39 @@ def quoted_continuation(command: str) -> bool:
 QUOTE_STOPS = re.compile(r"[\\'\"]")
 
 
+def mentions_left(command: str) -> dict[str, int] | None:
+    """How often a line names each variable where it may set it: not as `$NAME`, nor where none can
+    be set (placed); None where it may set any without naming it."""
+    places = placed(command)
+    if places is None:
+        return None
+    every, read = named(command)
+    return {at: times - read.get(at, 0) - places.get(at, 0) for at, times in every.items()}
+
+
+def plain_names(
+    command: str, commands: Iterable[tuple[str, list[str]]]
+) -> tuple[set[str], set[str] | None]:
+    """The variables a line sets to plain values alone (PLAIN_VALUE), and those it may set to any
+    other, whatever the way (`id=1; id="1 -X DELETE"`, `read id`, `id=(1 -X)`): None, any."""
+    left = mentions_left(command)
+    if left is None:
+        return set(), None
+    times: collections.Counter[str] = collections.Counter()
+    for _, words in commands:
+        rest = unwrapped(words)[0]
+        if words[:1] == ["for"] and words[2:3] == ["in"]:
+            times[words[1]] += all(map(PLAIN_VALUE.fullmatch, words[3:]))
+        elif words and not rest:
+            plain = assigned(words).items()
+            times.update(name for name, value in plain if PLAIN_VALUE.fullmatch(value))
+        elif rest[:1] == ["export"]:  # (`export R`: as it was.)
+            times.update(word for word in rest[1:] if word.isidentifier())
+    return {at for at in times if left.get(at) == times[at]}, {
+        at for at, count in left.items() if count != times[at]
+    }
+
+
 def gh_refusal(
     command: str, own: frozenset[str], depth: int = 0, known: dict[str, str] | None = None
 ) -> str | None:
@@ -11812,6 +11957,10 @@ def gh_refusal(
     commands, inside = parsed
     unquoted = squashed(command)
     movers = bool(GH_MOVERS.search(unquoted))
+    settings = functools.cache(lambda: plain_names(command, commands))  # (Once, where one may be.)
+    if known:
+        _, other = settings()
+        known = {} if other is None else {k: v for k, v in known.items() if k not in other}
     said = None
     before = None  # (The command before, when it only set variables to plain words.)
     for index, (_, words) in enumerate(commands):
@@ -11822,12 +11971,16 @@ def gh_refusal(
             said = said or said_commands(command)
             words = list(said[index]) if said else words  # (RC6-1: `"$(cat <<'EOF'` … `)"`.)
         if words[:1] == ["for"] and words[2:3] == ["in"]:
-            if all(PLAIN_VALUE.fullmatch(value) for value in words[3:]):
+            known.pop(words[1], None)
+            if all(map(PLAIN_VALUE.fullmatch, words[3:])) and words[1] in settings()[0]:
                 known[words[1]] = words[3] if words[3:] else ""  # (`for j in 1 2; do … $j`.)
             continue
         rest, xargs = unwrapped(words)
         if not rest:
-            known |= {k: v for k, v in assigned(words).items() if PLAIN_VALUE.fullmatch(v)}
+            for name, value in assigned(words).items():
+                known.pop(name, None)
+                if PLAIN_VALUE.fullmatch(value) and name in settings()[0]:
+                    known[name] = value
             for text in defined_values(words):  # (`functions[f]='gh …'`: RC6-3.)
                 if reason := gh_refusal(text, own, depth + 1, known):
                     return reason
@@ -12928,16 +13081,48 @@ def harmless_run(value: str) -> bool:
     return program_of(words[0]) in GIT_PLAIN_RUNS
 
 
+def git_configured(
+    commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], check: Callable[[str], str | None]
+) -> str | None:
+    """Why git may not run with the settings a line gives by variables (GIT_CONFIG_COUNT, and a
+    GIT_CONFIG_KEY_n and GIT_CONFIG_VALUE_n for each), as git_once reads each: None where the line
+    writes them all out, each once; any it sets or names in another way may be another."""
+    given: dict[str, str] = {}
+    for words, rest in commands:
+        if names_made_up(program_of(rest[0]) if rest else "", list(rest[1:])):
+            return GIT_RUNS.format(key="GIT_CONFIG_COUNT")
+        for word in words:
+            if "GIT_CONFIG" not in word.upper():
+                continue
+            name, _, value = word.partition("=")
+            plain = GIT_CONFIG_PAIR.fullmatch(name) and not UNSETTLED.search(value)
+            if not plain or given.setdefault(name, value) != value:
+                return GIT_RUNS.format(key="GIT_CONFIG_COUNT")
+    count = given.get("GIT_CONFIG_COUNT", "")
+    if not re.fullmatch(r"[0-9]{1,2}", count):
+        return GIT_RUNS.format(key="GIT_CONFIG_COUNT")
+    for at in range(int(count)):
+        key, value = given.get(f"GIT_CONFIG_KEY_{at}"), given.get(f"GIT_CONFIG_VALUE_{at}")
+        if key is None or value is None:
+            return GIT_RUNS.format(key=f"GIT_CONFIG_KEY_{at}")
+        if reason := git_once(key, value, check):
+            return reason
+    return None
+
+
+GIT_CONFIG_PAIR = re.compile(r"GIT_CONFIG_(?:COUNT|(?:KEY|VALUE)_[0-9]+)")
+
+
 def git_runs(
     commands: Iterable[tuple[tuple[str, ...], tuple[str, ...]]], check: Callable[[str], str | None]
 ) -> str | None:
     """Git configuration a line sets that runs a command (git_setting, harmless_run): by `git
     config`, `-c`, `--config-env`, or git's variables set for git or exported before it
-    (GIT_RUN_VARIABLES; GIT_FILE_VARIABLES: but /dev/null). An editor set for this git only
-    (GIT_EDITORS, `-c core.editor`) is read as a line of the line's own (`check`):
+    (GIT_RUN_VARIABLES; git_configured; GIT_FILE_VARIABLES: but /dev/null). An editor set for
+    this git only (GIT_EDITORS, `-c core.editor`) is read as a line of the line's own (`check`):
     `GIT_SEQUENCE_EDITOR="sed -i …" git rebase -i` runs, as `sed -i …` would."""
     exported: dict[str, str] = {}
-    before = None
+    before = configured = None  # (git_configured's answer, once for the line.)
     for words, rest in commands:
         if words is before:
             continue  # (The same again, line_commands' one entry: what it exports, exported.)
@@ -12953,9 +13138,12 @@ def git_runs(
                 return reason
             if name in GIT_RUN_VARIABLES - GIT_EDITORS and not harmless_run(value):
                 return GIT_RUNS.format(key=name)
-            if name in GIT_FILE_VARIABLES and value.strip() != "/dev/null":
-                return GIT_RUNS.format(key=name)
-            if name.startswith("GIT_CONFIG_KEY_"):
+            if name == "GIT_CONFIG_COUNT" or name.startswith("GIT_CONFIG_KEY_"):
+                if configured is None:
+                    configured = git_configured(commands, check) or ""
+                if configured:
+                    return configured
+            elif name in GIT_FILE_VARIABLES and value.strip() != "/dev/null":
                 return GIT_RUNS.format(key=name)
         at, command = 1, None
         while at < len(rest):
@@ -13215,10 +13403,6 @@ FOLDER_CHANGED = re.compile(
     r"(?<![\w$])(?<!\$\{)HOME(?!\w)|\$\{HOME[^}]|(?i:cdpath|worktree\s*=|core\.worktree)|GIT_(?:WORK_TREE|DIR)"
     r"|\$\{(?:!|\([^)]*P)"
 )
-NAMERS = frozenset(
-    "export declare typeset local readonly integer float read vared mapfile readarray getopts"
-    " printf".split()
-)
 FOLDER_ENTERERS = frozenset({"cd", "pushd", "popd", "chdir", "builtin"})
 MOST_ENTERED = 16
 NOTE_ENTERS = re.compile(
@@ -13361,10 +13545,11 @@ def taken_out(command: str, known: list[tuple[str, str]], bodies: list[str]) -> 
     would not be there to tell (`cat .n''*''; grep '*' x`)."""
     quotes = [raw for raw in DOUBLE_QUOTED.findall(command) if raw[0] == '"' and "\\" in raw]
     escaped = {re.sub(r"\\([\\\"])", r"\1", raw[1:-1]): raw for raw in quotes}
+    # (More than may be taken out: one would be left, and count.)
+    fires = functools.cache(lambda word: credential_words(word) not in ((), None))
+    known = [(word, left) for word, left in known if word != left and fires(word)]
     text = command
-    for word, left in known[:MOST_ASIDE]:
-        if word == left or not credential_words(word):
-            continue
+    for word, left in known if len(known) <= MOST_ASIDE else ():
         ways = [f"'{word}'", f'"{word}"', escaped.get(word, word)]
         if isinstance(word, Expanding) or any(word is body for body in bodies):
             ways = [word]
@@ -13434,9 +13619,13 @@ def paths_known(run: Run, folders: Folders, quiet: bool) -> list[str]:
         return []
     found: list[str] = []
     valued = re.compile(rf"(?!(?:{QUIET_OPTION.pattern})$)--")
-    for before, word in itertools.pairwise(["", *words[: 4 * MOST_ASIDE]]):
+    for before, word in itertools.pairwise(["", *words]):
+        if len(found) > MOST_ASIDE:
+            break  # (More than may be taken out: the line is held.)
         if type(word) is not Expanding or word[:1] == "-" or valued.match(before):
             continue  # (An option's value: a pattern of its program's own.)
+        if not credential_words(word):
+            continue
         away = bool(folders) and folders.away(word)
         taken = name in FILE_TAKERS or (away and name in {"git", "mv"})
         if (taken and needs_dot(word) and (away or not from_home(word))) or (
@@ -13629,8 +13818,8 @@ def folders_known(command: str, runs: list[Run], cwd: str) -> list[str]:
     """Each folder a line may be in, whatever the order its commands run in:
     `cwd`, and where each `cd` leads from each of them. None where one isn't known or may be the
     home folder, one above it or a dot folder in it (elsewhere): a `cd` (FOLDER_ENTERERS) but to
-    one folder in plain words, what changes where one leads (FOLDER_CHANGED, a name the line makes
-    given NAMERS), or an option of what runs another command (`env -C`)."""
+    one folder in plain words, what changes where one leads
+    (FOLDER_CHANGED, names_made_up), or an option of what runs another command (`env -C`)."""
     folders = [cwd]
     words = (word for run in runs for word in run.words)
     texts = [re.sub(r"\\\n|['\"\\]", "", command), *words]  # (`HO''ME=`; `$'\x48OME='`.)
@@ -13649,10 +13838,7 @@ def folders_known(command: str, runs: list[Run], cwd: str) -> list[str]:
         wrappers = run.words[: -len(run.rest)] if run.rest else []
         if any(word[:1] == "-" and not word[1:].isdigit() for word in wrappers):
             return []
-        names = run.rest[1:] if run.name in NAMERS else []
-        if run.name == "printf" and "-v" not in names:
-            continue
-        if any(UNSETTLED.search(word.partition("=")[0]) for word in names):
+        if names_made_up(run.name, run.rest[1:]):
             return []
     return folders if all(elsewhere(folder, []) for folder in folders) else []
 
@@ -13902,18 +14088,95 @@ SECRET_VARIABLES = tuple(
     "CARGO_REGISTRY_TOKEN TWINE_PASSWORD PYPI_TOKEN UV_PUBLISH_TOKEN GEM_HOST_API_KEY "
     "SENTRY_AUTH_TOKEN STRIPE_SECRET_KEY CHIEFOFSTAFF_RESTART_TOKEN".lower().split()
 )
-# A token's variable only tested for being set (`test -n "$GH_TOKEN"`, `[ -z "${GITHUB_TOKEN:-}"
-# ]`) prints nothing (R5): read as not named, in a line that traces nothing (TRACED: bash's
-# `-x` would print it).
+# A token's variable, or one another names, only tested for being set (`test -n "$GH_TOKEN"`, `[ -z
+# "${GITHUB_TOKEN:-}" ]`, `[ -n "${!v}" ]`, `${!v:+set}`) prints nothing (R5): read as not named,
+# in a line that traces nothing (TRACED: bash's `-x` would print it).
 TOKEN_TESTED = re.compile(
-    r"(?:\btest|\[\[?)\s+(?:!\s+)?-[nz]\s+([\"']?)\$\{?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN"
-    r"(?::?[-+=?][^}\"'\s]*)?\}?\1(?=[\s;&|)\]]|$)"
+    r"(?:\btest|\[\[?)\s+(?:!\s+)?-[nz]\s+([\"']?)\$(?:\{?(?:GH|GITHUB)_(?:ENTERPRISE_)?TOKEN"
+    r"|\{!\w+|\{\(P\)\w+)(?::?[-+=?][^}\"'\s]*)?\}?\1(?=[\s;&|)\]]|$)"
+    r"|\$\{(?:!|\(P\))?\w+:?\+[\w .,:-]*\}"
 )
 TRACED = re.compile(r"(?<![\w-])-\w*x|xtrace|verbose|\bPS4\b|\bset\s+-\w*v", re.IGNORECASE)
 # (git's redaction on: one of these values; any other, an empty one or a variable's, may be off.)
 TRACE_UNREDACTED = re.compile(r"GIT_TRACE_REDACT=(?!(?:1|true|yes|on)$)", re.IGNORECASE)
 # What a line hands the names find prints on to, to read: xargs's command, cpio's or pax's archive.
 XARGS = re.compile(r"\b(?:xargs|cpio|pax)\b")
+
+
+# grep's pattern for lines that name a variable, `=` after it: of letters, digits and `_`, in groups
+# and classes, so that what it matches ends at the first `=` (`-o`); what then leaves only the name.
+ENV_NAMED = re.compile(
+    r"\^(?:\w|\*|\\?[()|+?]|\\w|\[(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|\w)+\])*=",
+    re.ASCII,
+)
+ENV_CUT = re.compile(r"s([/|#,])=\.\*\$?\1[^\\&/|#,]*\1g?")
+ENV_CUTS = (["cut", "-d=", "-f1"], ["cut", "-d", "=", "-f1"], ["cut", "-d", "=", "-f", "1"],
+            ["cut", "-f1", "-d="], ["awk", "-F=", "{print $1}"])  # fmt: skip
+
+
+def env_named(command: str) -> bool:
+    """Whether each `env` a line runs prints only variables' names, or how many: to a grep for
+    lines that start with a name and its `=` (ENV_NAMED: no other, as a line of a value's own),
+    that prints no more (`-o`, `-c`, `-q`), or whose next cuts each at its `=` (ENV_CUT). Each time
+    the line says `env` counts: one that isn't such a command's name, nor given to a program that
+    only reads its words (ENV_READERS), may run it (`trap env EXIT`)."""
+    if "env" not in command or "GREP_OPTIONS" in command:
+        return False
+    runs = line_runs(command)
+    if runs is None:
+        return False
+    said = 0
+    for run in runs:
+        times = len(ENV_SAID.findall(folded(" ".join(run.words))))
+        if times and run.words not in (["env"], ["printenv"]) and run.name not in ENV_READERS:
+            return False
+        said += times
+    if said != len(ENV_SAID.findall(squashed(command))):
+        return False
+    levels = [command]
+    for level in levels:
+        commands, inside = shell_commands(level, whole=True) or ((), ())
+        levels += inside
+        for at, (_, words) in enumerate(commands):
+            if words in (["env"], ["printenv"]) and not names_only(commands[at + 1 : at + 3]):
+                return False
+    return True
+
+
+ENV_SAID = re.compile(r"(?<![\w.-])(?:print)?env(?![\w.-])")
+ENV_READERS = frozenset("grep egrep rg ls cat cd head tail test [ which mkdir touch".split())
+
+
+def names_only(after: Sequence[tuple[str, list[str]]]) -> bool:
+    """Whether what `env` is piped to, and what that is, print only names (env_named)."""
+    if not after or after[0][0] != "|" or not after[0][1]:
+        return False
+    if program_of(after[0][1][0]) not in {"grep", "egrep"}:
+        return False
+    given = [word for word in after[0][1][1:] if word != "2>/dev/null"]
+    letters = {letter for word in given[:-1] for letter in word[1:]}
+    if (
+        not given
+        or len(given[-1]) > MOST_VALUE
+        or not letters <= set("iEocq")
+        or any(word[:1] != "-" for word in given[:-1])
+    ):
+        return False
+    named = re.sub(r"\[[^\]]*\]", " ", given[-1]).replace("\\", "")
+    alone = re.sub(r"\([^()]*\)", " ", named)  # (Past its groups: `^A=|B` may print any line.)
+    if not ENV_NAMED.fullmatch(given[-1]) or re.search(r"[|()\[\]]", alone):
+        return False
+    if not re.search(r"[A-Za-z]{2}", named):
+        return False
+    if letters & set("ocq"):
+        return True
+    if after[1:] and after[1][0] == "|":
+        words = redirection_free(after[1][1])
+        script = [word for word in words[1:] if word not in {"-E", "-r"}]
+        return words in ENV_CUTS or (
+            words[:1] == ["sed"] and len(script) == 1 and ENV_CUT.fullmatch(script[0]) is not None
+        )
+    return False
 
 
 def env_filtered(line: str) -> bool:
@@ -13964,9 +14227,10 @@ def credential_paths(
     named = texts if TRACED.search(line) else tuple(TOKEN_TESTED.sub(" ", text) for text in texts)
     if any(TOKEN_VARIABLE.search(text) for text in named):
         return ENV_PRINTED
+    names = env_named(line)
     if "/pro" in line and (proc_environ(line) or proc_environ(unquoted)):
         return ENV_PRINTED  # (Linux's: a process's environment, 0.1.76.)
-    if "${" in line and any(INDIRECT.search(text) and SECRET_WORD.search(text) for text in texts):
+    if "${" in line and any(INDIRECT.search(text) and SECRET_WORD.search(text) for text in named):
         return ENV_PRINTED  # (`v=GH_TOKEN; echo ${!v}`: R76-2.)
     here: tuple[str, ...] | None = None
     # (As written and unquoted, in lower case: xargs in any case, as the system finds it, `XARGS`.)
@@ -13981,14 +14245,14 @@ def credential_paths(
         before = None if rest else words
         if traced and any(TRACE_UNREDACTED.match(word) for word in words):
             return GIT_TRACE_SHOWN
-        if not rest and env_run(words):
+        if not rest and env_run(words) and not names:
             return ENV_PRINTED
         if not rest:
             continue
         name, given = program_of(rest[0]), list(rest[1:])
         if name == "builtin" and given[:1] in (["cd"], ["pushd"], ["popd"]):
             name, given = given[0], given[1:]  # (`builtin cd ~/.codex`: cd itself.)
-        if prints_environment(name, given):
+        if prints_environment(name, given) and not (names and name in {"env", "printenv"}):
             return ENV_PRINTED
         if name in {"cd", "pushd"}:
             target = next((word for word in given if not word.startswith("-")), "~")
@@ -15248,6 +15512,7 @@ def floor_denial(
         (OWN_PRS, OWN_PRS.set(frozenset(label.lower() for label in prs))),
         (UNVERIFIED_PRS, UNVERIFIED_PRS.set(frozenset(label.lower() for label in unverified))),
         (HOST_ELSEWHERE, HOST_ELSEWHERE.set(elsewhere)),
+        (ONE_WORDS, ONE_WORDS.set(frozenset())),
         (GH_REPO_EARLIER, GH_REPO_EARLIER.set(repo_elsewhere)),
         (OWN_REPOS, OWN_REPOS.set(frozenset(repo.lower() for repo in repos))),
         (FACTS, FACTS.set({name.lower(): found for name, found in (facts or {}).items()})),
@@ -15260,6 +15525,7 @@ def floor_denial(
         if kind == "mcp":
             return mcp_floor(request, servers)
         folder = run_folder(row, request)  # (Where it runs: the Codex lane on 0.1.77 RC1.)
+        ONE_WORDS.set(one_words(command))
         reason = floor_line(command, folder, frozenset(own), request, 0, folders)
         if reason in UNREAD_LINES and not owner_words(command):
             reason = None  # (0.1.77, R6: as a script runs; one that names the owner's: plainly.)

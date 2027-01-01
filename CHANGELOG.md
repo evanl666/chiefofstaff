@@ -102,6 +102,16 @@
   above it nor a dot folder in it; where it isn't known (`cd "$X"`, `cd ..`, `CDPATH` or `HOME` set,
   a link that leads home), or the line may turn a name into another path (`for f in .n*; do cat
   ~/$f; done`), they stay refused.
+- **More everyday lines run where reading them shows they are harmless.** `gh api` given an id that
+  isn't in quotes (`gh api repos/o/r/actions/runs/$id/jobs`) runs where the line shows the id has no
+  space in it, which could make the read a write: a plain word, or what a `-q` filter gives of
+  GitHub's own ids (`id=$(gh run list … -q '.[0].databaseId')`, `for j in $(gh api … --jq
+  '.jobs[].id')`); any other value still has to be in quotes. A variable the line sets again is no
+  longer read there by its first value (`id=1; id="1 -X DELETE"; gh api …/$id` could delete with no
+  card). git's settings given by variables (`GIT_CONFIG_COUNT=1
+  GIT_CONFIG_KEY_0=safe.bareRepository …`) are read as `git -c` reads them, so one that runs a
+  command stays refused. The environment's names run without their values (`env | grep -iE
+  '^openai[A-Z_]*=' | cut -d= -f1`, `[ -n "${!v}" ]`).
 
 ## 0.1.82 (2026-12-31)
 
