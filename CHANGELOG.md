@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.82 (unreleased)
+## 0.1.82 (2026-12-31)
 
 - **Workers can search with a regex again.** A command such as `grep -E "(red|blue).*car" notes.txt`
   or `sed 's/.*x//' names.txt` was refused as reading your saved credentials, with no card: its `.*`
