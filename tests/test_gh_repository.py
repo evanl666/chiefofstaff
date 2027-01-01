@@ -89,6 +89,34 @@ async def test_a_branch_gh_fills_in_is_not_told(tmp_path):
         assert refused and WAITING in refused and len(cards(harness)) == at, name
 
 
+ELSEWHERE = [
+    "'https://ghe.acme.com/api/v3/{}' --hostname github.com",
+    "--hostname github.com 'https://ghe.acme.com/{}'",
+    "'https://api.github.com:443@ghe.acme.com/{}'",
+    "'https://api.github.com@ghe.acme.com/{}'",
+    "'https://ghe.acme.com?x=https://api.github.com/{}'",
+    "--hostname ghe.acme.com 'https://api.github.com/{}'",
+]
+
+
+@pytest.mark.parametrize("where", ELSEWHERE)
+async def test_a_url_on_another_host_is_no_repository_of_the_owners(tmp_path, where):
+    """gh takes an endpoint's own host over `--hostname`."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    github(harness, OWNERS, PULLS)
+    line = "gh api -X PATCH {} -f title=x"
+    for plain in ("repos/me/app/pulls/5", "https://api.github.com:443/repos/me/app/pulls/5"):
+        assert await asked(runtime, worker, line.format(plain)) is None, plain
+    line = line.format(where.format("repos/me/app/pulls/5"))
+    refused = await asked(runtime, worker, line)
+    assert refused and WAITING in refused, refused
+    assert policy.api_reworded(line, info["cwd"]) is None
+    row = {"role": "worker", "slack": 0, "cwd": info["cwd"]}
+    request = SimpleNamespace(kind="shell", full_command_text=line)
+    assert policy.floor_denial(row, request, repos=("me/app",)), "nor one its task created"
+
+
 # gh's repository by the folder's remotes, and what `gh repo set-default` keeps (gh 2.89.0:
 # `gh repo set-default acme/app` in a fork with no remote of it writes
 # `remote.origin.gh-resolved acme/app`; with one, `remote.upstream.gh-resolved base`).

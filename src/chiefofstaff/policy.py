@@ -12178,10 +12178,10 @@ def gh_api_refusal(words: list[str]) -> str | None:
     if method and method.upper() in GH_API_READS:
         return None
     path = api_path(endpoint)
-    # (Another host than GitHub's, `--hostname` or its URL's: no repository there is known.)
-    if not host and (found := API_URL_HOST.match(endpoint)):
-        host = found[1]
-    elsewhere = bool(host) and host.lower() not in GITHUB_HOSTS | GITHUB_API_HOSTS
+    # (Another host than GitHub's, `--hostname` or its URL's, which gh takes over it: no repository
+    # there is known.)
+    hosts = {given.lower() for given in (host, api_url_host(endpoint)) if given}
+    elsewhere = not hosts <= GITHUB_HOSTS | GITHUB_API_HOSTS
     token = HOST_ELSEWHERE.set(HOST_ELSEWHERE.get() or elsewhere)
     try:
         unsaid = api_words_refusal(fields, typed, inputs)
@@ -12218,7 +12218,7 @@ def api_words_refusal(fields: list[str], typed: list[str], inputs: list[str]) ->
 
 # Where `gh api` sends a request: its endpoint, past GitHub's hosts and a query.
 API_HOST = re.compile(r"(?i)^(?:https?://[^/]+(?:/api/v3|/api/uploads)?)?/*")
-API_URL_HOST = re.compile(r"(?i)https?://([^/:]+)")
+API_URL_HOST = re.compile(r"(?i)https?://([^/?#\\]*)")
 GITHUB_API_HOSTS = frozenset({"api.github.com", "uploads.github.com"})
 # GitHub's REST endpoints for ordinary work (what a worker writes at once), by method and path
 # (`{owner}/{repo}` as gh fills it in), with what their fields decide (api_kind_refusal): a
@@ -12458,6 +12458,13 @@ GQL_LEXEMES = re.compile(
 # read whole (a comment may end there for GitHub, and what follows run).
 GQL_OTHER_ENDS = re.compile("[\u2028\u2029\x85\x0b\x0c]")
 MOST_QUERY = 100_000
+
+
+def api_url_host(endpoint: str) -> str:
+    """The host a `gh api` endpoint given as a URL is on ("" for a path), its port aside; with a
+    name before it (`github.com:x@acme.com`), as it is written: no host of GitHub's."""
+    found = API_URL_HOST.match(endpoint)
+    return re.sub(r":\d*\Z", "", found[1]) or "?" if found else ""
 
 
 def api_path(endpoint: str) -> str:
@@ -20714,8 +20721,8 @@ def api_comment(words: list[str], settings: dict[str, str]) -> dict[str, str] | 
     method, endpoint, fields, _, inputs, host = gh_api_options(words)
     if host or (method or "POST").upper() != "POST" or not (method or fields or inputs):
         return None
-    url = API_URL_HOST.match(endpoint)
-    if UNSETTLED.search(endpoint) or (url and url[1].lower() not in GITHUB_API_HOSTS):
+    url = api_url_host(endpoint)
+    if UNSETTLED.search(endpoint) or (url and url.lower() not in GITHUB_API_HOSTS):
         return None
     path = api_path(endpoint)
     for pattern, anchor in COMMENT_POST_PATHS:
