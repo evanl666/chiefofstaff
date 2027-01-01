@@ -1405,9 +1405,10 @@ and the sidebar *Autopilot until 6:00 PM*.
     Chief of Staff was stopped), or after *Cancel*, **Stop**, the end of its run, today's credits
     used, *Pause watching*, your answer on the card, or a message of yours there or to the session
     that drafted it. Any other reply waits on its card, saying why (*Set aside: it says something
-    you didn't say for this conversation*). If Slack may have taken one but never answered, it isn't
-    sent again: its card says it isn't known, for you to look in that conversation, until Slack's
-    search shows that very message (the same thread, the same words, since it began to go out).
+    you didn't say for this conversation*). If Slack may have taken one but never answered (as when
+    its connection closes), it isn't sent again, nor is a reply you sent: its card says it isn't
+    known, for you to look in that conversation, until Slack's search shows that very message (the
+    same thread, the same words, since it began to go out).
 - **Nothing else goes out in your name**: no other Slack message, PR, comment or merge of its own (a
   worker whose turn it continued acts as its mode lets it: it may merge a PR its task needs merged).
   GitHub comments and reviews stay yours. What a turn it continued would send (a reply you handed
@@ -2272,8 +2273,14 @@ once the same instructions reach 45 minutes.
   logs, an artifact deleted, a check run or suite run again too), GraphQL
   (`rerequestCheckSuite`) and MCP server (`actions_run_trigger` and the like); releases in a
   private repository;
+- gh's other commands that only read, by any name its help gives them (`gh pr ls`, `gh cs list`,
+  `gh ext list`, `gh alias list`; since 0.1.83), its licenses and help topics, and `gh models list`
+  or `view` where that is GitHub's own extension: a name an alias or another extension has taken, or
+  one gh doesn't know, waits;
 - `gh api`: reads, and writes of the same kinds (by endpoint, or a GraphQL mutation of those
-  kinds); GitHub's MCP server's tools of the same kinds;
+  kinds); GitHub's MCP server's tools of the same kinds (one of another host than github.com, by its
+  URL or `GITHUB_HOST`, or whose settings Chief of Staff doesn't have, has no repository of yours:
+  its writes wait);
 - its own branches, pushed, forced or deleted as it likes (below), and **a repository its tasks
   created**: its main, its default branch (`gh repo edit --default-branch`), anything pushed there.
   Chief of Staff records the repository a worker's `gh repo create` made, as it records the PRs it
