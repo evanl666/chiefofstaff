@@ -27,8 +27,9 @@ already use (see [Safety and privacy](#safety-and-privacy)).
 npx chiefofstaff --demo   # or, with uv: uvx chiefofstaff@latest --demo
 ```
 
-Without uv, `npx` asks once before fetching it (about 17 MB) into a cache folder of its own. uv then
-keeps the app, and a Python if you have none, in its usual folders (about 200 MB).
+The first time, `npx` asks before it gets the small launcher. Without uv, the launcher then asks
+before fetching it (about 17 MB) into a cache folder of its own; uv keeps the app, and a Python if
+you have none, in its usual folders (about 200 MB).
 
 Your browser opens on Home and a short scenario plays on scripted agents: a request becomes three
 tasks on Copilot, Codex and Claude, one worker tells another what it changed, one asks you a

@@ -195,9 +195,10 @@ INSTALL = """
 <h2 id="demo">1. Try the demo</h2><p>With Node 18+, run:</p>
 <pre><code>npx chiefofstaff --demo</code></pre>
 <p>With <a href="https://docs.astral.sh/uv/getting-started/installation/">uv installed</a>,
-<code>uvx chiefofstaff@latest --demo</code> is the same. Without uv, npx asks once before
-downloading it (about 17 MB) into a cache folder of its own; uv then keeps the app, and a Python
-if you have none, in its usual folders (about 200 MB). Your PATH stays as it is.</p>
+<code>uvx chiefofstaff@latest --demo</code> is the same. The first time, npx asks before
+it gets the small launcher. Without uv, the launcher then asks before downloading it (about 17 MB)
+into a cache folder of its own; uv keeps the app, and a Python if you have none, in its usual
+folders (about 200 MB). Your PATH stays as it is.</p>
 <p>Your browser opens the real app with scripted sessions. No agent sign-in is needed. You can answer
 a decision, inspect a result and see the team. This is a demo, not real model work.</p>
 <h2 id="real-work">2. Install for real work</h2><p>You need <strong>macOS or Linux, Python 3.11+, git, uv or pipx,

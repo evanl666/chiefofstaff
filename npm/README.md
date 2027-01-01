@@ -38,10 +38,11 @@ PRs, and asks before anything risky (pushing to `main`, publishing, deleting som
 
 Chief of Staff is a Python app, [published on PyPI](https://pypi.org/project/chiefofstaff/). This
 npm package is a small launcher with no dependencies: it runs `uvx chiefofstaff@latest` with your
-arguments, so `npx chiefofstaff` always starts the newest release.
+arguments, so `npx chiefofstaff` always starts the newest release. The first time, npx asks before
+it gets this package.
 
 - **uv already installed?** It uses yours.
-- **No uv?** On first run it asks before downloading [uv](https://docs.astral.sh/uv/) 0.14.0
+- **No uv?** On first run it then asks too, before downloading [uv](https://docs.astral.sh/uv/) 0.14.0
   (about 17 MB, from GitHub), checks it against a pinned SHA-256, and keeps it in its own cache
   folder (`~/Library/Caches/chiefofstaff` on macOS, `~/.cache/chiefofstaff` on Linux). Nothing is
   added to your PATH or shell profile. uv brings Python 3.11+ itself if you don't have it.

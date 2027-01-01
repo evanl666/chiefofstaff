@@ -47,7 +47,7 @@ npx chiefofstaff --demo   # 脚本模拟的 agent：不用登录，什么都不�
 npx chiefofstaff          # 正式使用：先登录 Copilot CLI、Codex CLI 或 Claude Code 之一
 ```
 
-装了 uv？`uvx chiefofstaff@latest --demo` 是同一个应用。没有 uv 时，`npx` 会先问你一次，再把 uv（约 17 MB）下载到它自己的缓存文件夹；`pipx run chiefofstaff --demo` 也行。浏览器会自己打开。
+装了 uv？`uvx chiefofstaff@latest --demo` 是同一个应用。第一次运行时，`npx` 会先问你要不要下载启动器；没有 uv 的话，启动器会再问一次，然后把 uv（约 17 MB）下载到它自己的缓存文件夹。`pipx run chiefofstaff --demo` 也行。浏览器会自己打开。
 
 ## 它能做什么
 

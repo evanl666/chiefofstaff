@@ -50,9 +50,10 @@ npx chiefofstaff --demo   # scripted agents: no sign-in, nothing leaves your mac
 npx chiefofstaff          # with Copilot CLI, Codex CLI or Claude Code signed in
 ```
 
-Have uv? `uvx chiefofstaff@latest --demo` is the same app. Without uv, `npx` asks once before
-fetching it (about 17 MB, into a cache folder of its own); `pipx run chiefofstaff --demo` works
-too. The browser opens by itself.
+The first time, `npx` asks before it gets the small launcher; without uv, the launcher then asks
+before fetching it (about 17 MB, into a cache folder of its own). Have uv?
+`uvx chiefofstaff@latest --demo` is the same app; `pipx run chiefofstaff --demo` works too. The
+browser opens by itself.
 
 ## What it does
 
