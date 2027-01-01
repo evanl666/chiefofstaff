@@ -10,7 +10,8 @@
   name. Naming one of those files stays refused wherever it stands, as does a pattern that may reach
   one (`cat ~/.*`, `cd ~ && cat .n*`, `sh -c 'cat ~/.*'`, a Python `glob('~/.*')`). What the check
   doesn't know for a regex is still refused, so some harmless commands are, such as `ls -d .*`,
-  `find . -name '.*'`, a search with an option it doesn't know (`grep -r --include='*.py' '.*' src`,
+  `find . -name '.*'`, `for f in src/*/*`, a search of the whole folder it is in
+  (`grep -rE '(a|b).*' .`) or with an option it doesn't know (`grep -r --include='*.py' '.*' src`,
   `rg -g '*.py' '.*'`), or a regex kept in a variable.
 - **`npx chiefofstaff` starts it too.** With Node 18+, `npx chiefofstaff --demo` or `npx
   chiefofstaff` runs the newest release, as `uvx chiefofstaff@latest` does: through your uv, or,
