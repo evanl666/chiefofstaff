@@ -1535,6 +1535,9 @@ class Delivery:
                 or self.states.handle(session_id) is not session
             ):
                 return
+            if (left := self.going_again(row, sent)) is None:
+                return
+            sent, text = left
             working = row["role"] == WORKER and (
                 row["status"] == "working" or (row["status"] == "waiting" and state.busy)
             )
@@ -1550,6 +1553,40 @@ class Delivery:
         logger.info("A message to %s never showed in its conversation: sent again.", session_id)
         self.publish_range(session_id, first, last)
         self.check_echo_later(session_id, session, sent, later)
+
+    def now_says(self, state: Any, sent: str, fresh: str):
+        """A send kept by its words (their digest) says others now."""
+        for entries in (
+            state.echo_wait, state.echo_ids, state.unseen, state.unread, state.unread_orders,
+        ):  # fmt: skip
+            rekey(entries, sent, fresh)
+
+    def going_again(self, row: dict, sent: str) -> tuple[str, str] | None:
+        """A send about to go again from memory (never shown, or taken back from its agent's
+        queue), as it goes now: its digest and its words, without what Autopilot stored for a
+        worker that doesn't go any more (still_to_send: its run is over, say). None when nothing
+        of it is left to send. Nothing is awaited from here to the send."""
+        state = self.states[row["id"]]
+        first, last, text, attachments, resent = state.echo_wait[sent]
+        ids = state.echo_ids.get(sent) or range(first, last + 1)
+        carried = [m for m in self.store.prompts(row["id"], after=first - 1) if m["id"] in ids]
+        ours = {m["id"]: self.as_given(m) for m in carried if "outbox" in m["meta"]}
+        if row["role"] != WORKER or not ours:
+            return sent, text
+        going = {m["id"] for m in self.runtime.autopilot.still_to_send(row, carried)}
+        if not (taken := [words for message_id, words in ours.items() if message_id not in going]):
+            return sent, text
+        if not going:
+            for entries in (
+                state.echo_wait, state.echo_ids, state.unseen, state.unread, state.unread_orders,
+            ):  # fmt: skip
+                entries.pop(sent, None)
+            return None
+        for words in taken:
+            text = text.replace(words, "", 1).strip()
+        state.echo_wait[sent] = (first, last, text, attachments, resent)
+        self.now_says(state, sent, fresh := digest(text))
+        return fresh, text
 
     async def given_back(self, session_id: str):
         """Its turn failed, to be tried again, and its agent (another agent's adapter, which
@@ -1626,16 +1663,12 @@ class Delivery:
                 logger.warning(
                     "Took back %d messages queued for %s to send one.", taken, session_id
                 )
-            fresh = digest(told)
-            for entries in (
-                state.echo_wait,
-                state.echo_ids,
-                state.unseen,
-                state.unread,
-                state.unread_orders,
-            ):
-                rekey(entries, sent, fresh)
-            state.echo_wait[fresh] = (first, last, told, attachments, 0)
+            state.echo_wait[sent] = (first, last, told, attachments, 0)
+            self.now_says(state, sent, digest(told))
+            row = self.store.session(session_id)
+            if (left := self.going_again(row, digest(told))) is None:
+                return True
+            fresh, told = left
             try:
                 if attachments:
                     await session.send(told, mode="enqueue", attachments=attachments)

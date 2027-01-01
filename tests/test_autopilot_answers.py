@@ -12,7 +12,7 @@ from conftest import Harness, call_tool, owner_framed, settle
 from test_agents_anywhere import codex_log  # noqa: F401  (a fixture)
 
 from chiefofstaff import ingress
-from chiefofstaff.autopilot.answers import SHARED
+from chiefofstaff.autopilot.answers import ENDED_FIRST, NOT_ITS, SHARED
 from chiefofstaff.autopilot.judge import PARKED_ANSWER
 from chiefofstaff.autopilot.logbook import RETURNED
 from chiefofstaff.models import Settings
@@ -1093,6 +1093,38 @@ async def test_stop_while_an_answer_waits_for_a_slot_gives_the_question_back(har
     assert runtime.tasks.get(made["task_id"])["status"] == status
     assert len(harness.session(session).sent) == sent
     assert runtime.autopilot.origins.of(session) is None
+
+
+@pytest.mark.parametrize("how", ["its time passed", "ended", "its project left out"])
+async def test_an_answer_that_waits_goes_only_while_its_run_is_on_in_its_projects(
+    harness, monkeypatch, how
+):
+    """An independent review of 0.1.82 (R-1, R-9), for the answers it gave before follow-ups too:
+    one held for a worker slot went out after its run's end, or with its project left out."""
+    runtime = await harness.connect()
+    made, _, owner = await reported(harness)
+    session, ap = made["session_id"], runtime.autopilot
+    [question] = questions(harness)
+    sent = len(harness.session(session).sent)
+    slot_wanted(runtime, monkeypatch)
+    tick = asyncio.ensure_future(ap.tick())
+    await judge_proposes(harness, answer="sessions_v1", basis=[cite(owner, "Name it sessions_v1")])
+    await asyncio.wait_for(tick, 5)
+    await until(lambda: entries(runtime, "answered"))
+    await settle(runtime)
+    if how == "its project left out":
+        settings = runtime.store.settings().model_copy(update={"autopilot_repos": ["acme/web"]})
+        runtime.store.save_settings(settings)
+    else:
+        ap.book.move_run(ap.run()["id"], "on", until="2026-01-01T00:00:00+00:00")
+    if how == "ended":
+        await ap.tick()
+    monkeypatch.undo()
+    await ap.dispatch()
+    await settle(runtime)
+    assert len(harness.session(session).sent) == sent
+    assert questions(harness) == [question], "the owner's again"
+    assert runtime.snapshot()["autopilot"]["set_aside"][question] in {ENDED_FIRST, NOT_ITS}
 
 
 async def test_the_owner_answering_first_withdraws_its_answer(harness, monkeypatch):

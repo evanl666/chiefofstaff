@@ -7,6 +7,7 @@ Else it is silent, and the owner gets the worker's words as a card."""
 
 import asyncio
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -15,9 +16,10 @@ from followup_situations import GOES_ON, SITUATIONS, Situation
 from judges import DOUBT, SURE, judge
 from test_autopilot_answers import asked, judging, on, said_in_page, until, worker
 
-from chiefofstaff import ingress
+from chiefofstaff import delivery, ingress
 from chiefofstaff.autopilot import answers as answering
 from chiefofstaff.autopilot import followups, risky, steps
+from chiefofstaff.autopilot.answers import ENDED_FIRST
 from chiefofstaff.autopilot.downgrade import prepare_downgrade
 from chiefofstaff.autopilot.judge import PARKED_ANSWER
 from chiefofstaff.models import Settings
@@ -909,7 +911,8 @@ async def test_a_held_follow_up_never_goes_once_its_run_is_over(harness, monkeyp
     await ap.tick()
     await settle(runtime)
     assert autopilots(harness, made["session_id"]) == []
-    assert ap.book.item(item["id"])["state"] == "withdrawn" and ap.run() is None
+    found = ap.book.item(item["id"])
+    assert (found["state"], found["outcome"]) == ("withdrawn", ENDED_FIRST) and ap.run() is None
     assert ap.book.runs(1)[0]["state"] == "ended"
 
 
@@ -956,6 +959,10 @@ async def moved_on(runtime, made, how):
         runtime.store.follow("slack:C0DEPLOYS:1700000000.000100", session)
     elif how == "stopped":
         await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    elif how == "turned on again since":  # (By an earlier version, which took none back.)
+        run = runtime.autopilot.run()
+        runtime.autopilot.book.move_run(run["id"], "on", state="ended", ended_by="you")
+        await on(runtime)
     elif how == "its run ended":
         past(runtime)
         await runtime.autopilot.tick()
@@ -1004,7 +1011,7 @@ async def stored(harness, monkeypatch, question: bool = False):
 
 
 HELD_BY_A_SLOT = ["stopped", "its run ended", "its run's time passed", "opened in a terminal",
-                  "its project left out"]  # fmt: skip
+                  "its project left out", "turned on again since"]  # fmt: skip
 
 
 @pytest.mark.parametrize("how", HELD_BY_A_SLOT)
@@ -1016,6 +1023,9 @@ async def test_a_follow_up_stored_and_not_sent_yet_is_read_again_as_it_is_sent(
     runtime, made, full = await stored(harness, monkeypatch)
     session = made["session_id"]
     await moved_on(runtime, made, how)
+    if how in {"stopped", "its run ended"}:
+        assert not runtime.delivery.has_unsent(session), "at once, not once a slot is free"
+        assert harness.store.session(session)["status"] == "idle"
     full["is"] = False
     await runtime.workers.pump()
     await settle(runtime)
@@ -1029,6 +1039,27 @@ async def test_a_follow_up_stored_and_not_sent_yet_is_read_again_as_it_is_sent(
     assert "What's left?" in sent[-1] and risky.STOP_FIRST not in sent[-1]
     [withdrawn] = [e for e in entries(runtime, "withdrawn") if e["task_id"] == made["task_id"]]
     assert withdrawn["why"]["reason"]
+
+
+@pytest.mark.parametrize("how", ["the owner wrote", "it asks", "its task is over"])
+async def test_why_a_held_follow_up_didnt_go_is_what_happened(harness, monkeypatch, how):
+    """Each is read by itself as it goes, whatever else would hold it back too: the record says
+    which."""
+    runtime, made, item = await queued(harness, monkeypatch)
+    session, task = made["session_id"], made["task_id"]
+    if how == "the owner wrote":  # (Stored by another road than the page's, which takes it back.)
+        runtime.add_message(session, "owner", "Leave it to me.", {"ingress": ingress.PAGE})
+        why = followups.THEIRS
+    elif how == "it asks":
+        runtime.asks.record_question(session, "Which region?", task, why="It needs one.")
+        why = followups.ASKING
+    else:
+        harness.store.execute("UPDATE tasks SET status='done' WHERE id=?", (task,))
+        why = followups.GONE
+    monkeypatch.undo()
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert runtime.autopilot.book.item(item["id"])["outcome"] == why
 
 
 async def test_a_follow_up_stored_goes_once_a_slot_is_free(harness, monkeypatch):
@@ -1179,3 +1210,42 @@ async def test_a_step_the_owner_ruled_out_meanwhile_isnt_given(harness, monkeypa
     await runtime.autopilot.dispatch()
     await settle(runtime)
     assert autopilots(harness, made["session_id"]) == []
+
+
+@pytest.mark.parametrize("how", ["nothing changed", "its run ended", "its run's time passed",
+                                 "opened in a terminal"])  # fmt: skip
+async def test_a_follow_up_lost_on_its_way_is_read_again_before_it_goes_again(
+    harness, monkeypatch, how
+):
+    """R-16: a message sent into a worker's turn that its agent never showed is sent again from
+    memory a while later (bug E14), past the last check: the answer to a question that only asks
+    to go on too, after its run's end."""
+    monkeypatch.setattr(delivery, "ECHO_CHECK", 0.03)
+    runtime, made = await started(harness)
+    session = made["session_id"]
+    harness.client.capabilities = replace(harness.client.capabilities, echoes=True)
+    fake = harness.session(session)
+    fake.emit("user.message", content=fake.raw_sent[-1])
+    fake.emit("assistant.turn_start")
+    await call_tool(runtime, "report", session, status="question", task_id=made["task_id"],
+                    summary=ASKS_ON)  # fmt: skip
+    await routers_turn_over(harness)
+
+    async def nothing():
+        return []
+
+    fake.get_events = nothing  # (Its conversation never shows what it is sent now.)
+    async with judge(harness, **MAY):
+        await runtime.autopilot.check_questions()
+        await asyncio.sleep(0)
+    assert len(autopilots(harness, session)) == 1, "answered, in its turn"
+    await moved_on(runtime, made, how)
+    for _ in range(60):
+        await asyncio.sleep(0.01)
+        if len(autopilots(harness, session)) > 1:
+            break
+    await settle(runtime)
+    assert (len(autopilots(harness, session)) > 1) == (how == "nothing changed")
+    if how != "nothing changed":
+        assert entries(runtime, "withdrawn")
+        assert not runtime.states[session].echo_wait, "nor looked for again"
