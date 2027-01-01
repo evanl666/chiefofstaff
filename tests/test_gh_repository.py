@@ -139,6 +139,26 @@ def test_the_last_choice_counts_and_a_rewritten_url_is_what_git_makes_of_it(tmp_
     assert policy.folder_repo(str(folder)) == "acme/app"
 
 
+@pytest.mark.parametrize(
+    ("resolved", "covered"),
+    [({}, True), ({"origin": "base"}, True), ({"origin": "acme/web"}, False),
+     ({"fork": "base"}, False), ({"fork": "acme/app"}, True)],
+)  # fmt: skip
+async def test_gh_variable_works_on_the_first_remote_whatever_was_chosen(
+    tmp_path, resolved, covered
+):
+    """gh 2.89.0, run against a stand-in of GitHub: `gh variable set` takes no notice of `gh repo
+    set-default`, which every other command here follows. Where the two differ, neither is told."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await allowed(harness, runtime, worker, "gh variable set A --body b -R acme/app")
+    git(info["cwd"], "config", "remote.fork.url", FORK)
+    for name, value in resolved.items():
+        git(info["cwd"], "config", f"remote.{name}.gh-resolved", value)
+    assert (await asked(runtime, worker, "gh variable set B --body b") is None) is covered
+    assert await asked(runtime, worker, "gh variable set B --body b -R acme/app") is None
+
+
 @pytest.mark.parametrize("yolo", [True, False], ids=["acts on its own", "asks first"])
 async def test_a_forks_parent_chosen_as_ghs_repository_keeps_its_cards(tmp_path, yolo):
     """In a fork of the owner's whose gh works on its parent, acme/app, by set-default."""

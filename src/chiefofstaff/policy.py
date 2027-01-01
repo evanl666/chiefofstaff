@@ -12629,12 +12629,18 @@ def api_task_said(method: str, said: str) -> str:
 
 def gh_task_scopes(group: str, command: str, words: list[str]) -> frozenset[tuple[str, str]]:
     """What "Allow for this task" covers of a gh command (TASK_COMMANDS) by its words: none where
-    they aren't read for certain."""
+    they aren't read for certain, nor where the folder's repository isn't the same with and without
+    `gh repo set-default`'s choice: `gh variable` works on the first remote whatever that says (gh
+    2.89, run to see), the others on the one chosen."""
     kind, table = TASK_COMMANDS.get((group, command), ("", {}))
     flags = gh_flags(words, table) if kind else None
     if flags is None or not flags.certain or not GH_PLAIN.get():
         return frozenset()
-    repo = gh_where(next(iter(flags.values.get("--repo", [])[-1:]), ""))
+    given = next(iter(flags.values.get("--repo", [])[-1:]), "")
+    repo = gh_where(given)
+    if repo and not given:
+        seen = remotes_of(GH_HERE.get() or "")
+        repo = repo if seen is not None and seen.gh_repo(chosen=False) == repo else ""
     return task_scopes(kind, [repo])
 
 
@@ -19859,22 +19865,22 @@ class Remotes:
         else origin."""
         return (self.branch_remotes | {self.pushdefault or "origin"}) if self.urls else set()
 
-    def gh_repo(self) -> str:
+    def gh_repo(self, chosen: bool = True) -> str:
         """The repository gh works on of these remotes ("owner/repo", lowercase), "" when not
         known: what `gh repo set-default` chose, which it keeps with a remote (`gh-resolved`):
         "base" for that remote's own repository, or the name of another (a fork's parent, where
         no remote is it; 0.1.83: that one was read as no choice, and a fork's origin taken); else
-        the first of its remotes, by GH_REMOTES, or the one there is."""
-        chosen = [name for name, value in self.resolved.items() if value]
-        if any("." in name for name in chosen):
+        the first of its remotes, by GH_REMOTES, or the one there is (not `chosen`: that alone)."""
+        resolved = {name: value for name, value in self.resolved.items() if value and chosen}
+        if any("." in name for name in resolved):
             return ""  # (gh reads such a remote's name to its first dot.)
-        names = [name for name in chosen if name in self.urls] or list(self.urls)
+        names = [name for name in resolved if name in self.urls] or list(self.urls)
         rank = min((GH_REMOTES.get(name.lower(), len(GH_REMOTES)) for name in names), default=0)
         first = [n for n in names if GH_REMOTES.get(n.lower(), len(GH_REMOTES)) == rank]
         if len(first) != 1:
             return ""
         repo = remote_repo(rewritten(self.urls[first[0]][0], self.insteadof))
-        value = self.resolved.get(first[0], "")
+        value = resolved.get(first[0], "")
         if value in {"", "base"}:
             return repo
         named = REPO_NAMED.fullmatch(value)  # (On the host its remote is of.)
