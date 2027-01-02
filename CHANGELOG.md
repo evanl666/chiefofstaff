@@ -18,12 +18,14 @@
 - **A report opens the whole card large**, in the middle of the page, as well as in its place. Esc,
   ✕ or a click beside it closes it, and what you were writing stays on the card. An opened line in
   the Router's chat no longer says the same words twice.
-- **While Autopilot is on, it tells a worker that stopped early to go on**, as you would, and may
-  add steps you usually give (run the tests, open a PR). Where the next step may delete, spend,
-  contact people or reach production, it says nothing and the worker waits for you; it may miss one.
+- **While Autopilot is on, it tells a worker that stopped early to go on** when it only asks
+  whether to continue (*Yes, write two.md* or *Stop here*) or has gone quiet, and may add steps you
+  usually give (run the tests, open a PR). Anything its task doesn't say, a real choice, or a step
+  that may delete, spend, contact people or reach production waits for you; it may miss one.
 - **While Autopilot is on, it replies on Slack for you** to a DM, a mention or a thread you gave it:
   only a greeting, thanks, that you'll get back to them, or your own words from that conversation.
-  It goes out after two minutes, ends with 🤖, and its card has *Cancel*.
+  It goes out after two minutes, ends with 🤖, and its card has *Cancel*. Anything you write to the
+  Router meanwhile takes it back.
 - **What Autopilot had ready never goes out after *Stop*.** An answer that waited for a worker to be
   free could. Its record now says what it took back and why.
 - **Autopilot's *Only these…* works.** With a list of repositories it acted for no worker at all;
