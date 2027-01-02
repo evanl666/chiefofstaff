@@ -1107,10 +1107,26 @@ ACROSS = re.compile(
 STRETCH_STOPS = re.compile(r"[\\'\"]|[" + re.escape(SEPARATORS) + "]+")
 
 
-@functools.lru_cache(maxsize=16)
 def text_words(text: str) -> tuple[str, ...]:
-    """shell_words' words of a text, kept, each function's head parted from its body
-    (function_heads)."""
+    """shell_words' words of a text, kept (words_kept)."""
+    words = words_kept(text)
+    if isinstance(words, Exception):
+        raise type(words)(*words.args)
+    return words
+
+
+@functools.lru_cache(maxsize=16)
+def words_kept(text: str) -> tuple[str, ...] | ValueError | TooComplexError:
+    """A text's words, each function's head parted from its body (function_heads), or why it can't
+    be read, kept too: each reader of a line asks, and each read one too complex in full again
+    (0.1.83: five times over, as what such a line names is read)."""
+    try:
+        return words_parted(text)
+    except (ValueError, TooComplexError) as exc:
+        return exc.with_traceback(None)
+
+
+def words_parted(text: str) -> tuple[str, ...]:
     words = words_of(text)
     if "((" in text and REDIRECTS.search(text):
         words = arithmetic_read(words)
@@ -1284,7 +1300,41 @@ def trimmed(stretch: str) -> str:
 @functools.lru_cache(maxsize=64)
 def stretch_words(stretch: str) -> tuple[str, ...]:
     """A long stretch's words (see text_words), kept."""
-    return tuple(words_read(stretch))
+    words = words_ended(stretch)
+    if words is None:
+        words = tuple(words_read(stretch))
+    kept = stretches_kept()
+    if len(kept) >= 4:
+        kept.clear()
+    kept[stretch] = words
+    return words
+
+
+@functools.lru_cache(maxsize=1)
+def stretches_kept() -> dict[str, tuple[str, ...]]:
+    """The long stretches read last, and their words (words_ended)."""
+    return {}
+
+
+MOST_BEFORE = 256
+
+
+def words_ended(stretch: str) -> tuple[str, ...] | None:
+    """The words of a long stretch that is the end of one read before, past a few words of it, as
+    what `echo` prints is where `eval "$(echo …)"` runs it: that one's last. None for another."""
+    for text, words in list(stretches_kept().items()):
+        before = len(text) - len(stretch)
+        if (
+            0 < before <= MOST_BEFORE
+            and text[before - 1] in " \t\r"
+            and text[before - 2 : before - 1] != "\\"
+            and text.endswith(stretch)
+        ):
+            try:
+                return words[len(words_read(text[:before])) :]
+            except ValueError:  # (In a quote there.)
+                continue
+    return None
 
 
 def words_read(text: str) -> list[str]:
@@ -16941,13 +16991,13 @@ def matches_credential(parts: Sequence[str], dots: bool) -> bool:
     if parts and parts[-1].startswith(".") and matches_one(CREDENTIAL_FILES, parts[-1]):
         return True
     *above, folder, last = ["", "", *parts]
-    if matches_one(("hosts.yml", "hosts.yaml"), last) and folder and matched("gh", folder):
+    if folder and matched("gh", folder) and matches_one(("hosts.yml", "hosts.yaml"), last):
         # (`gh/*`, `*/*` and `$D/*/*` may be in .config; `src/*/*` isn't.)
         over = above[-1] if GLOB_MARKS.search(folder) else ""
         if dots or not over or set("${%~") & set(over) or matched(".config", over):
             return True
     return bool(folder) and any(
-        matches_one((name,), last) and matched(place, folder) for place, name in SIGN_IN_FILES
+        matched(place, folder) and matches_one((name,), last) for place, name in SIGN_IN_FILES
     )
 
 
@@ -22308,6 +22358,7 @@ HELD_FIRST = re.compile(
     re.IGNORECASE,
 )  # fmt: skip
 ENTERS = tuple(name + end for name in sorted(ENTERERS) for end in " ;")
+FOLDERS_ENTERED = re.compile(r"cd|pushd|popd", re.IGNORECASE)
 # Base64 (a line of it, or several of one text) and hex (in groups, or over lines), of any length:
 # read only in a line that decodes (DECODERS), so that no ordinary word is taken for either.
 ENCODED = re.compile(r"[A-Za-z0-9+/_-]{2,}+={1,2}|[A-Za-z0-9+/_-]{4,}+")
@@ -22459,18 +22510,27 @@ def named_commands(text: str) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
     in a comment, without it too. Only those that may reach a credential (KEY_HINT), and, past a
     `cd`, each."""
     found: dict[str, list[tuple[tuple[str, ...], tuple[str, ...]]]] = {}
+    reaching: dict[str, bool] = {}  # (What each part is, asked once: a line may say one again.)
     commands: list[tuple[tuple[str, ...], tuple[str, ...]]] = []
-    entered = False
+    entered, again = False, ""
     text = CALLS.sub(" ", text.replace("\\\n", "").translate(NAMED_QUOTES))
     for part in NAMED_PARTS.split(text):
+        if part == again:
+            continue  # (It says no more: it enters no folder, and has no braces to count.)
         if part == APART_MARK:
             commands += [LEFT_FOLDER] * entered
-            entered = False
+            entered, again = False, ""
             continue
-        reaches = not part.isascii() or (may_name(part, KEY_WORDS) and KEY_HINT.search(part))
+        if (reaches := reaching.get(part)) is None:
+            reaches = not part.isascii() or (
+                may_name(part, KEY_WORDS) and KEY_HINT.search(part) is not None
+            )
+            reaching[part] = reaches
         if not entered and not reaches:
             continue
-        entered = entered or ENTERING.search(part) is not None
+        enters = ENTERING.search(part) is not None
+        entered = entered or enters
+        again = "" if enters or "{" in part else part
         if (read := found.get(part)) is None:
             read = []
             for form in dict.fromkeys((part, NAMED_REDIRECTION.sub(" ", part))):
@@ -22532,6 +22592,10 @@ def held_stretches(texts: Iterable[str]) -> tuple[list[str], bool]:
             if (entered, part) in done:
                 continue
             done.add((entered, part))
+            # (Past MOST_NAMED, only what may name a token counts, and each folder entered.)
+            idle = more and part.isascii() and not KEY_NAMED.search(entered + part)
+            if idle and not FOLDERS_ENTERED.search(part):
+                continue
             places = list(HELD_TOOLS.finditer(part)) if may_name(part, HELD_NAMES) else []
             head = part
             if len(part) > PLACE_READ:
@@ -22696,7 +22760,7 @@ def unread_held(command: str, check: Callable[[str], str | None], cwd: str = "")
     stretches, more = held_stretches(theirs)
     if stopped and not long:  # (Its texts are its commands, apart; one's value may be marked.)
         marked = any("${\x02}" in text for text in texts)
-        whole = held_stretches([command])[0]
+        whole = held_stretches([command])[0] if theirs != [command] else []
         stretches += [line for line in whole if marked or line.startswith(ENTERS)]
     held: list[str] = []
     for stretch in dict.fromkeys([*plain[: 2 * MOST_NAMED], *stretches]):
