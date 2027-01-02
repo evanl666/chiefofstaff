@@ -193,9 +193,9 @@ to get one.
 
 A finished result is a card under *Needs you*, marked *New* until you open it.
 
-- **View report** opens it whole, with its receipts.
-- **Show report** opens the report on its card, and the whole card large in the middle of the page:
-  click beside it or press Esc to close that; the card stays open.
+- **View report** (or **Show report**) opens the report on its card, with its receipts, and the
+  whole card large in the middle of the page. Click beside it or press Esc to close that one; the
+  card stays open, with what you were writing in it.
 - **Accept** finishes the task. **Request changes** sends it back with what to change. **Follow
   up** asks more: its worker reports the whole result again, updated, replacing the one before.
 - Click the changes (*+12 −3 in 2 files*) to read the diff; click a line to comment, and *Send to

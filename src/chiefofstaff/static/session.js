@@ -15,7 +15,7 @@ import { openSettings } from "./settings.js";
 import { imagesOf, missingOf, readingOf, setImages, showImagesOf, showLength } from "./composer.js";
 import { duck } from "./mascot.js";
 import { offlineCandidate, openShare, sharedEntry, showCard } from "./share.js";
-import { avatar, labelOf, peerOf, peerLine, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
+import { avatar, labelOf, peerNames, peerOf, showTeam, TEAM, teamOfPeers, teamOfWorker, waitingWords } from "./team.js";
 import { loadPeers, peersChanged, renderWorkerMap } from "./workermap.js";
 import { leaveTeamPage, teamComposer } from "./teampage.js";
 import { bare, boxOf, editBox, imagesOfSend, lookUp, renderItems, reread, retryUnsaved, seen, showItemsWith, unsaved } from "./box.js";
@@ -1014,8 +1014,9 @@ function card({ label, body, className = "", status, task = "", time, open, shar
 }
 // One line in the Home chat: a mark, what happened, a link to where it is; with `body` (or
 // `content`, drawn already), it opens in place to read it all. `said`: how what it opens to
-// starts, after `text`: gone from the line while that is open, never the same words twice.
-function eventLine({ mark = "·", kind = "", text, said = "", time, view = null, viewText = "View", body = "", content = null, share = null }) {
+// starts, after `text`: gone from the line while that is open, never the same words twice (a
+// note to the owner, its own words all there is: "Note").
+function eventLine({ mark = "·", kind = "", text = "", said = "", time, view = null, viewText = "View", body = "", content = null, share = null }) {
   const parts = [
     el("span", { class: "mark", text: mark }),
     el("span", { class: "what", text: `${text}${said}`, title: `${text}${said}` }),
@@ -1032,7 +1033,7 @@ function eventLine({ mark = "·", kind = "", text, said = "", time, view = null,
     content.hidden = !content.hidden;
     node.classList.toggle("open", !content.hidden);
     toggle.setAttribute("aria-expanded", String(!content.hidden));
-    if (said) parts[1].textContent = content.hidden ? `${text}${said}` : text;
+    if (said) parts[1].textContent = content.hidden ? `${text}${said}` : text || "Note";
   } }, parts[0], parts[1]);
   node.append(el("div", { class: "row" }, toggle, ...parts.slice(2)), content);
   return node;
@@ -1128,7 +1129,7 @@ function homeEntry(message) {
       // What workers that work together told each other: the Router's copy, in a line by their
       // short names (a run of them folds: see foldInto).
       const peer = peerOf(message);
-      return eventLine({ mark: "↔", kind: "repeats", text: peerLine(peer), time, body: peer.text, view: () => openThread(peer.to), viewText: "Open" });
+      return eventLine({ mark: "↔", text: peerNames(peer), said: `: ${firstLine(peer.text)}`, time, body: peer.text, view: () => openThread(peer.to), viewText: "Open" });
     }
     case "watchdog": {
       const verdict = { stuck: "looks stuck", looping: "looks like it is looping", off_track: "looks off track" }[meta.verdict];
@@ -1142,7 +1143,7 @@ function homeEntry(message) {
       // run where nothing came up: one quiet line).
       if (meta.autopilot_summary?.quiet) return eventLine({ text: meta.autopilot_summary.said, time });
       if (meta.digest || meta.autopilot_summary || meta.watch) return null;
-      return eventLine({ mark: meta.needs_action || meta.urgent ? "!" : "·", kind: meta.needs_action || meta.urgent ? "waiting repeats" : "repeats", text: firstLine(text), time, body: text.includes("\n") || text.length > 140 ? text : "" });
+      return eventLine({ mark: meta.needs_action || meta.urgent ? "!" : "·", kind: meta.needs_action || meta.urgent ? "waiting" : "", said: firstLine(text), time, body: text.includes("\n") || text.length > 140 ? text : "" });
     case "draft": {
       const node = eventLine({ mark: "✎", text: meta.label || "Draft", said: `: ${firstLine(text)}`, time, body: text });
       node.classList.add("draft-record");

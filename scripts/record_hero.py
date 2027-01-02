@@ -250,6 +250,7 @@ async def walk_through(w: Walk, out: Path, frames_dir: Path):
     for _ in range(3):
         # (A result that comes in meanwhile redraws Needs you under the click: again.)
         await w.click(fix.get_by_text("View report"), 0.5, 0.5, 600)
+        await page.keyboard.press("Escape")  # (Large over the page too: closed.)
         with contextlib.suppress(PlaywrightTimeout):
             await receipts.get_by_text("✓ Verified").wait_for(timeout=4000)
             break

@@ -889,16 +889,22 @@ button.setup-action.compact { min-height: 24px; padding: 2px 10px; font-size: va
 .card-dialog > .close { position: absolute; z-index: 2; top: 12px; right: 12px; border-radius: 50%; background: var(--card); font-size: var(--body); }
 .card-dialog > .close:not(:disabled):hover { background: var(--hover); color: var(--text); opacity: 1; }
 .card-dialog > .items { max-height: min(88vh, 1100px); overflow-y: auto; overscroll-behavior: contain; outline: none; }
-.card-dialog .card.task { display: block; padding: 22px 32px 24px 24px; border: 0; border-radius: 0; background: none; box-shadow: none; cursor: auto; }
+.card-dialog .card.task { display: block; padding: 22px 32px 0 24px; border: 0; border-radius: 0; background: none; box-shadow: none; cursor: auto; }
 .card-dialog .card.task > .head { flex-wrap: wrap; row-gap: 0; padding-right: 28px; }
 .card-dialog .card.task > .head .title { flex: 1 1 calc(100% - 24px); font-size: var(--title); text-align: left; cursor: default; }
 .card-dialog .card.task > .head .title:hover { color: inherit; opacity: 1; }
 .card-dialog .card.task > .head .meta { margin-left: 16px; }
-.card-dialog .card.task .chips .expand, .card-dialog .card.task .head .fold { display: none; }
+.card-dialog .card.task .chips .expand, .card-dialog .card.task .head .fold, .card-dialog .card.task .view-report { display: none; }
 .card-dialog .card.task .report { margin-top: 12px; padding-top: 14px; }
 .card-dialog .card.task .report > .body { max-height: none; padding: 0; border: 0; background: none; overflow: visible; outline: none; line-height: 1.6; }
-.card-dialog .card.task > .actions:not(.inline) { margin: 14px 0 0 12px; }
-@media (max-width: 560px) { .card-dialog .card.task { padding: 18px 16px 18px 12px; } }
+.card-dialog .card.task > .actions:not(.inline) { position: sticky; z-index: 1; bottom: 0; margin: 14px 0 0; padding: 12px 0 14px 12px; border-top: 1px solid var(--line); background: var(--card); }
+.card-dialog .card.task > .actions textarea { min-height: 96px; }
+@media (max-width: 560px) {
+  .card-dialog > .items { margin-top: 44px; max-height: calc(88vh - 44px); }
+  .card-dialog .card.task { padding: 0 16px 0 12px; }
+  .card-dialog .card.task > .head { padding-right: 0; }
+  .card-dialog .card.task > .head .meta { max-width: none; flex: 1; }
+}
 #file-dialog { width: min(900px, calc(100vw - 32px)); }
 #file-dialog .file-head {
   display: flex;
@@ -1467,8 +1473,8 @@ ul.memory button.link { flex: none; padding: 0 4px; font-size: var(--small); }
 .event.opens .line:hover .what { color: var(--text); }
 .event.opens.open .what { white-space: normal; }
 /* A sent item's line stays one line, opened too: what it cuts short is in what it opens to (a
-   Pull requests note's too: it opens to the whole note; and a line that only repeats its start). */
-.event.opens.open:is(.sent, .settings-note, .repeats) .what { white-space: nowrap; }
+   Pull requests note's too: it opens to the whole note). */
+.event.opens.open:is(.sent, .settings-note) .what { white-space: nowrap; }
 /* A note alone its line shows whole: nothing to open, and it reads as any other line. */
 .event.opens.sent .line:disabled { opacity: 1; }
 .event.opens.sent .line:disabled .what { color: var(--soft); }
@@ -2592,6 +2598,7 @@ dialog .row label.hours:not(.grow) { width: auto; flex: none; }
 .card.task .head .meta .marker { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .card.task .head .meta .when { flex: none; white-space: pre; }
 .card.task.row:not(.unfolded) > :not(.head, .row-line, .row-foot, .asked, .actions, .autopilot-why), .card.task.row:not(.unfolded) > .head > .fold { display: none; }
+.autopilot-sending .nowrap { white-space: nowrap; }
 /* Why Autopilot left it for the owner, on its row too (RC8 live HOME-ASIDE-REASON: Accept showed,
    its reason only once shown whole): one line, cut to fit, whole in its tip and once shown. */
 .card.task.row:not(.unfolded) > .autopilot-why { margin: 4px 0 0 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

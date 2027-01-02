@@ -15,8 +15,9 @@
   you don't have it.
 - **Your own PR's title and description need no card** in your own repository, also for one its task
   didn't open. Its base, reviewers and labels still ask there, as does anything on another person's.
-- **Show report opens the whole card large**, in the middle of the page; Esc, ✕ or a click beside it
-  closes it. An opened line in the Router's chat no longer says its report twice.
+- **A report opens the whole card large**, in the middle of the page, as well as in its place. Esc,
+  ✕ or a click beside it closes it, and what you were writing stays on the card. An opened line in
+  the Router's chat no longer says the same words twice.
 - **While Autopilot is on, it tells a worker that stopped early to go on**, as you would, and may
   add steps you usually give (run the tests, open a PR). Where the next step may delete, spend,
   contact people or reach production, it says nothing and the worker waits for you; it may miss one.
@@ -43,9 +44,9 @@
 - **Cards and refusals say more.** A refusal names the part it is for, such as the pattern `.*`, and
   how to write it. A card names what runs its command as root, such as doas, and says that `ſudo`,
   with a long s, is read as sudo.
-- **What Autopilot did reads better on a phone.** In *While you were away* each row fits one line at
-  390 px, and a command shows as code; Autopilot's lines in a worker's chat wrap instead of being
-  cut.
+- **What Autopilot did reads better on a phone.** In *While you were away* a row's button stays
+  beside its words, and a command shows as code; Autopilot's lines in a worker's chat wrap instead
+  of being cut.
 - **Changed files in your folder are matched to when a command ran**, not to when Chief of Staff
   heard of it. On a busy machine a file a command wrote could be left out of the task's changes.
 - **Smaller fixes.** *Share…* gives a report the same time in a worker's chat and on Home. Asking

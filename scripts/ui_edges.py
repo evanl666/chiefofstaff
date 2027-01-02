@@ -210,6 +210,13 @@ OVERFLOWS = """root => [root, ...root.querySelectorAll("*")].filter((node) => {
 }).map((node) => `${node.className || node.tagName}: ${node.scrollWidth}/${node.clientWidth}`)"""
 
 
+async def shut_large(page):
+    """The whole card that a report opens large over the page: closed, the card's stays open."""
+    await expect(page.locator(".card-dialog")).to_be_visible()
+    await page.keyboard.press("Escape")
+    await expect(page.locator(".card-dialog")).to_have_count(0)
+
+
 async def unfold(card):
     """A row shows its whole card: a click on its title (its second line may hold links)."""
     classes = (await card.get_attribute("class")).split()
@@ -827,6 +834,7 @@ async def this_round(runtime, browser, failures: list[str]):
         "ranking-model#71 · ✓ CI · approved"
     )
     await card.get_by_role("button", name="View report").click()
+    await shut_large(card.page)
     await expect(card.locator(".chips .receipt.pr")).to_have_text(
         "ranking-model#71 · ✓ CI · approved"
     )
@@ -1667,6 +1675,7 @@ async def round_four(runtime, browser, failures: list[str]):
     # Folded, its row has its PR (what it delivered); shown whole, its receipts.
     await expect(review.locator(".row-foot .receipt.pr .pr-state")).to_have_text(" · ✓ CI")
     await review.get_by_role("button", name="View report").click()
+    await shut_large(review.page)
     await expect(review).to_have_class(re.compile(r"\bunfolded\b"))
     await expect(review.locator(".receipt.pr .pr-state")).to_have_text(" · ✓ CI")
     await expect(review.locator(".receipt.changes")).to_have_text("+40 −12 in 3 files")
@@ -2262,10 +2271,7 @@ async def round_six(runtime, browser, failures: list[str]):
     await expect(reported.get_by_role("button", name="Accept")).to_be_visible()
     await expect(reported.get_by_role("button", name="Request changes")).to_be_visible()
     await reported.get_by_role("button", name="Show report").click()
-    # It opens large over the page too: closed, the card's stays open.
-    await expect(page.locator(".card-dialog")).to_be_visible()
-    await page.keyboard.press("Escape")
-    await expect(page.locator(".card-dialog")).to_have_count(0)
+    await shut_large(page)
     await expect(reported.locator(".report .tests-elsewhere")).to_have_text(
         "Ran tests in source-v0.1.26 · 592 passed"
     )
@@ -4146,6 +4152,7 @@ async def round_eleven(runtime, browser, failures: list[str]):
     tuned = card("E34 tune the cache size")
     await expect(tuned.locator(".row-line .latest")).to_have_text("Cache at 96 MB: p99 -30%.")
     await tuned.get_by_role("button", name="View report").click()
+    await shut_large(tuned.page)
     fold = tuned.locator(".report details.earlier-reports")
     await expect(tuned.locator(".report > .body")).to_contain_text("96 MB")
     await expect(fold.locator("summary")).to_have_text("Earlier reports (2)")
@@ -16453,6 +16460,7 @@ async def round_receipts_honest(runtime, browser, failures: list[str]):
             card = page.locator("#needs .card.task", has_text=title)
             await expect(card).to_have_count(1, timeout=15000)
             await card.get_by_role("button", name="View report").click()
+            await shut_large(card.page)
             cards[title] = card
         fixed = cards["Fix the calc rounding"].locator(".chips .receipt", has_text="tests")
         await expect(fixed).to_have_text("✗→✓ tests")
@@ -16595,6 +16603,7 @@ async def round_ci_not_run(runtime, browser, failures: list[str]):
         await expect(card).to_have_count(1, timeout=15000)
         await expect(card.locator(".head .meta")).to_contain_text("Awaiting acceptance")
         await card.get_by_role("button", name="View report").click()
+        await shut_large(card.page)
         await expect(card.locator(".receipt-note")).to_have_text(line)
         await expect(card.locator(".flag")).to_have_count(0)
         await expect(card.locator(".chips .receipt.pr")).to_have_text("app#15 · Phone app")
@@ -16827,6 +16836,7 @@ async def round_long_report(runtime, browser, failures: list[str]):
         card = page.locator("#needs .card.task", has_text="Plan the agents launch")
         await expect(card).to_have_count(1, timeout=15000)
         await card.get_by_role("button", name="View report").click()
+        await shut_large(card.page)
         report = card.locator(":scope > .report > .body")
         await expect(report).to_contain_text("End of the launch plan.")
         accept = card.get_by_role("button", name="Accept")
@@ -16892,6 +16902,7 @@ async def round_long_report(runtime, browser, failures: list[str]):
     await page.goto(f"{BASE}/#token={TOKEN}")
     card = page.locator("#needs .card.task", has_text="Plan the agents launch")
     await card.get_by_role("button", name="View report").click()
+    await shut_large(card.page)
     await card.get_by_role("button", name="Accept").click()
     await expect(card).to_have_count(0, timeout=5000)
     assert runtime.tasks.get(task["id"])["status"] == "done"
@@ -18704,6 +18715,7 @@ async def round_payload(runtime, browser, failures: list[str]):
             break
         await page.wait_for_timeout(100)
     await shown.get_by_role("button", name="View report").click()
+    await shut_large(shown.page)
     await expect(shown).to_have_class(re.compile(r"\bexpanded\b"))
     earlier_fold = shown.locator(".report details.earlier-reports")
     await expect(earlier_fold.locator("summary")).to_have_text("Earlier reports (1)")
@@ -21008,6 +21020,7 @@ async def round_report_open_waits_drawn_again(runtime, browser, failures: list[s
         card = page.locator(f'#needs .card.task[data-task="{task}"]')
         async with page.expect_request(f"**/api/tasks/{task}/read"):
             await card.get_by_role("button", name="View report").click()
+            await shut_large(card.page)
         body = card.locator(":scope > .report > .body")
         await expect(body).to_contain_text("End of the launch plan.")
         await read_text(body, 600)
@@ -21501,7 +21514,7 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
 
     store, autopilot = runtime.store, runtime.autopilot
     before = store.settings()
-    await ticked(runtime)
+    await ticked(runtime, autopilot_repos=[])
     await autopilot.start(None, by="home")
     told = await fresh_started(runtime, "Convert the config files")
     held = await fresh_started(runtime, "Tidy the changelog")
@@ -28587,6 +28600,7 @@ async def round_fold_report(runtime, browser, failures: list[str]):
     card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
     await expect(card).to_be_visible(timeout=15000)
     await card.get_by_role("button", name="View report").click()
+    await shut_large(card.page)
     body = card.locator(":scope > .report > .body")
     await expect(body).to_contain_text("End of the launch plan.")
     await expect(card.locator(".new-tag")).to_have_count(0)  # (Read: drawn again for that.)
@@ -28643,6 +28657,7 @@ async def round_fold_link_focus(runtime, browser, failures: list[str]):
     card = page.locator(f'#needs .card.task[data-task="{task["id"]}"]')
     await expect(card).to_be_visible(timeout=15000)
     await card.get_by_role("button", name="View report").click()
+    await shut_large(card.page)
     body = card.locator(":scope > .report > .body")
     await expect(body).to_contain_text("End of the dashboards.")
     await expect(card.locator(".new-tag")).to_have_count(0)  # (Read: drawn again for that.)
@@ -29088,6 +29103,7 @@ async def round_fold_question_row(runtime, browser, failures: list[str]):
     other = page.locator(f'#needs .card.task[data-task="{report["id"]}"]')
     await expect(row).to_be_visible(timeout=15000)
     await other.get_by_role("button", name="View report").click()
+    await shut_large(other.page)
     await expect(other.locator(":scope > .report > .body")).to_contain_text("End of the launch")
     text = row.locator(":scope > .asked > .q-text")
     await expect(text).to_contain_text("第 30 步")

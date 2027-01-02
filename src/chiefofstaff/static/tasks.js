@@ -327,24 +327,49 @@ export function expandTask(node, open = !node.classList.contains("expanded"), se
 // Show report also opens the whole card large over the page (the owner's call, 0.1.83): a second
 // one of the same task, drawn by the same code and kept as new as the panel's, its buttons at
 // work. A click beside it, Esc or its × closes it; the panel's stays open as it is. It goes by
-// itself once its result is settled, or the page shows something else.
+// itself once its result is settled, or the page shows something else. A form open on the card (an
+// answer half written) goes along: into the large one as it opens, back as it closes.
 let wide = null;
+const panelCard = (taskId) => document.querySelector(`#panel .card.task[data-task="${CSS.escape(taskId)}"]`);
+const formOn = (card) => card?.querySelector(":scope > .actions[data-editing]");
+function moveForm(form, card) {
+  const from = form.closest(".card");
+  (card.querySelector(":scope > .actions") || card.querySelector(":scope > .head > .actions"))?.remove();
+  card.append(form);
+  if (from) delete from.dataset.key;  // (Drawn anew, with its own actions.)
+  scheduleHome();
+}
+// Whether the owner wrote or chose something in it.
+const filled = (form) => [...form.querySelectorAll("input, textarea")].some((box) => (box.type === "checkbox" ? box.checked : box.value.trim() && box.value !== box.defaultValue));
 function openWide(taskId) {
   wide?.close();
   const items = el("div", { class: "items", tabindex: "-1" });
   const close = el("button", { type: "button", class: "icon close", "aria-label": "Close", "data-tip": "Close (Esc)", text: "✕", onclick: () => dialog.close() });
   const dialog = el("dialog", { class: "card-dialog" }, close, items);
   Object.assign(dialog, { taskId, from: state.selected });
+  const toasts = document.getElementById("toasts");  // (Over it while it is open, not behind it.)
+  const home = toasts.parentElement;
   dialog.addEventListener("close", () => {
+    const form = formOn(items.firstElementChild);
+    const card = panelCard(taskId);
+    if (form && card && filled(form)) moveForm(form, card);
+    home.append(toasts);
     dialog.remove();
     if (wide === dialog) wide = null;
   });
+  // Esc closes an open menu first.
+  dialog.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && dialog.querySelector(".menu:not([hidden])")) event.preventDefault();
+  });
   // (What it opens, a worker's chat say, shows in the page behind: it goes.)
   dialog.addEventListener("click", () => setTimeout(refreshWide));
+  dialog.append(toasts);
   document.body.append(dialog);
   wide = dialog;
   dialog.showModal();
   refreshWide();
+  const form = formOn(panelCard(taskId));
+  if (form && items.firstElementChild) moveForm(form, items.firstElementChild);
   items.focus({ preventScroll: true });
 }
 export function refreshWide() {
@@ -356,7 +381,7 @@ export function refreshWide() {
   }
   wide.setAttribute("aria-label", `Report: ${task.title}`);
   const items = wide.querySelector(".items");
-  const form = items.querySelector(".card > .actions[data-editing]");
+  const form = formOn(items.firstElementChild);
   reconcile(items, [taskItem(task)], new Map(form ? [[task.id, form]] : []));
   const node = items.firstElementChild;
   if (!node.classList.contains("unfolded")) unfoldTask(node, true);
@@ -771,6 +796,7 @@ function taskCard(task, phase = phaseOf(task)) {
     // The card in sight with its actions, then the report's start if both do not fit.
     node.querySelector(":scope > .actions")?.scrollIntoView({ block: "nearest" });
     (node.querySelector(":scope > .report > .body") || node.querySelector(":scope > .report"))?.scrollIntoView({ block: "nearest" });
+    openWide(task.id);
   }
   function showActions() {
     delete actions.dataset.editing;
@@ -807,6 +833,7 @@ function taskCard(task, phase = phaseOf(task)) {
     // A result to accept: its report in sight, a follow-up, changes to make, or Accept.
     const quiet = (text, onclick, tip = "") => el("button", { type: "button", class: "text", text, "data-tip": tip || undefined, onclick });
     const viewing = quiet("View report", viewReport, "Its whole result, and what it delivered");
+    viewing.classList.add("view-report");
     const following = quiet("Follow up", () => reply("What else should it do?", "Sent to the worker."), "Ask more about it; its result stays yours to accept");
     const changes = quiet("Request changes", () => reply("What should change?", "Sent back with your changes.", true, "request-changes"), "Send it back to its worker with what should change");
     const nudge = el("button", { type: "button", text: "Nudge", "data-tip": "Ask its worker where this task stands", onclick: () => act(`/api/tasks/${task.id}/nudge`, {}, "Asked its worker where it stands.", false) });

@@ -6,7 +6,6 @@
 // only. A worker's face (avatar) is one character in its color, the same everywhere.
 
 import { api, choiceOf, el, keepChoice, reconcile, toast } from "./dom.js";
-import { firstLine } from "./text.js";
 import { byId, closedWorkers, keepOverRead, loadState, state } from "./state.js";
 import { select } from "./session.js";
 import { renderSidebar } from "./sidebar.js";
@@ -87,7 +86,7 @@ export function peerOf(message) {
     text: found ? found[4] : message.text || "",
   };
 }
-export const peerLine = (peer) => `${labelOf(peer.from, peer.fromTitle)} ${peer.kind} ${labelOf(peer.to, peer.toTitle)}: ${firstLine(peer.text)}`;
+export const peerNames = (peer) => `${labelOf(peer.from, peer.fromTitle)} ${peer.kind} ${labelOf(peer.to, peer.toTitle)}`;
 // Questions workers wait on each other for, still open.
 export const peerWaiting = () => state.snapshot?.peer_waiting || [];
 export function ago(iso, now = Date.now()) {

@@ -1117,6 +1117,7 @@ async def long_report_views(runtime, browser, quality: Quality):
                 await page.locator("#home-tabs [data-tab=needs]").click()
             if "expanded" not in (await card.get_attribute("class") or "").split():
                 await card.get_by_role("button", name="View report").click()
+                await page.keyboard.press("Escape")  # (Large over the page too: closed.)
             report = card.locator(":scope > .report > .body")
             await report.evaluate("(node) => { node.scrollTop = 0; }")
             await card.get_by_role("button", name="Accept").scroll_into_view_if_needed()

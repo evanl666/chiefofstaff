@@ -149,7 +149,7 @@ export function sendingLine(draftId) {
   const sending = autopilot()?.sending?.[draftId];
   if (!sending) return null;
   const cancel = el("button", { type: "button", class: "link quiet", text: "Cancel", title: "Autopilot won't send it: it waits for you", onclick: (event) => { event.stopPropagation(); entryAction(sending.entry, "cancel"); } });
-  return el("div", { class: "why-line autopilot-why autopilot-sending" }, `Autopilot sends this for you at ${clock(sending.at)}, ending with 🤖. `, cancel);
+  return el("div", { class: "why-line autopilot-why autopilot-sending" }, `Autopilot sends this for you at ${clock(sending.at)}, ending `, el("span", { class: "nowrap" }, "with 🤖. ", cancel));
 }
 export const emptyWords = () => (autopilotRun() ? "Autopilot is on. Nothing needs you." : "Nothing needs you.");
 

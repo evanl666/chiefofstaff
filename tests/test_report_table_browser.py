@@ -24,6 +24,7 @@ REPORT = f"""| Group | Active min | Min to save | Clicks | Edits | Launched % |
 | [English sample](https://example.invalid/notes) | 4,020.50 | 97 | 20 | 9 | 98.5% |
 | 小組測試 | 87 | 23.75 | 8 | 1 | 25% |
 | Long unbroken sample: {LONG_GROUP} | 430 | 31 | 712 | 22 | 100% |"""
+NOTE = "The schema changed for this"
 PORT = 28467  # Virtual origin: all requests go to TestClient, never a listening port.
 ORIGIN = f"http://127.0.0.1:{PORT}"
 
@@ -57,6 +58,9 @@ def report_page(tmp_path, request):
             "All 12 groups compared.\n\nThe rest is below.",
             {"from": "worker", "title": "Synthetic run", "status": "done", "task_id": task["id"]},
         )
+        long = " It goes on in one paragraph." * 6
+        rt.store.add_message(rt.router_id(), "update", f"{NOTE} update.{long}")
+        rt.store.add_message(rt.router_id(), "peer", f"“Docs” told “Tests”: {NOTE} peer.{long}")
         browser = pw.chromium.launch(
             executable_path=os.environ.get("CHIEFOFSTAFF_TEST_BROWSER"),
             args=["--disable-background-networking", "--proxy-server=127.0.0.1:9"],
@@ -286,8 +290,40 @@ def test_show_report_opens_the_whole_card_large_too(report_page):
     )
     expect(wide.locator(".title")).to_have_text("Compared, again")
     expect(wide.locator("textarea")).to_have_value("Round the percentages")
-    page.keyboard.press("Escape")
+    # A click beside it loses none of them: the form goes back to the panel's card, and along
+    # again when it opens large. (Esc in the form closes that alone, as on the panel.)
     page.mouse.click(4, 450)
+    expect(wide).to_have_count(0)
+    expect(card.locator("textarea")).to_have_value("Round the percentages")
+    show()
+    expect(wide.locator("textarea")).to_have_value("Round the percentages")
+    expect(card.locator("textarea")).to_have_count(0)
+    wide.locator("textarea").press("Escape")
+    expect(wide.locator("textarea")).to_have_count(0)
+    # An open menu closes first; a note says what was copied over it, not behind it.
+    wide.locator(".more-button").first.click()
+    page.keyboard.press("Escape")
+    expect(wide.locator(".menu:not([hidden])")).to_have_count(0)
+    expect(wide).to_be_visible()
+    wide.locator(".more-button").first.click()
+    wide.get_by_role("menuitem", name="Copy report").click()
+    note = page.locator("#toasts .toast").last
+    expect(note).to_be_visible()
+    assert note.evaluate("""(node) => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+    }""")
+    # Its actions stay in sight however long the report is.
+    expect(wide.get_by_role("button", name="Accept")).to_be_in_viewport()
+    page.mouse.click(4, 450)
+    expect(wide).to_have_count(0)
+    expect(card.locator("textarea")).to_have_count(0)
+    expect(page.locator("body > #toasts")).to_have_count(1)
+    # View report, a folded card's only way to it, opens it large too.
+    card.get_by_role("button", name="View report").click()
+    expect(wide.locator(".report table")).to_be_visible()
+    expect(wide.get_by_role("button", name="View report")).to_be_hidden()
+    page.keyboard.press("Escape")
     expect(wide).to_have_count(0)
     # Accepted there, it goes.
     show()
@@ -309,3 +345,11 @@ def test_an_opened_report_line_says_its_words_once(report_page):
     assert line.inner_text().count("All 12 groups compared") == 1
     line.locator("button.line").click()
     assert "All 12 groups compared" in what.inner_text()
+    # A note to the owner and what one worker told another: the same.
+    for kind, title in (("update", "Note"), ("peer", "Docs told Tests")):
+        line = page.locator("#timeline .event.opens", has_text=f"{NOTE} {kind}")
+        line.locator("button.line").click()
+        assert line.locator(".what").inner_text() == title
+        assert line.inner_text().count(NOTE) == 1
+        line.locator("button.line").click()
+        assert NOTE in line.locator(".what").inner_text()
