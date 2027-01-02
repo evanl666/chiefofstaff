@@ -123,7 +123,8 @@ jobs:
     # quarter of the size.
     name: Long texts at full size
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 590 shapes: 20 minutes for 0.1.82's 465, about 30 to 50 now.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
