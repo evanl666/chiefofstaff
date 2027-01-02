@@ -21514,6 +21514,9 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
 
     store, autopilot = runtime.store, runtime.autopilot
     before = store.settings()
+    # (What earlier rounds wrote to the Router is heard by now: nothing goes out before that.)
+    runtime.states.handle(runtime.router_id()).emit("session.idle")
+    await settle(runtime)
     await ticked(runtime, autopilot_repos=[])
     await autopilot.start(None, by="home")
     told = await fresh_started(runtime, "Convert the config files")
@@ -21545,7 +21548,8 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
         await autopilot.dispatch()
         runtime.workers.wants_slot = lambda row: True  # Held: the owner's work first.
         assert follow(held) and follow(kept)
-        [item, _] = autopilot.book.outbox("queued")
+        [item, _] = [one for one in autopilot.book.outbox("queued")
+                     if one["payload"].get("session_id") in {held, kept}]  # fmt: skip
         autopilot.book.withdraw_item(item, followups.GONE)
         words = "Part one is done. Next I'll drop the users table and recreate it."
         runtime.add_message(left, "assistant", words)
