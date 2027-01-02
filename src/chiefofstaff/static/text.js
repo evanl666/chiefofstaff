@@ -351,7 +351,7 @@ export const codeHtml = (text) => escapeHtml(withoutBidi(text)).replace(/`([^`\n
 // A line that names commands in backticks, in parts: words, code, words… (every second one code).
 // Whole, as one part, where its backticks don't pair up plainly (a command with its own), so that
 // none of a command goes missing.
-const CODE_SPAN = /(?<![^\s(“，。；：！？（])`([^\s`](?:[^`]*[^\s`])?)`(?![^\s.,;:!?)”，。；：！？）])/g;
+const CODE_SPAN = /(?<![^\s(“，。；：！？（\u3400-\u9fff])`([^\s`](?:[^`]*[^\s`])?)`(?![^\s.,;:!?)”，。；：！？）\u3400-\u9fff])/g;
 export function codeParts(text) {
   const spans = text.match(CODE_SPAN) || [];
   return spans.length * 2 === text.split("`").length - 1 ? text.split(CODE_SPAN) : [text];

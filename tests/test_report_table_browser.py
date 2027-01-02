@@ -290,15 +290,21 @@ def test_show_report_opens_the_whole_card_large_too(report_page):
     )
     expect(wide.locator(".title")).to_have_text("Compared, again")
     expect(wide.locator("textarea")).to_have_value("Round the percentages")
-    # A click beside it loses none of them: the form goes back to the panel's card, and along
-    # again when it opens large. (Esc in the form closes that alone, as on the panel.)
-    page.mouse.click(4, 450)
-    expect(wide).to_have_count(0)
-    expect(card.locator("textarea")).to_have_value("Round the percentages")
-    show()
-    expect(wide.locator("textarea")).to_have_value("Round the percentages")
-    expect(card.locator("textarea")).to_have_count(0)
-    wide.locator("textarea").press("Escape")
+    # Closed by any way, none of them is lost: the form goes back to the panel's card, and along
+    # again when it opens large. (On the panel Esc in it is Cancel.)
+    for close in (
+        lambda: page.mouse.click(4, 450),
+        lambda: wide.locator("textarea").press("Escape"),
+        lambda: wide.get_by_role("button", name="Close").click(),
+    ):
+        close()
+        expect(wide).to_have_count(0)
+        expect(card.locator("textarea")).to_have_value("Round the percentages")
+        page.wait_for_function("document.activeElement !== document.body", timeout=5000)
+        show()
+        expect(wide.locator("textarea")).to_have_value("Round the percentages")
+        expect(card.locator("textarea")).to_have_count(0)
+    wide.get_by_role("button", name="Cancel").click()
     expect(wide.locator("textarea")).to_have_count(0)
     # An open menu closes first; a note says what was copied over it, not behind it.
     wide.locator(".more-button").first.click()
@@ -320,7 +326,10 @@ def test_show_report_opens_the_whole_card_large_too(report_page):
     expect(card.locator("textarea")).to_have_count(0)
     expect(page.locator("body > #toasts")).to_have_count(1)
     # View report, a folded card's only way to it, opens it large too.
-    card.get_by_role("button", name="View report").click()
+    # A double click opens it once, its second press beside it or not.
+    button = card.get_by_role("button", name="View report").bounding_box()
+    page.mouse.dblclick(button["x"] + button["width"] / 2, button["y"] + button["height"] / 2)
+    page.wait_for_timeout(600)
     expect(wide.locator(".report table")).to_be_visible()
     expect(wide.get_by_role("button", name="View report")).to_be_hidden()
     page.keyboard.press("Escape")

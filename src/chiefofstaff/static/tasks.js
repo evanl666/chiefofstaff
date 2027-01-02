@@ -339,6 +339,7 @@ function moveForm(form, card) {
   if (from) delete from.dataset.key;  // (Drawn anew, with its own actions.)
   scheduleHome();
 }
+const composing = (event) => event.isComposing || event.keyCode === 229;
 // Whether the owner wrote or chose something in it.
 const filled = (form) => [...form.querySelectorAll("input, textarea")].some((box) => (box.type === "checkbox" ? box.checked : box.value.trim() && box.value !== box.defaultValue));
 function openWide(taskId) {
@@ -356,10 +357,18 @@ function openWide(taskId) {
     home.append(toasts);
     dialog.remove();
     if (wide === dialog) wide = null;
+    // The button it was opened with may be gone, the form in its place; the card may be drawn anew.
+    const backThere = () => document.activeElement === document.body && panelCard(taskId)?.querySelector(".chips .expand, .head .title")?.focus({ preventScroll: true });
+    backThere();
+    requestAnimationFrame(() => requestAnimationFrame(backThere));
   });
   // Esc closes an open menu first.
   dialog.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && dialog.querySelector(".menu:not([hidden])")) event.preventDefault();
+    if (event.key === "Escape" && (composing(event) || dialog.querySelector(".menu:not([hidden])"))) event.preventDefault();
+  });
+  // A double click on the button opens it once: its second, by now beside it, closes nothing.
+  dialog.addEventListener("click", (event) => {
+    if (event.target === dialog && event.detail > 1) event.stopPropagation();
   });
   // (What it opens, a worker's chat say, shows in the page behind: it goes.)
   dialog.addEventListener("click", () => setTimeout(refreshWide));
@@ -666,9 +675,11 @@ function taskCard(task, phase = phaseOf(task)) {
     place();
     input.focus();
   }
-  // Escape closes a form opened on it (an answer, why to cancel, a new title), as Cancel does.
+  // Escape closes a form opened on it (an answer, why to cancel, a new title), as Cancel does; on
+  // the large card it closes that one, as its × says, and the words stay. (Not one an input method
+  // takes to close its own list.)
   actions.addEventListener("keydown", (event) => {
-    if (event.key !== "Escape" || !actions.dataset.editing) return;
+    if (event.key !== "Escape" || !actions.dataset.editing || composing(event) || actions.closest(".card-dialog")) return;
     event.preventDefault();
     event.stopPropagation();
     showActions();
@@ -804,6 +815,7 @@ function taskCard(task, phase = phaseOf(task)) {
     if (host && host !== node) {
       // This form moved into a newer card for the task: that card shows its own actions.
       actions.remove();
+      host.closest(".card-dialog > .items")?.focus({ preventScroll: true });
       delete host.dataset.key;
       scheduleHome();
       return;
