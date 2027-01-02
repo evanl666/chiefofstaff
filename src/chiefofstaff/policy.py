@@ -1652,15 +1652,17 @@ def operands(arguments: list[str]) -> list[str]:
 # `sleep`, `jq`, and (0.1.79, R2-4: honest checks that asked again) `printf`, `date`, the
 # checksums, `du`, `whoami`, `uname`, git's `ls-remote`, each without its forms that write or
 # run something (checks_with); gh's commands that only read (GH_CHECKS of GH_CHECKED's groups,
-# the verb right after the group, and `gh run watch`; `gh api` with no method but GET or HEAD,
+# the verb right after the group, `gh run watch`, `gh variable get`; `gh api` with only GET or HEAD,
 # no field, no input, never GraphQL), with no `--jq` or template that reads the environment.
 CHECKING_PROGRAMS = (READING_PROGRAMS - {"cd", "find"}) | {
     "test", "[", "sleep", "jq", "printf", "date", "sha1sum", "sha256sum", "sha512sum", "shasum",
     "md5", "md5sum", "du", "whoami", "uname",
 }  # fmt: skip
-GH_CHECKED = frozenset({"repo", "pr", "issue", "release", "run", "workflow", "label", "gist"})
+GH_CHECKED = frozenset(
+    {"repo", "pr", "issue", "release", "run", "workflow", "label", "gist", "variable"}
+)
 GH_CHECKS = frozenset({"view", "list", "status", "diff", "checks"})
-GH_CHECKS_MORE = frozenset({("run", "watch")})
+GH_CHECKS_MORE = frozenset({("run", "watch"), ("variable", "get")})
 CHECKSUMS = frozenset({"sha1sum", "sha256sum", "sha512sum", "shasum", "md5", "md5sum"})
 # What prints the environment's values, in a jq program or gh's `--jq` and templates (R2-3: `jq -n
 # env`, `$ENV.GH_TOKEN`), as jq reads them (0.1.79 RC1's QA, R1-2: any "env" in a word asked

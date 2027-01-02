@@ -2865,6 +2865,25 @@ async def test_an_ok_holds_for_its_line_with_a_check_run_after_it_once(tmp_path,
     assert await asked(runtime, worker, K1_LINE), "the command alone too"
 
 
+@pytest.mark.parametrize("check", ["get EXPORT_BUCKET -R acme/api", "list -R acme/api"])
+async def test_a_variable_set_on_an_ok_may_be_read_back_in_the_same_line(tmp_path, check):
+    """0.1.83 RC2's QA, M1: real workers add it, and a second card came for a moment."""
+    harness, runtime, [info] = await started(tmp_path)
+    worker = info["session_id"]
+    line = "gh variable set EXPORT_BUCKET --body nightly -R acme/api"
+    await allowed_once(harness, runtime, worker, line)
+    assert await asked(runtime, worker, f"{line} && gh variable {check}") is None
+    assert await asked(runtime, worker, f"{line} && gh variable {check}"), "once"
+
+
+def test_only_reading_a_variable_is_a_check():
+    for line in ("gh variable get X", "gh variable list", "gh variable get X -R acme/api"):
+        assert policy.checks_only(line), line
+    for line in ("gh variable set X --body 1", "gh variable delete X", "gh secret set X",
+                 "gh variable get X > out.txt", "gh variable get $(cat x)"):  # fmt: skip
+        assert not policy.checks_only(line), line
+
+
 async def test_an_ok_with_a_check_after_it_holds_for_each_ask_of_its_call(tmp_path, monkeypatch):
     """F-5 with P-1a: Copilot's two asks of one call both pass; another call, or the line changed
     in that call, ask again."""
