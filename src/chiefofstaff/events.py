@@ -1579,8 +1579,6 @@ class Events:
             # task left running.
             status = "idle"
         self.runtime.update_session(session_id, status=status, activity="")
-        if row["role"] == ROUTER:
-            self.runtime.autopilot.router_rests()  # (What waits to hear the owner was told.)
         if blocked:
             self.runtime.blocked_reply(row, blocked)  # Its task's status too (a worker's).
         else:
@@ -1775,8 +1773,6 @@ class Events:
             self.runtime.worker_failed(row, message)
         else:
             self.runtime.update_session(session_id, status="idle", activity="")
-            if row["role"] == ROUTER:
-                self.runtime.autopilot.router_rests()  # (As at a turn's end.)
             if row["role"] in {ROUTER, SLACK} and self.delivery.has_unsent(session_id):
                 self.delivery.schedule_flush(session_id)
 

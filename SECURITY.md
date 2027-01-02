@@ -323,8 +323,9 @@ Off by default; you tick it in Settings, then turn it on for a set time.
   for it; what can't be read then isn't sent. Stop, the end of its run, today's credits used, *Pause
   watching*, *Cancel* and your own answer take a reply back, up to the moment it is posted (pressed
   later, Stop says that one may still arrive); so does anything new there, or an edit or deletion of
-  any message since you last wrote, in the DM's recent threads too. While the Router reads a message
-  of yours, nothing waiting goes, to Slack or to a worker. An answer, a decision or a follow-up for
+  any message since you last wrote, in the DM's recent threads too. Whatever you write to the Router
+  takes back every reply that waits, in code, not by the Router's choice; what waits for a worker
+  doesn't go while the Router reads it. An answer, a decision or a follow-up for
   a worker is read again the same way just before it is sent. A post Slack may have taken is never repeated, yours included:
   its card says it isn't known. Every turn Autopilot continued carries its origin, and what that
   turn would send waits for you as a card; so does every other Slack reply, and every comment or

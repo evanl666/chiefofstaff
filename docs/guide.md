@@ -392,7 +392,7 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   changing things), within the floor.
 - It replies on Slack for you to a DM, a mention of you, or a thread you handed over with 🤖: the
   reply your Slack session drafted goes out two minutes later, ending with 🤖, unless you press
-  **Cancel** on its card. Only a greeting, thanks, that you'll get back to them, or a fact in your
+  **Cancel** on its card or write anything to the Router meanwhile. Only a greeting, thanks, that you'll get back to them, or a fact in your
   own words from that same conversation (or that you told the Router to tell them): it is made
   never to give a date, promise or decide for you, and says nothing to someone who waits for your
   yes or no, not even thanks. At most 20 a day. Any other reply waits for you.

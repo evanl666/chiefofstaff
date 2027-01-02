@@ -13268,6 +13268,8 @@ class Runtime:
                     f"{agents.display(chosen)} is turned off in Settings → Agents & models: turn "
                     "it on, or send this without choosing it."
                 )
+        if row["role"] == ROUTER:
+            self.autopilot.owner_told_router()  # A Slack reply that waits is theirs, at once.
         if row["closed_at"] and row["role"] == WORKER:
             await self.workers.reopen(session_id, restore=True)
         if row["role"] == WORKER:

@@ -136,7 +136,6 @@ TWICE = "Autopilot replied there twice in a day already"  # (MOST_PER_PLACE)
 CONTINUED = "Autopilot continued this work: its reply waits for you"
 NOT_SAID = "it says something you didn't say for this conversation"
 UNREAD = "Slack couldn't be read there just now"
-# (Put off, not taken back: Replies.put_off.)
 TOLD = "you wrote to Chief of Staff meanwhile"
 YOURS = "you wrote there yourself"
 TYPED = "you wrote to the session that drafted it"
@@ -995,7 +994,8 @@ class Replies:
 
     def say_it_waits(self: Autopilot, item: dict, why: str):  # type: ignore[misc]
         """A reply they were told would go out waits for them after all (not by their own act)."""
-        if why in {"", CANCELLED, ANSWERED, REDRAFTED, WITHDREW, TYPED, YOURS, WATCHING, RUN_OVER}:
+        if why in {"", CANCELLED, ANSWERED, REDRAFTED, WITHDREW, TYPED, TOLD, YOURS, WATCHING,
+                   RUN_OVER}:  # fmt: skip
             return
         payload = item["payload"]
         self.runtime.alert(
@@ -1084,7 +1084,6 @@ class Replies:
         if draft["status"] != "pending" or draft["text"] != payload["text"]:
             raise Withdrawn(REDRAFTED, "")
         if why := self.reply_still(item):
-            self.waits_to_hear(item, why)
             raise Withdrawn(why, why)
         judged = self.store.get(f"{JUDGED}{item['entry']}")
         if not judged:
@@ -1114,7 +1113,6 @@ class Replies:
                 self.count_reply(payload["place"])
 
         if why := await look():
-            self.waits_to_hear(item, why)
             raise await self.held_back(draft, why)
         # Exactly what was checked (refusal), and the app's own label after it.
         decision = DraftDecision(action="send", text=draft["text"].strip() + ROBOT)
@@ -1122,7 +1120,6 @@ class Replies:
             await self.runtime.drafts.resolve(draft["id"], decision,
                                               {"autopilot": True, "before": before})  # fmt: skip
         except Unsent as exc:
-            self.waits_to_hear(item, exc.why)
             raise await self.held_back(draft, exc.why) from None
         except NotKnownError as exc:
             # Slack may have taken it: never sent again by itself (Drafts.check_uncertain looks).
@@ -1174,8 +1171,9 @@ class Replies:
         """Why a reply due can't go out now ("" when it can), by what Chief of Staff keeps: read
         when its delivery begins and again at the very moment of its post, after Slack's reads
         (0.1.81 RC1 QA, A-6). Stop or the run's end, today's credits, *Pause watching*, its limits
-        (a day's, one conversation's), its time long passed, the owner's Cancel, or their words to
-        the session that drafted it since it was queued."""
+        (a day's, one conversation's), its time long passed, the owner's Cancel, or their words
+        since it was queued to the session that drafted it, or to the Router (owner_told_router:
+        by a road that didn't take it back, too)."""
         if not self.holds((item["run_id"], item["generation"])):
             return RUN_OVER
         if self.paused():
@@ -1198,32 +1196,7 @@ class Replies:
             (session_id, PAGE, item["created_at"]),
         ):
             return TYPED
-        return TOLD if self.hearing() or self.told_since(item) else ""
-
-    def waits_to_hear(self: Autopilot, item: dict, why: str):  # type: ignore[misc]
-        """Later, when that is why it doesn't go (TOLD): put off, not taken back."""
-        if why == TOLD:
-            self.put_off(item)
-            raise Later(TOLD)
-
-    def put_off(self: Autopilot, item: dict):  # type: ignore[misc]
-        """A reply whose owner wrote to the Router since it was queued, or is being heard there now
-        (hearing.py): its two minutes start again, and again until the Router handled what they
-        said and the session that drafted it is at rest (it may be taking it back)."""
-        told = self.told_since(item)
-        heard = self.hearing() or (told and self.at_work(item["payload"].get("session_id") or ""))
-        due = clock() + DELAY
-        self.book.put_off(item["id"], due=due, at=datetime.fromtimestamp(due, UTC).isoformat(),
-                          **({} if heard or not told else {"heard": told}))  # fmt: skip
-        loop_later(self, DELAY + 1)
-        self.runtime.publish_state()
-
-    def router_rests(self: Autopilot):  # type: ignore[misc]
-        """The Router's turn ended: the two minutes of each reply it was heard for start now."""
-        if self.ticked and self.book.exists():
-            for item in self.queued_replies():
-                if self.told_since(item):
-                    self.put_off(item)
+        return TOLD if self.told_since(item) else ""
 
     def posting(self: Autopilot, item: dict) -> bool:  # type: ignore[misc]
         """Whether a reply's post has begun: it may arrive, whatever is pressed now."""
@@ -1291,6 +1264,14 @@ class Replies:
         if self.ticked and self.book.exists():
             self.take_replies_back(TYPED, session_id=row["id"])
 
+    def owner_told_router(self: Autopilot):  # type: ignore[misc]
+        """The owner writes to the Router: whatever they say, it may be about any reply that waits
+        ("leave Alice to me"), and what the Router makes of it is a model's choice (0.1.83's
+        release QA, H1: it went out 4 times of 9). So each is theirs again, at once; one drafted
+        after it isn't touched."""
+        for item in self.pending_replies() if self.book.exists() else ():
+            self.take_back(item["payload"]["draft"], TOLD)
+
     def drop_stale_replies(self: Autopilot):  # type: ignore[misc]
         """A reply queued whose card was answered, replaced or withdrawn meanwhile: never sent
         (nothing to say under a card that is gone)."""
@@ -1304,8 +1285,12 @@ class Replies:
 
     def check_replies(self: Autopilot):  # type: ignore[misc]
         """Periodic: Pause (today's credits used) or *Pause watching* takes queued replies back
-        at once; one whose card is gone goes."""
+        at once, as does what the owner wrote to the Router by a road that didn't
+        (owner_told_router); one whose card is gone goes."""
         self.drop_stale_replies()
+        for item in self.queued_replies():
+            if self.told_since(item):
+                self.take_back(item["payload"]["draft"], TOLD)
         if self.paused():
             self.take_replies_back(CREDITS)
         elif self.store.settings().paused:

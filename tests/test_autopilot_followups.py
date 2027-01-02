@@ -1288,6 +1288,27 @@ async def test_a_follow_up_waits_while_the_router_hears_the_owner(harness, monke
     assert runtime.autopilot.book.item(item["id"])["outcome"] == followups.MOVED
 
 
+async def test_a_turn_of_the_routers_that_ends_in_an_error_ends_the_wait(harness, monkeypatch):
+    """The Router's turn on the owner's message fails, and no "idle" comes after it: what waited
+    for it waited until its next turn, so Autopilot went quiet."""
+    runtime, made, _ = await queued(harness, monkeypatch)
+    session = made["session_id"]
+    monkeypatch.undo()
+    harness.client.capabilities = replace(harness.client.capabilities, echoes=True)
+    router = harness.session(harness.router_id)
+    await said_in_page(runtime, harness.router_id, "How is the release coming along?")
+    router.emit("user.message", content=router.raw_sent[-1])
+    router.emit("assistant.turn_start")
+    await settle(runtime)
+    assert runtime.autopilot.hearing()
+    router.emit("session.error", message="The model refused this request.")
+    await settle(runtime)
+    assert not runtime.autopilot.hearing()
+    await runtime.autopilot.dispatch()
+    await settle(runtime)
+    assert len(autopilots(harness, session)) == 1
+
+
 async def test_a_follow_up_stored_is_taken_back_once_the_owner_wrote_to_the_router(
     harness, monkeypatch
 ):

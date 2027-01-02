@@ -1,9 +1,8 @@
 """The owner writing to the Router while something of Autopilot's waits to go out (0.1.83 N3):
-"don't answer Alice" in the main chat may be about it, and only the Router reads that. So nothing
-queued goes while one of their messages there isn't handled (its turn over). Then a Slack reply
-starts its two minutes again, its session having had time to take it back, and what was for a
-worker is read again as it goes: one stored for it already, which nothing else would read, is
-taken back."""
+"don't answer Alice" in the main chat may be about it, and only the Router reads that. So every
+Slack reply that waits is the owner's again at once (Replies.owner_told_router). What is queued for
+a worker waits while one of their messages there isn't handled (its turn over), then is read again
+as it goes; one stored for it already, which nothing else would read, is taken back."""
 
 from __future__ import annotations
 
@@ -52,14 +51,8 @@ class Hearing:
 
     def told_since(self: Autopilot, item: dict) -> int:  # type: ignore[misc]
         """The owner's newest message to the Router since this was queued (0 for none), or since
-        it was last put off for one (`heard`)."""
+        the one a worker's was last put off for (`heard`)."""
         fresh = self.book.item(item["id"]) or item
         newest = next(iter(self.told_router(item["created_at"])), None)
         told = int(newest["id"]) if newest else 0
         return told if told > int(fresh["payload"].get("heard") or 0) else 0
-
-    def at_work(self: Autopilot, session_id: str) -> bool:  # type: ignore[misc]
-        row = self.store.find_session(session_id)
-        return bool(row) and (
-            row["status"] == "working" or self.runtime.delivery.has_unsent(session_id)
-        )

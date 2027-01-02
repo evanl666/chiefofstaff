@@ -1396,9 +1396,10 @@ and the sidebar *Autopilot until 6:00 PM*.
     answered. It must be sure that the reply agrees to nothing, accepts nothing and lets nothing go
     ahead, and that words of yours mean there what you meant. It is a model and may misread; without
     its yes, the reply waits for you.
-  - **What you write to the Router holds it.** *Leave Alice to me* in Home's chat may be about it, so
-    no reply goes out while the Router reads a message of yours. Then its two minutes start again,
-    once the session that drafted it is at rest: it may be taking it back.
+  - **Anything you write to the Router takes it back**, at once and whatever you write (but an
+    Autopilot command): *Leave Alice to me* may be about it. Every reply that waits is yours again,
+    on its card (*Set aside: you wrote to Chief of Staff meanwhile*). A reply drafted after your
+    message goes out as usual.
   - Just before it goes, at the moment of its post, all of it is read again; what can't be read then
     isn't sent. It waits for you instead if anyone wrote there since, if any message there since you
     last wrote was edited or deleted, if it is more than three minutes late (this computer slept, or
