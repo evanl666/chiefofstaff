@@ -5,14 +5,14 @@ build-backend = "hatchling.build"
 [project]
 name = "chiefofstaff"
 version = "0.1.83"
-description = "Your engineering chief of staff: runs Copilot, Codex and Claude Code as one team, follows every piece of work through to done, learns to work like you, and brings you only the decisions."
+description = "Run Claude Code, Codex and Copilot CLI in parallel from one local page: each task in its own git worktree, results passed between agents, and only the decisions come to you."
 license = "MIT"
 dynamic = ["readme"]
 license-files = ["LICENSE"]
 authors = [{ name = "evanl666" }]
 maintainers = [{ name = "evanl666", email = "liut9012@outlook.com" }]
 requires-python = ">=3.11"
-keywords = ["coding-agents", "github-copilot", "codex", "claude-code", "ai-agents", "multi-agent", "agent-orchestration", "human-in-the-loop", "slack", "developer-tools"]
+keywords = ["coding-agents", "github-copilot", "codex", "claude-code", "ai-agents", "multi-agent", "agent-orchestration", "parallel-agents", "git-worktree", "human-in-the-loop", "slack", "developer-tools"]
 classifiers = [
   "Development Status :: 3 - Alpha",
   "Environment :: Web Environment",

@@ -7,7 +7,7 @@
 <h3 align="center">你的工程幕僚长：替你干得越多，就越像你。</h3>
 
 <p align="center">
-  它把 Copilot、Codex、Claude 组成一支会互相沟通的团队，每件事跟到底，你在哪都能找到它，只把需要你拍板的决定交给你。
+  <b>在一个页面里并行运行 Claude Code、Codex 和 Copilot CLI。</b>你说一次要做什么，每一部分都有自己的 agent 和 git worktree，它们互相告知改了什么，Chief 把每件事跟到底，只把需要你拍板的决定交给你。
 </p>
 
 <p align="center">
@@ -21,7 +21,7 @@
 
 <p align="center"><a href="https://github.com/evanl666/chiefofstaff/blob/main/README.md">English</a> · <b>简体中文</b></p>
 
-<p align="center"><a href="https://chiefofstaff-agent.com/zh/">官网</a> · <a href="https://chiefofstaff-agent.com/zh/install/">开始使用</a> · <a href="https://chiefofstaff-agent.com/zh/first-task/">第一个真实任务</a> · <a href="https://chiefofstaff-agent.com/guides/">使用场景（英文）</a> · <a href="mailto:liut9012@outlook.com">联系</a></p>
+<p align="center"><a href="https://chiefofstaff-agent.com/zh/">官网</a> · <a href="https://chiefofstaff-agent.com/zh/install/">开始使用</a> · <a href="https://chiefofstaff-agent.com/zh/first-task/">第一个真实任务</a> · <a href="https://chiefofstaff-agent.com/zh/guides/">使用指南</a> · <a href="https://chiefofstaff-agent.com/compare/">同类对比（英文）</a> · <a href="mailto:liut9012@outlook.com">联系</a></p>
 
 <p align="center">
   <picture>
