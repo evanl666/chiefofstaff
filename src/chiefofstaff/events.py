@@ -2012,6 +2012,7 @@ class Events:
                 (each["command"], each["cwd"]) == (grant["command"], grant["cwd"])
                 and each.get("allowed", True)
                 and each.get("by") != AUTOPILOT
+                and not each.get("within")
             ):
                 with contextlib.suppress(LookupError):
                     card = self.store.draft(each.get("draft") or "")
@@ -2510,10 +2511,21 @@ class Events:
         if grant is None and not stepping:
             # Or that command, with a check of its own after it that runs at once (P-1a).
             grant = await self.runtime.approvals.extended(row, request)
+        within = bool(grant and grant.get("within"))
+        if (
+            grant
+            and within
+            and "call" not in grant
+            and not await self.runtime.approvals.does_what_was_covered(row, request, grant)
+        ):
+            # (Of a card closed as covered for its task: it lets through what that covers alone.)
+            grant, within = None, False
         # Autopilot's OK of it, for the owner (0.1.80): only what Autopilot may allow is lifted;
         # what only the owner allows holds as without it (policy.OWNERS_ONLY), on a card of its own.
         owners = (grant or {}).get("by") == AUTOPILOT
-        lifted = grant is not None and not owners
+        lifted = grant is not None and not owners and not within
+        # (And what was allowed for its task that the OK stood on, that task over or not.)
+        oks = self.runtime.approvals.reading(row, grant)
         allowed = self.allowed_as(row, grant) if grant is not None and lifted else False
         if (
             (reason := await self.write_denial(row, request))
@@ -2522,10 +2534,14 @@ class Events:
             or (reason := self.runtime.forks.refused_write(row, request))
             or (reason := settings_write(row, request, self.runtime.held_run_files(row)))
             or (stepping and (reason := self.runtime.shepherd.denial(row, request)))
-            or (reason := await self.floor(row, request, lifted, owners=owners, used=used))
+            or (reason := await self.floor(row, request, lifted, owners=owners, used=used, oks=oks))
             or (
                 not self.runtime.yolo(row)
-                and (reason := await self.denial(row, request, allowed, owners=owners, used=used))
+                and (
+                    reason := await self.denial(
+                        row, request, allowed, owners=owners, used=used, oks=oks
+                    )
+                )
             )
         ):
             if stepping and (reason in OWNERS_CHECKOUTS or reason.startswith(OWNERS_TREE)):
@@ -2548,7 +2564,7 @@ class Events:
             refused = {"refused": True} if self.runtime.autopilot.origins.of(row["id"]) else None
             self.runtime.add_message(row["id"], "notice", reason, refused)
             return PermissionDecisionReject(feedback=reason)
-        if used and not self.runtime.approvals.holds(row, used):
+        if not self.runtime.approvals.still(row, grant, used):
             # Taken back, or the task over, while GitHub was asked: read again without it.
             return await self.on_permission(request, invocation)
         self.runtime.approvals.ran_for_task(row, request, used, grant, call)

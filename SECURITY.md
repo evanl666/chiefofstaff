@@ -431,7 +431,8 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   given to a launcher the floor doesn't read past, written plainly too (`watch npm publish`).
 - *Allow for this task* (since 0.1.83) lets the kind of action its card names, on the repository it
   names, run with no more cards for that task, in that worker, until the task is reported, ends or
-  is stopped, or you take it back in the worker's chat. It is an OK of what you haven't seen: each
+  is stopped, or you take it back in the worker's chat; the card's own command may still run once
+  after the task, as with *Allow once*. It is an OK of what you haven't seen: each
   title, label or push after it is the worker's to choose. Each command it lets run is a line in
   that chat. It is offered only where the floor can tell both, for kinds such as edits to PRs,
   setting a repository's own Actions variables, pushes to a default branch and force pushes to the

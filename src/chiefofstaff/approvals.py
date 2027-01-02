@@ -21,7 +21,9 @@ they say yes to is left that only something else could unlock.
 A card whose reasons are all of a kind that has it (policy.TASK_KINDS), on repositories the line
 names, has a second choice (0.1.83): Allow for this task. What it covers then runs with no card for
 that task's run in that worker (task_oks), until it ends (task_changed) or the owner takes it back
-(take_back_task); each command it lets run is a line in the worker's chat (ran_for_task).
+(take_back_task); each command it lets run is a line in the worker's chat (ran_for_task). The card's
+own command is allowed once with it, as Allow once does, the task over or not: its worker, told to
+go on meanwhile, may have reported before it runs it.
 
 While Autopilot is on (0.1.80), it gives that OK for the owner as the card is made, the same way
 (autopilot/permissions.py), but for what only they allow (policy.CARD_KINDS, read of the card's
@@ -38,6 +40,7 @@ import re
 import time
 import unicodedata
 from collections.abc import Iterable, Sequence
+from contextlib import suppress
 from typing import TYPE_CHECKING, Any
 
 from .envelope import wrap
@@ -95,7 +98,7 @@ GRANT_SECONDS = 30 * 60
 CALL_SECONDS = 120
 CALLS_KEPT = 8
 # What of an OK holds for those asks: the command, where, its words, its card, who gave it.
-USED = ("command", "cwd", "words", "draft", "by")
+USED = ("command", "cwd", "words", "draft", "by", "task", "within")
 # The most of a command its card's line in the worker's chat, and its notification, show (the
 # card itself holds it whole, never cut: HC7-1).
 MOST_SHOWN = 4000
@@ -135,6 +138,10 @@ YOU_DID_NOT = "You didn't allow: `{command}`"
 # a follow-up, a retry and a reopened task start with none. Theirs alone to give, on the card:
 # Autopilot's OK and a bare yes in chat are for once.
 TASK_OKS_KEY = "taskoks:"
+# The OKs of cards that closed as another's "Allow for this task" covered them (`within`: each lets
+# its line run once by what its own card would have covered, read as it runs), by session: apart
+# from the Allow onces ("grants:"), as an older version would read one as such, whole.
+TASK_ONCE_KEY = "taskonce:"
 ALLOWED_FOR_TASK = (
     "The owner allowed: `{command}`. Run it now. They allowed the same for the rest of this task: "
     "{scopes}. That runs without asking again until this task ends or they take it back; anything "
@@ -520,11 +527,27 @@ class Reasons(list):
     whole: bool = True
 
 
-def drop_task_oks(store: Any, task_id: str, over: list[dict]) -> list[dict]:
-    """What the owner allowed for a task (TASK_OKS_KEY: `over`, of it) gone from the store, with
-    the Allow once each gave its cards that wasn't used yet. A card still waiting that left out
-    what a line does under it names that now, its whole line shown, and is for once (an older
-    version, or an OK of it later, lets the whole line run). The cards so changed."""
+def stood_on(store: Any, grant: dict) -> frozenset[tuple[str, str]]:
+    """What was allowed for a task that an OK's line runs by, that task over or not: what its card
+    left out as allowed already (its `under`); and, of a card that closed as covered (`within`),
+    what it would have covered itself."""
+    try:
+        target = store.draft(grant.get("draft") or "")["target"]
+    except LookupError:
+        return frozenset()
+    scopes = [*(target.get("under") or ()), *(target.get("for_task") or () if grant.get("within")
+                                              else ())]  # fmt: skip
+    return frozenset((kind, where) for kind, where in scopes)
+
+
+def drop_task_oks(
+    store: Any, task_id: str, over: list[dict], taken_back: bool = False
+) -> list[dict]:
+    """What the owner allowed for a task (TASK_OKS_KEY: `over`, of it) gone from the store; taken
+    back, with each OK of one command it gave or that stood on it (stood_on) and wasn't used yet,
+    which the task's end leaves. A card still waiting that left out what a line does under it
+    names that now, its whole line shown, and is for once (an older version, or an OK of it later,
+    lets the whole line run). The cards so changed."""
     gone = {(kind, repo) for one in over for kind, repo in one["scopes"]}
     cards = {card for one in over for card in one.get("cards", [])}
     given = json.loads(store.get(f"{TASK_OKS_KEY}{task_id}") or "[]")
@@ -533,11 +556,14 @@ def drop_task_oks(store: Any, task_id: str, over: list[dict]) -> list[dict]:
         store.set(f"{TASK_OKS_KEY}{task_id}", json.dumps(kept))
     else:
         store.delete(f"{TASK_OKS_KEY}{task_id}")
-    for session_id in {one["session"] for one in over}:
-        found = json.loads(store.get(f"grants:{session_id}") or "[]")
-        left = [one for one in found if not (one.get("task") and one.get("draft") in cards)]
-        if len(left) < len(found):
-            store.set(f"grants:{session_id}", json.dumps(left))
+    for session_id in {one["session"] for one in over} if taken_back else ():
+        for key in (f"grants:{session_id}", f"{TASK_ONCE_KEY}{session_id}"):
+            found = json.loads(store.get(key) or "[]")
+            left = [one for one in found
+                    if not (one.get("task") and one.get("draft") in cards)
+                    and not (one.get("allowed", True) and stood_on(store, one) & gone)]  # fmt: skip
+            if len(left) < len(found):
+                store.set(key, json.dumps(left))
     gone -= {(kind, repo) for one in kept for kind, repo in one["scopes"]}
     changed = []
     for draft in store.drafts("pending"):
@@ -558,10 +584,13 @@ def drop_task_oks(store: Any, task_id: str, over: list[dict]) -> list[dict]:
 
 def end_task_oks(store: Any) -> int:
     """Before a downgrade: all the owner allowed for a task, over (an older version knows none of
-    it, and upgrading back must revive none). How many tasks had any."""
+    it, and upgrading back must revive none), but the Allow once of each card's own command, as
+    any. How many tasks had any."""
     found = store.items(TASK_OKS_KEY)
     for task_id, value in found.items():
         drop_task_oks(store, task_id, json.loads(value or "[]"))
+    for key in store.items(TASK_ONCE_KEY):
+        store.delete(f"{TASK_ONCE_KEY}{key}")
     return len(found)
 
 
@@ -627,7 +656,18 @@ class Approvals:
 
     def grants(self, session_id: str) -> list[dict]:
         found = json.loads(self.store.get(f"grants:{session_id}") or "[]")
+        found += json.loads(self.store.get(f"{TASK_ONCE_KEY}{session_id}") or "[]")
         return [grant for grant in found if grant.get("until", 0) > clock()]
+
+    def keep(self, session_id: str, grants: list[dict]):
+        """A session's OKs and noes, kept: a card's closed as covered apart (TASK_ONCE_KEY)."""
+        whole = [grant for grant in grants if not grant.get("within")]
+        self.store.set(f"grants:{session_id}", json.dumps(whole))
+        key = f"{TASK_ONCE_KEY}{session_id}"
+        if within := [grant for grant in grants if grant.get("within")]:
+            self.store.set(key, json.dumps(within))
+        elif self.store.get(key):
+            self.store.delete(key)
 
     def grant(
         self,
@@ -639,6 +679,7 @@ class Approvals:
         words: str = "",
         by: str = "",
         task: bool = False,
+        within: bool = False,
     ) -> dict:
         entry = {
             "command": normalised(command),
@@ -653,7 +694,9 @@ class Approvals:
             entry["by"] = by
         if task:  # (Given with "Allow for this task": it goes when that is taken back.)
             entry["task"] = True
-        self.store.set(f"grants:{session_id}", json.dumps([*self.grants(session_id), entry]))
+        if within:  # (By another card's: read by what its own card would have covered, stood_on.)
+            entry["within"] = True
+        self.keep(session_id, [*self.grants(session_id), entry])
         return entry
 
     def granted(self, row: dict, request: Any, allowed: bool = True) -> dict | None:
@@ -670,12 +713,14 @@ class Approvals:
             for grant in self.grants(row["id"])
             if (grant["command"], grant["cwd"]) == key and grant.get("allowed", True) is allowed
         ]
-        found = [grant for grant in found if self.leaning_holds(row, grant)]
         if any(grant.get("words") for grant in found):
             now_said = self.words_now(row, request)
             found = [grant for grant in found if grant.get("words", now_said) == now_said]
-        # The owner's own first: Autopilot's lets through less (0.1.80).
-        return min(found, key=owners_first, default=None)
+        # The owner's own first, a whole one: Autopilot's lets through less (0.1.80), as does one
+        # of a card closed as covered.
+        return min(
+            found, key=lambda one: (owners_first(one), bool(one.get("within"))), default=None
+        )
 
     # Allow for this task: what the owner allowed for the rest of a task (TASK_OKS_KEY).
 
@@ -721,15 +766,35 @@ class Approvals:
         """Whether all a request was let through by for its task still is allowed for it."""
         return set(used) <= self.task_oks(row)
 
-    def leaning_holds(self, row: dict, grant: dict) -> bool:
-        """Whether an Allow once still holds for its line: a card that left out what its line did
-        under "Allow for this task" (its `under`) asked only of the rest, so once that is taken
-        back the line asks again, naming all of it."""
+    def reading(self, row: dict, grant: dict | None) -> frozenset[tuple[str, str]] | None:
+        """What is read as allowed for its task as an OK lets its line run (Events.floor's `oks`):
+        what is, and what the OK stood on as it was given (stood_on), its task over or not. None
+        where that is no more: Autopilot's too, which reads none of it."""
+        if grant is None or grant.get("by") or not (stood := stood_on(self.store, grant)):
+            return None
+        return self.task_oks(row) | stood
+
+    async def does_what_was_covered(self, row: dict, request: Any, grant: dict) -> bool:
+        """Whether a line whose card closed as covered (`within`) does what that covers and no
+        more now: pointed at another repository since, say, it asks as any other."""
+        oks, events = self.reading(row, grant), self.runtime.events
         try:
-            under = self.store.draft(grant.get("draft") or "")["target"].get("under")
-        except LookupError:
+            return await events.floor(row, request, record=False, oks=oks) is None and (
+                self.runtime.yolo(row) or await events.denial(row, request, oks=oks) is None
+            )
+        except Exception:  # (Not read: it asks.)
+            logger.warning("Couldn't read %s's line again.", row["id"], exc_info=True)
+            return False
+
+    def still(self, row: dict, grant: dict | None, used: AbstractSet[tuple[str, str]]) -> bool:
+        """Whether what let a request run holds still, once GitHub answered what it was read by:
+        what it ran by of its task's, and the OK given with that (taken back meanwhile)."""
+        stood = self.reading(row, grant) or frozenset()
+        if not self.holds(row, set(used) - stood):
+            return False
+        if not grant or not (grant.get("task") or stood) or "call" in grant:
             return True
-        return not under or self.holds(row, {(kind, repo) for kind, repo in under})
+        return {k: v for k, v in grant.items() if k != "covers"} in self.grants(row["id"])
 
     def ran_for_task(
         self,
@@ -739,24 +804,40 @@ class Approvals:
         grant: dict | None,
         call: str,
     ):
-        """A request let run by what the owner allowed for the task (or the card that did):
-        recorded in the worker's chat, by its command, once for each of its call's asks."""
-        if not used and not (grant or {}).get("task"):
+        """A request let run by what the owner allowed for the task (or the card that did, its
+        task over or not): recorded in the worker's chat, by its command, once for each of its
+        call's asks. An OK of one command in it given with that is used up: it ran."""
+        once = grant if grant and grant.get("task") else None
+        key = self.key(row, request)
+        if key is None or not (used or once) or (grant and "call" in grant):
             return
         work = self.at_work(row["id"])
-        key = self.key(row, request)
-        if work is None or key is None:
-            return
-        task, given = work[0], self.given(work[0]["id"])
+        task_id = work[0]["id"] if work else ""
+        if grant:  # (Its card's task, over or not.)
+            with suppress(LookupError):
+                task_id = self.store.draft(grant["draft"])["target"].get("task_id") or task_id
+        given = self.given(task_id)
         ran = [call, hashlib.sha256(key[0].encode()).hexdigest()[:16]]
         if call and any(ran in one.get("ran", []) for one in given):
             return
         for one in given:
             one["ran"] = [*one.get("ran", []), ran][-CALLS_KEPT:]
-        self.store.set(f"{TASK_OKS_KEY}{task['id']}", json.dumps(given))
+        if given:
+            self.store.set(f"{TASK_OKS_KEY}{task_id}", json.dumps(given))
         whole = str(getattr(request, "full_command_text", "") or "") or key[0]
+        found = self.grants(row["id"])
+        kept = [
+            one
+            for one in found
+            if one == grant
+            or not one.get("task")
+            or one["cwd"] != key[1]
+            or not (one["command"] == key[0] or runs_within(whole, one["command"]))
+        ]
+        if len(kept) < len(found):
+            self.keep(row["id"], kept)
         said = RAN_FOR_TASK.format(command=first_line(whole))
-        meta = {"task_ok_ran": sorted(map(list, used)), "task_id": task["id"]}
+        meta = {"task_ok_ran": sorted(map(list, used)), "task_id": task_id}
         self.runtime.add_message(row["id"], "notice", said, meta)
 
     async def offer(self, row: dict, request: Any, held: Iterable[str]) -> list[tuple[str, str]]:
@@ -785,12 +866,12 @@ class Approvals:
         return sorted(scopes)
 
     def allow_for_task(self, draft: dict) -> tuple[dict, list[dict]]:
-        """The owner's "Allow for this task": the card's command allowed, as Allow once, and what
-        it covers for the rest of the task (its `for_task`). The worker's other cards of the same
-        task that it covers whole are settled with it, none of them allowed of itself: each runs by
-        what was allowed for the task, read again as it runs (0.1.83: an Allow once of one let it
-        run after its remote was pointed elsewhere). Raises where the card doesn't offer it, or its
-        task isn't at work any more."""
+        """The owner's "Allow for this task": the card's command allowed, as Allow once (the task
+        over by the time it runs, too), and what it covers for the rest of the task (its
+        `for_task`). The worker's other cards of the same task that it covers whole are settled
+        with it, each allowed once as well, but by what it covers alone, read again as it runs
+        (`within`; 0.1.83: an Allow once of one let it run after its remote was pointed
+        elsewhere). Raises where the card doesn't offer it, or its task isn't at work any more."""
         target, session_id = draft["target"], draft["session_id"]
         scopes = [[kind, repo] for kind, repo in target.get("for_task") or [] if kind in TASK_KINDS]
         if not scopes:
@@ -811,7 +892,7 @@ class Approvals:
         ]
         entry = {
             "card": draft["id"],
-            "cards": [draft["id"]],
+            "cards": [draft["id"], *(other["id"] for other in others)],
             "scopes": scopes,
             "session": session_id,
             "run": run["id"],
@@ -821,7 +902,10 @@ class Approvals:
         return self.allow(draft, task=True), [self.settled(other) for other in others]
 
     def settled(self, draft: dict) -> dict:
-        """A card closed as what was allowed for its task covers it."""
+        """A card closed as what was allowed for its task covers it, its line allowed once so."""
+        target = draft["target"]
+        self.grant(draft["session_id"], target["command"], target.get("cwd", ""), draft["id"],
+                   words=target.get("words", ""), task=True, within=True)  # fmt: skip
         draft = self.store.update_draft(
             draft["id"], status="answered", outcome=ALLOWED_TASK_OUTCOME, resolved_at=now()
         )
@@ -855,9 +939,10 @@ class Approvals:
         return {"said": "Taken back: it waits for your OK again."}
 
     def end(self, over: list[dict], task_id: str, how: str):
-        """What the owner allowed for a task, over (`how`): gone, with the unused Allow once each
-        gave; its line in the chat says so, and the cards waiting that left it out name it."""
-        changed = drop_task_oks(self.store, task_id, over)
+        """What the owner allowed for a task, over (`how`): gone, and, taken back, each OK of one
+        command given with it or that stood on it; its line in the chat says so, and the cards
+        waiting that left it out name it."""
+        changed = drop_task_oks(self.store, task_id, over, taken_back=how == "taken back")
         for draft in changed:
             self.bus.publish("draft", draft)
         for one in over:
@@ -933,8 +1018,6 @@ class Approvals:
                 continue
             if grant.get("words") and grant["words"] != self.words_now(row, request):
                 continue
-            if not self.leaning_holds(row, grant):
-                continue
             try:
                 allowed = gated_in(self.store.draft(grant.get("draft") or "")["target"])
             except LookupError:
@@ -944,10 +1027,11 @@ class Approvals:
                 continue
             # And the whole line, as the floor (and Ask first, as it asks first) holds it: only
             # what the owner allowed, read where it runs.
-            if not held_only(await events.floor(row, request), line, allowed):
+            oks = self.reading(row, grant)
+            if not held_only(await events.floor(row, request, oks=oks), line, allowed):
                 continue
             if not self.runtime.yolo(row) and not held_only(
-                await events.denial(row, request), line, allowed
+                await events.denial(row, request, oks=oks), line, allowed
             ):
                 continue
             return {**grant, "covers": key[0]}
@@ -978,7 +1062,7 @@ class Approvals:
         allowed = {key: value for key, value in grant.items() if key != "covers"}
         found = self.grants(session_id)
         kept = [one for one in found if one != allowed]
-        self.store.set(f"grants:{session_id}", json.dumps(kept))
+        self.keep(session_id, kept)
         if len(kept) < len(found):
             self.settle(session_id, allowed)
         if not call:
@@ -1036,7 +1120,7 @@ class Approvals:
                     pass
             kept.append(one)
         if len(kept) < len(found):
-            self.store.set(f"grants:{session_id}", json.dumps(kept))
+            self.keep(session_id, kept)
 
     def calls(self, session_id: str) -> list[dict]:
         """The calls an OK was used for lately (use)."""
@@ -1088,7 +1172,7 @@ class Approvals:
         found = self.grants(session_id)
         if any(not grant.get("allowed", True) for grant in found):
             kept = [grant for grant in found if grant.get("allowed", True)]
-            self.store.set(f"grants:{session_id}", json.dumps(kept))
+            self.keep(session_id, kept)
 
     # The card.
 
@@ -1312,7 +1396,7 @@ class Approvals:
         if owners is not None:
             target["owners"] = owners
         # "Allow for this task", where all it holds is of a kind that has it; and what of the line
-        # runs by one given before, which the card leaves out (leaning_holds).
+        # runs by one given before, which the card leaves out (stood_on).
         if for_task:
             target["for_task"] = [list(scope) for scope in for_task]
             target["for_task_said"] = task_words(for_task)

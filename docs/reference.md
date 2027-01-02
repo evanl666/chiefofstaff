@@ -2388,7 +2388,9 @@ deletes has it. After it:
   needs none after it.
 - It is for that task in that worker. It survives a restart, and ends when the task is reported
   done, fails, is cancelled or stopped, or goes to another worker. A follow-up, a retry and a
-  reopened task start without it.
+  reopened task start without it. The command on its card, and that of each card it closed, is
+  allowed once as well, as *Allow once* allows it: one that hasn't run by then still may, once,
+  within half an hour of your OK, as a worker told to go on meanwhile may report first.
 - The worker's chat says *You allowed for this task: …* with **Take back**, and a line for each
   command it let run. Where two cards allowed the same, taking one back ends both, and says all that
   ended. Taken back, the next one waits on a card; a card already waiting that left out
@@ -3368,7 +3370,10 @@ the model.
   (`taskoks:<task>` in the data), and read by the floor's check and *Ask first*'s where each reason
   is decided: a reason whose kind and repositories are all allowed lets that part through, and every
   other check still reads the line. Checked again once GitHub has answered what the line was read
-  by, in case you took it back meanwhile.
+  by, in case you took it back meanwhile. Its card's own command has a grant as *Allow once*'s; that
+  of a card it closed has one too (`taskonce:<session>`), which lets through only what that card
+  would have covered, read as the command runs. Either is used up where the command ran in the task,
+  by itself or within a longer line, and gone as you take it back; the task's end leaves it.
 - **A PR or repository is the worker's own** by Chief of Staff's record of what its tasks opened
   or created: a real `gh pr create` or `gh repo create` run last on its line (the floor's shell
   reader, of the whole line as it starts), and the one URL of its kind the line printed; closing a

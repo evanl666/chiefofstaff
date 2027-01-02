@@ -97,6 +97,7 @@ LABEL = "gh pr edit 5 -R acme/app --add-label ready"
 PUSH = "git push origin HEAD:main"
 FORCE = "git push --force origin HEAD:feature/x"
 VARIABLE = "gh variable set STAGE --body beta -R acme/app"
+ISSUE_NEW = "gh api repos/acme/app/issues -f title=x"  # (Held only for a worker that asks first.)
 UNLABEL = "gh label delete old -R acme/app --yes"  # (Deletes: for once alone.)
 
 RUNS = [
@@ -606,6 +607,221 @@ async def test_what_ended_while_an_older_version_ran_ends_as_it_starts(tmp_path)
     assert not again.store.items(approvals.TASK_OKS_KEY)
 
 
+# Allowed, and run once its task is over: the refusal tells the worker to go on meanwhile, so it may
+# report before it hears of the OK (release QA on 0.1.83, 5 of 5 on Claude Code and Codex: refused
+# again, under a second card).
+
+
+async def chosen(harness, runtime, worker: str, *commands: str) -> list[dict]:
+    """Each command's card, all open at once, the first allowed for the task, none run yet."""
+    for command in commands:
+        refused = await asked(runtime, worker, command)
+        assert refused and WAITING in refused, refused
+    waiting = {card["target"]["command"]: card for card in cards(harness, worker)}
+    await decide(runtime, waiting[commands[0]], "allow_task")
+    return [harness.store.draft(waiting[command]["id"]) for command in commands]
+
+
+@pytest.mark.parametrize("yolo", [True, False], ids=["acts on its own", "asks first"])
+@pytest.mark.parametrize("command", [VARIABLE, TITLE, PUSH, FORCE, ISSUE_NEW])
+async def test_allowed_for_the_task_its_command_runs_once_after_the_report(tmp_path, command, yolo):
+    """As with Allow once; the wider OK alone ends with the task."""
+    if yolo and command == ISSUE_NEW:
+        pytest.skip("it runs with no card")
+    harness, runtime, [info] = await working(tmp_path, yolo=yolo)
+    worker = info["session_id"]
+    await chosen(harness, runtime, worker, command)
+    await reported(harness, runtime, worker)
+    assert not runtime.approvals.given(info["task_id"]), "the rest of the task is over"
+    for other in ("gh variable set OTHER --body x -R acme/app", "git push origin main"):
+        assert await asked(runtime, worker, other), "nothing else of its kind"
+    before = len(cards(harness, worker))
+    assert await asked(runtime, worker, command) is None
+    assert len(cards(harness, worker)) == before
+    assert said(harness, worker, f"Allowed for this task: `{command}`") == 1, "in its chat"
+    refused = await asked(runtime, worker, command)
+    assert refused and WAITING in refused, "once"
+
+
+OVER = ["done", "failed", "cancelled", "stopped"]
+
+
+@pytest.mark.parametrize("how", OVER)
+async def test_however_its_task_ends_it_runs_once_more_within_its_half_hour(
+    tmp_path, how, monkeypatch
+):
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await chosen(harness, runtime, worker, VARIABLE)
+    if how == "stopped":
+        await runtime.workers.interrupt(worker)
+        await settle(runtime)
+    else:
+        runtime.tasks.move(info["task_id"], how)
+    assert not runtime.approvals.given(info["task_id"])
+    later = approvals.clock() + approvals.GRANT_SECONDS + 1
+    with monkeypatch.context() as patched:
+        patched.setattr(approvals, "clock", lambda: later)
+        assert not runtime.approvals.grants(worker), "no longer than an Allow once"
+    assert await asked(runtime, worker, VARIABLE) is None
+    assert await asked(runtime, worker, VARIABLE)
+
+
+@pytest.mark.parametrize("ran_as", ["itself", "in a longer line", "with a look after it"])
+async def test_run_under_the_wider_ok_it_is_used_up_too(tmp_path, ran_as):
+    """Never once more, after the task, for a command that ran in it."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    other = "gh variable set OTHER --body x -R acme/app"
+    await chosen(harness, runtime, worker, VARIABLE, other)
+    line = {
+        "itself": VARIABLE,
+        "in a longer line": f"{other} && {VARIABLE}",
+        "with a look after it": f"{VARIABLE}; gh variable list -R acme/app",
+    }[ran_as]
+    assert await asked(runtime, worker, line) is None
+    await reported(harness, runtime, worker)
+    assert await asked(runtime, worker, VARIABLE), line
+    assert bool(await asked(runtime, worker, other)) is (ran_as == "in a longer line")
+
+
+async def test_a_card_it_closed_runs_once_after_the_report_too_if_it_does_what_was_covered(
+    tmp_path,
+):
+    """The second card was closed as allowed, so its line runs once as well; read as it runs, by
+    what its own card covered: pointed elsewhere since, it asks."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker, second, third = info["session_id"], "git push origin main", "git push -q origin main"
+    await chosen(harness, runtime, worker, PUSH, second, third)
+    assert not cards(harness, worker)
+    await reported(harness, runtime, worker)
+    git(info, "remote", "set-url", "origin", "https://github.com/acme/web.git")
+    refused = await asked(runtime, worker, second)
+    assert refused and WAITING in refused, "acme/web's"
+    [card] = cards(harness, worker)
+    assert "under" not in card["target"]
+    git(info, "remote", "set-url", "origin", "https://github.com/acme/app.git")
+    for command in (second, third, PUSH):
+        assert await asked(runtime, worker, command) is None, command
+        assert await asked(runtime, worker, command), "once"
+
+
+@pytest.mark.parametrize("yolo", [True, False], ids=["acts on its own", "asks first"])
+@pytest.mark.parametrize("action", ["send", "allow_task"])
+async def test_a_line_that_leaned_on_an_earlier_ok_runs_once_after_the_report(
+    tmp_path, yolo, action
+):
+    """Its card left out what was allowed for the task already, so the owner's OK is of it all."""
+    harness, runtime, [info] = await working(tmp_path, yolo=yolo)
+    worker = info["session_id"]
+    first = await allowed(harness, runtime, worker, TITLE)
+    line = f"gh pr edit 6 -R acme/app --title x && {VARIABLE}"
+    assert await asked(runtime, worker, line)
+    [card] = cards(harness, worker)
+    assert "PR" not in card["target"]["what"]
+    await decide(runtime, card, action)
+    await reported(harness, runtime, worker)
+    assert await asked(runtime, worker, line) is None
+    assert await asked(runtime, worker, line), "once"
+    assert first["id"] != card["id"]
+
+
+async def test_taken_back_neither_cards_command_runs_after_the_report(tmp_path):
+    harness, runtime, [info] = await working(tmp_path)
+    worker, second = info["session_id"], "git push origin main"
+    first, _ = await chosen(harness, runtime, worker, PUSH, second)
+    runtime.approvals.take_back_task(first["id"])
+    await settle(runtime)
+    assert not runtime.approvals.grants(worker)
+    await reported(harness, runtime, worker)
+    for command in (PUSH, second):
+        assert await asked(runtime, worker, command), command
+
+
+async def test_restarted_before_it_runs_it_still_does_once(tmp_path):
+    harness, runtime, [info] = await working(tmp_path)
+    worker, second = info["session_id"], "git push origin main"
+    await chosen(harness, runtime, worker, PUSH, second)
+    await reported(harness, runtime, worker)
+    await runtime.stop()
+    again = Harness(tmp_path / "data", client=harness.client)
+    known(again)
+    after = await again.connect()
+    for command in (PUSH, second):
+        assert await asked(after, worker, command) is None, command
+        assert await asked(after, worker, command), "once"
+
+
+async def test_changes_asked_for_start_with_its_command_alone(tmp_path):
+    """Request changes: a new run of the task, which the wider OK isn't for."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await chosen(harness, runtime, worker, VARIABLE)
+    await reported(harness, runtime, worker)
+    await runtime.task_actions.request_changes(info["task_id"], "Set another too.")
+    await settle(runtime)
+    assert runtime.tasks.get(info["task_id"])["status"] == "running"
+    assert await asked(runtime, worker, "gh variable set OTHER --body x -R acme/app")
+    assert await asked(runtime, worker, VARIABLE) is None
+    assert await asked(runtime, worker, VARIABLE), "once"
+
+
+async def test_prepared_for_an_older_version_it_is_an_allow_once(tmp_path, monkeypatch):
+    """An older version knows an Allow once, whole; not one it must read by what it covers."""
+    from chiefofstaff import __main__ as entry
+
+    harness, runtime, [info] = await working(tmp_path)
+    worker, second = info["session_id"], "git push origin main"
+    await chosen(harness, runtime, worker, PUSH, second)
+    await runtime.stop()
+    monkeypatch.setattr(entry, "lock_data_file", lambda handle: None)
+    assert entry.prepare_downgrade(None, harness.store.directory) == 0
+    store = Store(harness.store.directory)
+    [kept] = json.loads(store.get(f"grants:{worker}"))
+    assert (kept["command"], kept["allowed"]) == (PUSH, True) and "by" not in kept
+    assert second not in json.dumps(store.items("grants:") | store.items(approvals.TASK_ONCE_KEY))
+    store.close()
+    again = Harness(tmp_path / "data", client=harness.client)
+    known(again)
+    after = await again.connect()
+    assert await asked(after, worker, PUSH) is None
+    for command in (PUSH, second, "git push -q origin main"):
+        assert await asked(after, worker, command), command
+
+
+@pytest.mark.parametrize("agent", ["codex", "claude"])
+async def test_the_other_agents_run_it_once_after_the_report(tmp_path, agent):
+    """The order release QA saw on both, through their own adapters."""
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    harness.store.set(f"agent:{worker}", agent)
+    run_line, call = through_adapter(runtime, worker, agent)
+    words = {"owner": "acme", "repo": "app", "pullNumber": 5, "title": "x"}
+    assert not await run_line(VARIABLE, info["cwd"])
+    assert not await call("ours", "update_pull_request", words)
+    for card in cards(harness, worker):
+        await decide(runtime, card, "allow_task")
+    await reported(harness, runtime, worker)
+    assert await run_line(VARIABLE, info["cwd"])
+    assert not await run_line(VARIABLE, info["cwd"]), "once"
+    assert await call("ours", "update_pull_request", words)
+    assert not await call("ours", "update_pull_request", words), "once"
+
+
+async def test_autopilot_reads_a_line_as_if_neither_were_there(tmp_path):
+    harness, runtime, [info] = await working(tmp_path)
+    worker = info["session_id"]
+    await chosen(harness, runtime, worker, TITLE, "gh pr edit 6 -R acme/app --title y")
+    await reported(harness, runtime, worker)
+    await on(runtime)
+    line = f"{TITLE} && {VARIABLE}"
+    assert await asked(runtime, worker, line)
+    await settle(runtime)
+    [card] = cards(harness, worker)
+    assert card["target"]["owners"] == policy.KIND_VOICE, "left to the owner"
+    assert await asked(runtime, worker, TITLE) is None, "the owner's own OK"
+
+
 # Taking it back.
 
 
@@ -774,7 +990,7 @@ async def test_two_cards_open_at_once_the_one_it_covers_is_allowed_with_it(tmp_p
     assert await asked(runtime, worker, other) is None
 
 
-async def test_a_card_it_covers_is_closed_with_no_ok_of_its_own(tmp_path):
+async def test_a_card_it_covers_is_closed_with_no_whole_ok_of_its_own(tmp_path):
     """Its line runs by what was allowed for the task, read as it runs: pointed elsewhere since,
     it waits again, where an Allow once of it would have pushed to another repository."""
     harness, runtime, [info] = await working(tmp_path)
@@ -785,7 +1001,8 @@ async def test_a_card_it_covers_is_closed_with_no_ok_of_its_own(tmp_path):
     await decide(runtime, first, "allow_task")
     closed = harness.store.draft(second["id"])
     assert (closed["status"], closed["outcome"]) == ("answered", "Allowed for this task.")
-    assert [one["command"] for one in runtime.approvals.grants(worker)] == [PUSH]
+    oks = {one["command"]: bool(one.get("within")) for one in runtime.approvals.grants(worker)}
+    assert oks == {PUSH: False, other: True}
     git(info, "remote", "set-url", "origin", "https://github.com/acme/web.git")
     refused = await asked(runtime, worker, other)
     assert refused and WAITING in refused
@@ -897,15 +1114,14 @@ async def test_a_pr_edit_allowed_for_the_task_holds_by_every_route(tmp_path, yol
     assert await mcp(runtime, worker, "update_pull_request", **{**app, "repo": "web"}, title="x")
 
 
-ISSUE = "gh api repos/acme/app/issues -f title=x"
 ASKS_FIRST = [
-    (ISSUE, "gh api 'repos/{owner}/{repo}/issues' -f title=y -f body=z", True),
-    (ISSUE, "gh api repos/acme/web/issues -f title=y", False),
-    (ISSUE, "gh api -X PATCH repos/acme/app/issues/6 -f state=closed", False),
-    (ISSUE, "gh api repos/acme/app/issues/4/labels -f 'labels[]=x'", False),
-    (ISSUE, "gh issue close 3 -R acme/app", False),
-    (ISSUE, "gh issue edit 4 -R acme/app --add-label bug", False),
-    (ISSUE, "gh pr close 3 -R acme/app", False),
+    (ISSUE_NEW, "gh api 'repos/{owner}/{repo}/issues' -f title=y -f body=z", True),
+    (ISSUE_NEW, "gh api repos/acme/web/issues -f title=y", False),
+    (ISSUE_NEW, "gh api -X PATCH repos/acme/app/issues/6 -f state=closed", False),
+    (ISSUE_NEW, "gh api repos/acme/app/issues/4/labels -f 'labels[]=x'", False),
+    (ISSUE_NEW, "gh issue close 3 -R acme/app", False),
+    (ISSUE_NEW, "gh issue edit 4 -R acme/app --add-label bug", False),
+    (ISSUE_NEW, "gh pr close 3 -R acme/app", False),
     ("gh pr close 3 -R acme/app", "gh api -X PATCH repos/acme/app/issues/6 -f state=closed", False),
     ("gh pr close 3 -R acme/app", "gh pr close 4 -R acme/app", True),
     ("gh pr close 3 -R acme/app", "gh pr merge 4 -R acme/app --squash", False),
@@ -915,7 +1131,7 @@ ASKS_FIRST = [
     (PUSH, "git push origin main", True),
     (VARIABLE, "gh api -X PATCH repos/acme/app/actions/variables/A -f value=b", True),
     (VARIABLE, UNLABEL, False),
-    (ISSUE, "gh api -X DELETE repos/acme/app/issues/4/labels/x", False),
+    (ISSUE_NEW, "gh api -X DELETE repos/acme/app/issues/4/labels/x", False),
     ("gh pr close 3 -R acme/app", "gh pr close 4 -R acme/app --delete-branch", False),
 ]
 
