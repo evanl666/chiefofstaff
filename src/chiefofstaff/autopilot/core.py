@@ -279,6 +279,8 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies, Hearing):
         # holds that were settled meanwhile (the owner answered): never judged on.
         self.judging_item = ""
         self.settled: set[str] = set()
+        # Cards from before this run it looked at (check_cards).
+        self.looked: set[str] = set()
         # What the page last read of why it left each result: shown or not (set_aside notes it,
         # reason_moved compares and says a change).
         self.reasons_shown: dict[str, bool] = {}
@@ -412,6 +414,10 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies, Hearing):
                     run = self.book.run(current["id"]) or {}
                 else:
                     run = self.book.new_run(until=iso(until), started_by=by, rules=rules)
+                    # Workers that ask already: each question looked at once in this run.
+                    self.looked.clear()
+                    for key in self.store.keys("autopilot:judged:"):
+                        self.store.delete(key)
                     entry = self.book.append(
                         run["id"],
                         "started",
@@ -433,6 +439,7 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies, Hearing):
         self.runtime.background(self.dispatch())
         # Commands waiting for the owner from before it was on: its to allow now, or theirs.
         self.runtime.background(self.check_commands())
+        self.look_at_questions()  # And workers that ask already.
         self.runtime.publish_state()
         return self.state()
 
@@ -884,19 +891,23 @@ class Autopilot(Answers, Results, Permissions, FollowUps, Replies, Hearing):
         if self.run() is not None:
             # Pause (today's credits) or *Pause watching*: Slack replies queued taken back.
             self.check_replies()
-            if not self.questioning:
-                self.questioning = True
-                self.runtime.background(self.question_pass())
+            self.look_at_questions()
             if not self.following:
                 self.following = True
                 self.runtime.background(self.follow_pass())
             await self.check_results()
             await self.check_commands()
 
+    def look_at_questions(self):
+        if not self.questioning:
+            self.questioning = True
+            self.runtime.background(self.question_pass())
+
     async def question_pass(self):
-        """One pass over the questions waiting for the owner (check_questions), off the
-        periodic loop; the next tick starts none while it runs."""
+        """One pass over the questions waiting for the owner (check_cards, check_questions), off
+        the periodic loop; the next tick starts none while it runs."""
         try:
+            await self.check_cards()
             await self.check_questions()
         finally:
             self.questioning = False

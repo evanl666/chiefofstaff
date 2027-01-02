@@ -225,7 +225,8 @@ reports done.
   and is still pending; otherwise the item waits for the owner.
 - `followups.py`: a worker that stopped before its task was done is told to go on, past three
   gates: no step of the owner's found in its words (`risky.py`), the judge sure of it, and the
-  message's own "stop and ask first". `steps.py` learns the next steps the owner usually gives.
+  message's own "stop and ask first". `choices.py` reads whether a question's choices only ask that,
+  and whether what one goes on to is in the task as given. `steps.py` learns the next steps the owner usually gives.
 - `replies.py`: a drafted Slack reply sent for the owner two minutes later through their own *Send*.
   An allow-list decides what it may say, `addressed.py` reads from the owner's own message whom it is
   for, `consent.py` holds it where someone waits for the owner's yes or no, and the judge reads every

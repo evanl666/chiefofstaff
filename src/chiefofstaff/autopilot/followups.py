@@ -42,7 +42,7 @@ from ..digest import stalled
 from ..ingress import PAGE
 from ..ledger import SharedAskError
 from ..store import now
-from . import basis, judge, risky
+from . import basis, choices, judge, risky
 from .answers import NOT_ITS, SHARED, SOON, STOPPED, UNJUDGED, Withdrawn, picks
 from .logbook import CLAIMED, PARKED, QUEUED
 from .steps import SAY, owner_steps, ruled_out
@@ -117,7 +117,8 @@ ALTERNATIVE = re.compile(r"\bor\b(?!\s+(?:stop(?:\s+here)?|not|pause)\b)|还是|
 # How far from its end a text may ask it: a long one asks at its end, or it asks something else.
 TAIL = 400
 MOST_ASKED = 6000
-SENTENCES = re.compile(r"(?<=[?\n。])|(?<=[.!])(?=\s)")  # (Each keeps its mark.)
+# (Each keeps its mark, and what closes a quote after it: "…a scratch project.” May I…".)
+SENTENCES = re.compile(r"(?<=[?\n。])|(?<=[.!])(?=\s)|(?<=[.!][\u201d\u2019')])(?=\s)")
 # A card's choices: the one that goes on, and those a yes-or-no question offers besides.
 GO_ON_CHOICES = frozenset({
     "continue", "proceed", "go on", "go ahead", "keep going", "carry on", "yes", "y", "ok",
@@ -149,28 +150,61 @@ class Reading:
     mark: int
     extra: tuple[str, ...] = field(default=())  # The question itself, with its parts.
 
+    given: tuple[str, ...] = field(default=())  # The task as it was given, and all it was told.
+
     def texts(self) -> list[str]:
         return [*self.told, *(words for _, words in self.lines), *self.extra]
 
 
-def asks_to_go_on(text: str, options: Sequence[str] = ()) -> str:
+def asks_on(text: str) -> bool:
+    """Whether a worker's words end by asking whether to go on, whatever else they ask."""
+    return bool(GO_ON.search(risky.flat(text[-MOST_ASKED:])[-TAIL:]))
+
+
+def asks_to_go_on(text: str, options: Sequence[str] = (), told: Sequence[str] = ()) -> str:
     """The answer that goes on, when a question asks only whether to go on ("" when it asks
     more, or names a step of the owner's: risky.step): its words ask it (GO_ON) at their end,
     with no alternative in that sentence, one question at most; among its choices, if any, one
-    that goes on and none but a "no" besides (the one returned; none: "Continue")."""
+    that goes on and none but a "no" besides (the one returned; none: "Continue"). Choices in its
+    own words say it as well (choices.one_goes_on), when what the one goes on to, and what the
+    question asks where that isn't plainly to go on, is in the task as given (`told`)."""
     if len(str(text)) > MOST_ASKED:
         return ""
     words = risky.flat(text)
-    asking = next((one for one in reversed(SENTENCES.split(words[-TAIL:]))
-                   if GO_ON.search(one)), "")  # fmt: skip
-    if not asking or words.count("?") > 1 or ALTERNATIVE.search(asking) or risky.step(text):
+    sentences = SENTENCES.split(words[-TAIL:])
+    asking = next((one for one in reversed(sentences) if GO_ON.search(one)), "")
+    if words.count("?") > 1 or risky.step(text):
+        return ""
+    if found := choices.one_goes_on(options):
+        option, to = found
+        task = choices.Told(told)
+        question = asking or next((one for one in reversed(sentences) if "?" in one), "")
+        if (
+            ALTERNATIVE.search(question)
+            or risky.step(f"Next I will {to}")
+            or not choices.within(to, task)
+        ):
+            return ""
+        if asking:
+            return option
+        # It doesn't ask it in so many words: so both say what of the task they are about.
+        about = choices.points_at(to, task)
+        if question and not (
+            choices.within(question, task, choices.ASKING)
+            and (about or choices.points_at(question, task))
+        ):
+            return ""
+        return option if about or choices.SAME.search(to) else ""
+    if not asking or ALTERNATIVE.search(asking):
         return ""
     if not options:
         return "Continue"
     going = [option for option in options if risky.flat(option).strip(CHOICE_ENDS) in GO_ON_CHOICES]
     other = [
         option for option in options
-        if option not in going and risky.flat(option).strip(CHOICE_ENDS) not in STOP_CHOICES
+        if option not in going
+        and risky.flat(option).strip(CHOICE_ENDS) not in STOP_CHOICES
+        and not choices.stops(option)
     ]  # fmt: skip
     return going[0] if len(going) == 1 and not other else ""
 
@@ -427,13 +461,18 @@ class FollowUps:
             "AND created_at>=? ORDER BY id",
             (row["id"], *SAID, *TOLD, min(since, task["created_at"])),
         )
-        told = [str(task.get(part) or "") for part in ("title", "goal", "acceptance", "progress")]
+        given = [str(task.get(part) or "") for part in ("title", "goal", "acceptance")]
+        told = [*given, str(task.get("progress") or "")]
         extra = []
         if question:
             extra = [str(question.get("text") or "")]
             for part in PARTS:
                 value = question.get(part) or ""
                 extra += [str(v) for v in value] if isinstance(value, list | tuple) else [value]
+            found = choices.one_goes_on(list(question.get("options") or []))
+            if found and found[1] not in GO_ON_CHOICES:
+                # Read as what the worker does next (the code and the judge), not as a choice only.
+                extra.append(f"Told to go on, it will: {found[1]}")
         return Reading(
             lines=tuple((("told" if r["kind"] in TOLD else "worker"), str(r["text"] or ""))
                         for r in rows if str(r["text"] or "").strip()),
@@ -441,6 +480,7 @@ class FollowUps:
             last=self.last_words(row),
             mark=self.last_message(row),
             extra=tuple(part for part in extra if part.strip()),
+            given=(*given, *(str(r["text"] or "") for r in rows if r["kind"] in TOLD)),
         )  # fmt: skip
 
     async def unsafe(self: Autopilot, row: dict, task: dict, reading: Reading,  # type: ignore[misc]
@@ -588,14 +628,17 @@ class FollowUps:
         text, options = str(question.get("text") or ""), list(question.get("options") or [])
         if task["session_id"] != row["id"] or self.ended_for(run, task):
             return none
-        if not GO_ON.search(risky.flat(text)[-TAIL:]) or self.their_turn(row, run):
+        asks = GO_ON.search(risky.flat(text)[-TAIL:]) or choices.one_goes_on(options)
+        # (Asked before this run: what the owner said to it since is theirs too.)
+        since = min(run["started_at"], str(question.get("at") or run["started_at"]))
+        if not asks or self.owner_wrote(row["id"], since):
             return none
         reading = self.reading(row, task, question)
         if sum(map(len, reading.texts())) > MOST_READ:
             return "", TOO_LONG, "", reading
         if found := named(reading.texts()):
             return "", *found, reading
-        answer = asks_to_go_on(text, options)
+        answer = asks_to_go_on(text, options, reading.given)
         if not answer:
             return none
         if self.asks_owner(row, str(question.get("id") or "")):
@@ -625,7 +668,7 @@ class FollowUps:
             if not self.holds(ticket):
                 return
             entry = self.book.append(
-                ticket[0], FOLLOWED, f"Followed up on “{text[:120]}”: {answer.lower()}"
+                ticket[0], FOLLOWED, f"Followed up on “{text[:120]}”: {in_short(answer)}"
                 + (f", then {then}" if then else ""),
                 subject=f"question:{question['id']}", task_id=task["id"],
                 why=why_followed("question", given),
@@ -633,7 +676,7 @@ class FollowUps:
             )  # fmt: skip
             self.book.queue(ticket[0], entry["id"], "worker", {
                 "session_id": row["id"], "task_id": task["id"], "text": go_on,
-                "display": f"Autopilot followed up: {answer.lower()}, its task isn't done"
+                "display": f"Autopilot followed up: {in_short(answer)}, its task isn't done"
                            + (f"; then {then}, as you usually ask." if then else "."),
                 "go_on": True, "answer": answer, "followup": True, "mark": reading.mark,
                 "about": about(task, given),
@@ -673,7 +716,7 @@ class FollowUps:
             except SharedAskError:
                 return SHARED
             entry = self.book.append(
-                ticket[0], FOLLOWED, f"Followed up on “{question[:120]}”: {choice}"
+                ticket[0], FOLLOWED, f"Followed up on “{question[:120]}”: {in_short(choice)}"
                 + (f", then {then}" if then else ""),
                 subject=f"card:{draft['id']}", task_id=task["id"],
                 why=why_followed("card", given),
@@ -682,7 +725,8 @@ class FollowUps:
             self.store.update_draft(draft["id"], status="answered", resolved_at=now(),
                                     outcome=f"Answered by Autopilot: {choice}")  # fmt: skip
         self.origins.keep(row["id"], {"entries": [entry["id"]]})
-        self.notice(row["id"], task, entry, f"Autopilot followed up: {choice}, its task isn't done"
+        self.notice(row["id"], task, entry,
+                    f"Autopilot followed up: {in_short(choice)}, its task isn't done"
                     + (f"; then {then}, as you usually ask." if then else "."))  # fmt: skip
         self.runtime.bus.publish("draft", self.store.draft(draft["id"]))
         self.runtime.background(self.runtime.ledger.pass_on(claimed, choice, by="autopilot"))
@@ -880,6 +924,12 @@ def stamp(value: str) -> datetime:
     """An ISO time, aware (a naive one read as local)."""
     found = datetime.fromisoformat(value)
     return found if found.tzinfo else found.astimezone()
+
+
+def in_short(answer: str) -> str:
+    """The choice it answered with, inside a line ("yes, write two.md")."""
+    shown = choices.unmarked(answer)
+    return shown[:1].lower() + shown[1:]
 
 
 def said(given: list[dict]) -> str:

@@ -81,7 +81,7 @@ from chiefofstaff import (
     tools,
     workers,
 )
-from chiefofstaff.autopilot import consent, followups, grammar, risky, steps
+from chiefofstaff.autopilot import choices, consent, followups, grammar, risky, steps
 from chiefofstaff.autopilot.addressed import addressed
 from chiefofstaff.decisions import Decisions
 from chiefofstaff.limits import MAX_OWNER_TEXT
@@ -426,6 +426,13 @@ SCANS = {
     # A worker's words before Autopilot tells it to go on, and what its task was told.
     "a step only the owner says go on to": risky.step,
     "a question to go on": followups.asks_to_go_on,
+    "a question to go on, its choices and its task": lambda text: followups.asks_to_go_on(
+        "Should I continue?", [f"Yes, {text[:180]}", "Stop here", "No, stop"], [text]
+    ),
+    "a question's choices": lambda text: choices.one_goes_on(
+        [text, f"Continue {text[:180]}", f"Stop here {text[:180]}"]
+    ),
+    "last words that ask": workers.ends_asking,
     "a Slack message that waits on the owner's word": consent.asks,
     "whom a message is for": lambda text: addressed(
         f"Tell Alice the {text}", {"U0ALICE1": "Alice Chen"}

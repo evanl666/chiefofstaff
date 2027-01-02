@@ -296,7 +296,9 @@ Off by default; you tick it in Settings, then turn it on for a set time.
 - **It tells a worker to go on only when it finds nothing of yours coming next** (since 0.1.83).
   Before each such message, code looks for steps it recognizes (deleting data, contacting people,
   spending money, a domain or DNS, production…) in all the worker said on its open tasks, what it
-  was told and its goal; then the judge reads the same, as untrusted data, and must be sure. A step
+  was told and its goal; then the judge reads the same, as untrusted data, and must be sure. A
+  question's choice in the worker's own words counts as what it does next, and is given only when
+  every word of it is in the task as you gave it, or is a plain word of going on. A step
   found, a doubt or no answer: nothing is sent and the worker's words wait for you. Either can miss
   one (*Known limits*), so each message also tells the worker to stop and ask you before any such
   step, and the floor and *Ask first* hold under it. At most 3 per task in a run, spaced; never a

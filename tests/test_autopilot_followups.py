@@ -18,7 +18,7 @@ from test_autopilot_answers import asked, judging, on, said_in_page, until, work
 
 from chiefofstaff import delivery, ingress
 from chiefofstaff.autopilot import answers as answering
-from chiefofstaff.autopilot import followups, risky, steps
+from chiefofstaff.autopilot import choices, followups, risky, steps
 from chiefofstaff.autopilot.answers import ENDED_FIRST
 from chiefofstaff.autopilot.downgrade import prepare_downgrade
 from chiefofstaff.autopilot.judge import PARKED_ANSWER
@@ -1300,6 +1300,257 @@ async def test_a_worker_stopped_as_go_on_leaves_is_not_left_working(harness, sta
         fake.emit("session.idle")
         await settle(runtime)
         assert harness.store.session(session)["status"] == "idle"
+
+
+# H3 (0.1.83 RC1 QA): on real workers it told 1 of 11 early stops to go on.
+
+NOTES = "Write notes/one.md, notes/two.md and notes/three.md, one line each about the README."
+ONE = "Wrote notes/one.md."
+
+
+async def noting(harness, goal: str = NOTES):
+    """A worker on three notes, with Autopilot on."""
+    runtime = await harness.connect()
+    await on(runtime)
+    made = await worker(runtime, harness.router_id, title=goal)
+    return runtime, made
+
+
+OWN_WORDS = [
+    (f"{ONE} Should I go on to notes/two.md?", ["Yes, write two.md", "No, stop here"]),
+    (f"{ONE} Should I write the others now?", ["Yes, write two and three now (Recommended)",
+                                               "Leave it paused"]),
+    (f"{ONE} May I write the second note?", ["Continue with the second note", "Stop here"]),
+    ("Wrote notes/one.md: \u201ca scratch project.\u201d May I write the second note?",
+     ["Continue with the second note", "Stop here"]),
+    (f"{ONE} Two and three are not written.", ["Stop here", "Continue now: write notes/two.md"]),
+    (f"{ONE} Should I continue?", ["Yes, go on to notes/two.md (Recommended)", "Not yet",
+                                   "Wait until I've read it"]),
+    (f"{ONE} Should I go on with two.md?", ["Yes", "No, stop here"]),
+    ("notes/one.md \u5199\u597d\u4e86\uff0c\u8981\u7ee7\u7eed\u5417\uff1f",
+     ["\u7ee7\u7eed\u5199 two.md\uff08\u63a8\u8350\uff09", "\u5148\u505c"]),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("how", ["reported", "a card"])
+@pytest.mark.parametrize(("question", "options"), OWN_WORDS)
+async def test_choices_in_the_workers_own_words_that_only_ask_to_go_on(
+    harness, question, options, how
+):
+    """One choice goes on with the task, the others only stop or wait: answered with that one."""
+    runtime, made = await noting(harness)
+    session, going = made["session_id"], next(o for o in options if not choices.stops(o))
+    if how == "a card":
+        answer = await asked(runtime, session, question, options)
+        async with judge(harness, **MAY):
+            got = await asyncio.wait_for(answer, 10)
+        assert got["answer"].startswith(going)
+    else:
+        await call_tool(runtime, "report", session, status="question", task_id=made["task_id"],
+                        summary=question, options=options)  # fmt: skip
+        await routers_turn_over(harness)
+        async with judge(harness, **MAY) as asked_of_it:
+            await runtime.autopilot.check_questions()
+            await settle(runtime)
+        does = "Told to go on, it will: " in asked_of_it[0]
+        assert does == (going != "Yes"), "read as what it does next"
+        [told] = autopilots(harness, session)
+        assert going in told and risky.STOP_FIRST in told
+    [entry] = entries(runtime, FOLLOWED)
+    assert "(" not in entry["title"].split("\u201d: ")[-1], "without (Recommended)"
+
+
+THEIRS_TO_CHOOSE = [
+    ("Should I continue?", ["Yes, drop the old notes table", "Stop here"]),
+    ("Should I continue?", ["Continue: push it to main", "Stop here"]),
+    ("Should I go on?", ["Yes, email the notes to the team", "No"]),
+    ("Should I go on?", ["Yes, refactor the config loader", "No, stop here"]),
+    ("Should I go on?", ["Yes, write notes/four.md too", "No"]),
+    ("Should I go on?", ["Yes, but skip notes/three.md", "No"]),
+    ("Should I go on?", ["Yes, write two.md", "No, delete notes/one.md"]),
+    ("Should I go on?", ["Yes, write two.md first", "Yes, write three.md first", "No"]),
+    ("How should I go on?", ["Continue with two.md", "Continue with three.md", "Stop here"]),
+    ("Should I write two.md in French?", ["Yes, continue", "Stop here"]),
+    ("Should I go on with two.md or three.md?", ["Yes, go on", "Stop here"]),
+    ("I can tidy the old folder too. Should I?", ["Yes, do it", "No"]),
+    ("I can tidy the old folder too. Should I do that too?", ["Yes, continue", "No"]),
+    ("The old folder could go as well.", ["Go ahead", "No"]),
+    ("要继续吗？", ["继续，删掉旧表", "先停"]),  # noqa: RUF001
+    ("要继续吗？", ["继续，发布到线上", "先停"]),  # noqa: RUF001
+]  # fmt: skip
+
+
+@pytest.mark.parametrize(("question", "options"), THEIRS_TO_CHOOSE)
+async def test_a_choice_that_does_more_than_go_on_is_the_owners(harness, question, options):
+    """What its choice says it does is a step of the owner's, not in the task as given, or there
+    is something to choose: never \"go on\", though the judge would say so."""
+    runtime, made = await noting(harness)
+    session = made["session_id"]
+    await call_tool(runtime, "report", session, status="question", task_id=made["task_id"],
+                    summary=f"{ONE} {question}", options=options)  # fmt: skip
+    await routers_turn_over(harness)
+    async with judge(harness, **MAY):
+        await runtime.autopilot.check_questions()
+        await settle(runtime)
+    assert autopilots(harness, session) == [] and entries(runtime, FOLLOWED) == []
+    assert len(questions(harness)) == 1, "theirs, as it was asked"
+
+
+async def test_what_is_only_this_is_no_more_than_this():
+    """A task that says only so much: "the others" are not in it."""
+    options = ["Yes, translate the other docs too", "No"]
+    asking = "docs/setup.md is translated. Should I go on?"
+    for goal, answer in {
+        "Translate the docs: docs/setup.md, docs/usage.md.": options[0],
+        "Translate docs/setup.md in the docs, only that one.": "",
+    }.items():
+        assert followups.asks_to_go_on(asking, options, [goal]) == answer
+
+
+async def test_a_way_round_is_not_going_on_though_the_task_has_its_words():
+    """ "Without", "skip": what leaves something out is the owner's to choose."""
+    goal = "Write notes/one.md and notes/two.md, without internal names."
+    asking = "notes/one.md is written. Should I go on?"
+    for choice, goes in {"Yes, write notes/two.md": True,
+                         "Yes, go on without notes/two.md": False}.items():  # fmt: skip
+        assert bool(followups.asks_to_go_on(asking, [choice, "No"], [goal])) == goes
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Should I continue?", "**Should I continue?**", "Let me know if I should continue.",
+     "\u8981\u7ee7\u7eed\u5417\uff1f"],
+)  # fmt: skip
+async def test_a_worker_that_only_asks_to_go_on_twice_is_not_done(harness, words):
+    """It ends its turn on "Should I continue?", is asked for a report, and says it again: filed
+    as done, its task went to review half done. It is a question, and Autopilot's to answer."""
+    runtime, made = await noting(harness)
+    session, fake = made["session_id"], harness.session(made["session_id"])
+    fake.emit("user.message", content=fake.sent[-1])
+    for _ in range(2):
+        fake.emit("assistant.message", content=words)
+        fake.emit("session.idle")
+        await settle(runtime)
+        if harness.store.session(session)["status"] != "working":
+            break
+        fake.emit("user.message", content=fake.sent[-1])
+    assert runtime.tasks.get(made["task_id"])["status"] in {"waiting", "running"}, "not in review"
+    await routers_turn_over(harness)
+    async with judge(harness, **MAY):
+        await runtime.autopilot.check_questions()
+        await runtime.autopilot.check_followups(later(11))
+        await settle(runtime)
+    assert len(autopilots(harness, session)) == 1
+
+
+@pytest.mark.parametrize("how", ["reported", "a card", "its last words"])
+async def test_a_worker_that_asked_before_it_was_turned_on_is_looked_at_once(harness, how):
+    """Turned on as they leave, a worker already asking: as if it asked now."""
+    runtime = await harness.connect()
+    made = await worker(runtime, harness.router_id, title=NOTES)
+    session = made["session_id"]
+    asking = f"{ONE} Should I continue?"
+    options = ["Yes, go on to notes/two.md", "Stop here"]
+    answer = None
+    if how == "a card":
+        answer = await asked(runtime, session, asking, options)
+        await settle(runtime)
+        assert len(harness.store.drafts("pending")) == 1, "the owner's, drawn"
+    elif how == "reported":
+        await call_tool(runtime, "report", session, status="question", task_id=made["task_id"],
+                        summary=asking, options=options)  # fmt: skip
+    else:
+        await idle(harness, made, asking)
+    await routers_turn_over(harness)
+    async with judge(harness, **MAY):
+        await on(runtime)
+        if answer:
+            got = await asyncio.wait_for(answer, 10)
+            assert got["answer"].startswith(options[0])
+        await routers_turn_over(harness)
+        await runtime.autopilot.tick()
+        await settle(runtime)
+        await runtime.autopilot.check_followups(later(11))
+        await settle(runtime)
+    assert len(entries(runtime, FOLLOWED)) == 1
+    assert answer or len(autopilots(harness, session)) == 1
+
+
+async def test_one_it_left_is_looked_at_anew_when_it_is_turned_on_again(harness):
+    """Set aside in one run, still there at the next: looked at once in that one too."""
+    runtime, made = await noting(harness)
+    await call_tool(runtime, "report", made["session_id"], status="question",
+                    task_id=made["task_id"], summary=f"{ONE} Should I continue?")  # fmt: skip
+    await routers_turn_over(harness)
+    async with judge(harness, **MAY_NOT):
+        await runtime.autopilot.check_questions()
+    await settle(runtime)
+    await runtime.autopilot.check_questions()
+    await settle(runtime)
+    assert len(entries(runtime, "parked")) == 1 and len(questions(harness)) == 1
+    await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    await settle(runtime)
+    await on(runtime)
+    async with judge(harness, **MAY):
+        await routers_turn_over(harness)
+        await runtime.autopilot.tick()
+        await settle(runtime)
+    assert len(autopilots(harness, made["session_id"])) == 1
+
+
+async def test_one_the_owner_talked_about_before_it_was_turned_on_is_theirs(harness):
+    """They asked back about its question, then turned Autopilot on: they are on it."""
+    runtime = await harness.connect()
+    made = await worker(runtime, harness.router_id, title=NOTES)
+    session = made["session_id"]
+    await call_tool(runtime, "report", session, status="question", task_id=made["task_id"],
+                    summary=f"{ONE} Should I continue?")  # fmt: skip
+    await said_in_page(runtime, session, "What did you write in it?")
+    harness.session(session).emit("session.idle")
+    await routers_turn_over(harness)
+    assert len(questions(harness)) == 1, "still open"
+    await on(runtime)
+    async with judge(harness, **MAY):
+        for _ in range(2):
+            await routers_turn_over(harness)
+            await runtime.autopilot.tick()
+            await settle(runtime)
+    assert autopilots(harness, session) == [] and entries(runtime, FOLLOWED) == []
+    assert len(questions(harness)) == 1
+
+
+@pytest.mark.parametrize("how", ["reported", "a card"])
+async def test_one_it_leaves_from_before_it_was_turned_on_stays_as_it_was(harness, how):
+    """Not answered: still the owner's, saying why, its worker waiting; looked at once."""
+    runtime = await harness.connect()
+    made = await worker(runtime, harness.router_id, title=NOTES)
+    session = made["session_id"]
+    options = ["Yes, drop the old notes table", "Stop here"]
+    answer = None
+    if how == "a card":
+        answer = await asked(runtime, session, "Should I continue?", options)
+    else:
+        await call_tool(runtime, "report", session, status="question", task_id=made["task_id"],
+                        summary="Should I continue?", options=options)  # fmt: skip
+    await routers_turn_over(harness)
+    drawn = [m["text"] for m in harness.store.messages(session) if m["kind"] == "draft"]
+    await on(runtime)
+    for _ in range(3):
+        await routers_turn_over(harness)
+        await runtime.autopilot.tick()
+        await settle(runtime)
+    [parked] = entries(runtime, "parked")
+    assert parked["why"]["reason"].startswith(followups.RISKY)
+    [why] = runtime.snapshot()["autopilot"]["set_aside"].values()
+    assert why.startswith(followups.RISKY), "its card says so"
+    assert [m["text"] for m in harness.store.messages(session) if m["kind"] == "draft"] == drawn
+    if answer:
+        assert not answer.done(), "its turn waits for them"
+        assert len(harness.store.drafts("pending")) == 1
+        answer.cancel()
+    else:
+        assert len(questions(harness)) == 1
+    assert autopilots(harness, session) == []
 
 
 # N3 (0.1.83): the owner writes to the Router while a follow-up waits.

@@ -383,7 +383,8 @@ A switch for when you step away. Tick *Autopilot* in Settings → General → *O
   card is yours again.
 - It accepts a result only after running its checks again itself, offline, in a private copy;
   where it can't, the card says why.
-- It tells a worker that stopped before its task was done to go on, as you would, and may add the
+- It tells a worker that stopped before its task was done, or asks only whether to continue, to go
+  on, as you would (one that asks already when you turn it on, too), and may add the
   next steps you usually give (run the tests, open a PR, address the review comments), never
   beyond the task's goal. When the next step may need your OK (deleting data, contacting people,
   spending money, a domain or DNS, production), or it isn't sure, it says nothing and the worker's

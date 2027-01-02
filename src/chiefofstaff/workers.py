@@ -80,12 +80,23 @@ def says_it_waits(text: str) -> bool:
     return any(WAITS.search(part) for part in heuristic_parts(text or ""))
 
 
+def ends_asking(text: str) -> bool:
+    """Whether a worker's last words end by asking: a question mark, or whether to go on
+    ("Let me know if I should continue.")."""
+    from .autopilot.followups import asks_on
+
+    return text.rstrip(CLOSING).endswith(("?", "\uff1f")) or asks_on(text)
+
+
 def waited_for(text: str) -> str:
     """What a worker's words say it waits for: their sentences that say it waits (WAITS); of
     long ones, their start's and end's (heuristic_view)."""
     sentences = re.split(r"(?<=[.!?;\u3002\uff01\uff1f])\s*|\n+", heuristic_view(text or ""))
     return " ".join(sentence for sentence in sentences if WAITS.search(sentence))
 
+
+# What may close a question after its mark ("**Should I continue?**").
+CLOSING = " \n\t*_`\"'\u201d\u2019)\uff09"
 
 # The note to a busy worker whose draft the owner rejected while a second worker took the new
 # request (Tools.tell_rejected).
@@ -564,9 +575,12 @@ class Workers:
                 return  # It says what it waits for; the Watchdog follows it up.
             # Asked once already and it still did not report: its last words go to the owner,
             # who reviews them, so the task leaves Running. Never done by that (E139): only
-            # the owner's acceptance makes it so.
+            # the owner's acceptance makes it so. Words that ask the owner something ("Should I
+            # continue?") are a question, its task open (0.1.83 RC1 QA, H3: half its work went to
+            # review as done, where Autopilot never looks).
             summary = answer or "It stopped without a report and said nothing more."
-            if await self.file_words(session_id, task, "done", summary, retries=4):
+            status = "question" if ends_asking(answer) else "done"
+            if await self.file_words(session_id, task, status, summary, retries=4):
                 self.runtime.add_message(
                     session_id, "notice", "It stopped again without a report: filed as one."
                 )
@@ -585,7 +599,7 @@ class Workers:
             # is finished; for the owner's review when the task needs their acceptance.
             status = (
                 "question"
-                if answer.endswith("?")
+                if ends_asking(answer)
                 else "done"
                 if self.store.get(f"reviewreq:{task['id']}")
                 else "progress"

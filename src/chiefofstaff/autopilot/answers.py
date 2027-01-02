@@ -394,16 +394,45 @@ class Answers:
         """Whether this card is Autopilot's to decide first (not drawn meanwhile)."""
         return kind in ANSWERED | PARKED_ONLY and self.takes(row)
 
-    async def decide_card(self: Autopilot, row: dict, draft: dict, answer: asyncio.Future):  # type: ignore[misc]
+    async def check_cards(self: Autopilot):  # type: ignore[misc]
+        """Questions in a worker's turn from before this run (0.1.83 RC1 QA, H3: turned on with a
+        worker already asking, nothing happened): each looked at once, as if asked now."""
+        run = self.run()
+        if run is None:
+            return
+        for draft in self.store.drafts("pending"):
+            answer = self.runtime.asks.requests.get(draft["id"])
+            row = self.store.find_session(draft["session_id"])
+            if draft["kind"] not in ANSWERED or draft["created_at"] >= run["started_at"]:
+                continue
+            if not answer or answer.done() or not row or not self.takes(row):
+                continue
+            if draft["id"] not in self.looked:
+                self.looked.add(draft["id"])
+                await self.decide_card(row, draft, answer, drawn=True)
+
+    async def decide_card(self: Autopilot, row: dict, draft: dict, answer: asyncio.Future,  # type: ignore[misc]
+                          drawn: bool = False):  # fmt: skip
         """A card held from the page while it is judged: answered into its turn, or parked (then
-        drawn, once, with its notification)."""
+        drawn, once, with its notification). `drawn`: it was the owner's before this run began
+        (check_cards), and is again when it isn't answered: as it was, its turn waiting, saying
+        why Autopilot didn't."""
         ticket = self.ticket()  # What it acts for: filed only if still so (holds).
-        self.deciding.add(draft["id"])
-        self.runtime.publish_state()
+        if not drawn:  # (The owner may be at it: never hidden from them meanwhile.)
+            self.deciding.add(draft["id"])
+            self.runtime.publish_state()
         target, kind = draft["target"], draft["kind"]
         task = self.task_of(row["id"])
         reason, verdict, offered, go_on = "", judge.Verdict(), [], ""
         found, reading, asked = "", None, {}
+
+        def leave(why: str, judged: str = "", to_go_on: bool = False):
+            if why == STOPPED or drawn:
+                self.release_card(row, draft, task, ticket, why, judged, drawn)
+            else:
+                self.park_card(row, draft, answer, task, why, judged, ticket=ticket,
+                               to_go_on=to_go_on)  # fmt: skip
+
         if kind in PARKED_ONLY:
             reason = "it asks for a sign-in or private values only you can give"
         elif not task:
@@ -415,7 +444,8 @@ class Answers:
         else:
             # When it only asks whether to go on, its task open: followed up (followups.py).
             asked = {"id": draft["id"], "text": target.get("question") or draft["text"],
-                     "options": list(target.get("choices") or [])}  # fmt: skip
+                     "options": list(target.get("choices") or []),
+                     "at": draft["created_at"]}  # fmt: skip
             reason = UNJUDGED
             with suppress(TimeoutError):
                 go_on, reason, found, reading = await asyncio.wait_for(
@@ -436,29 +466,20 @@ class Answers:
                 return  # The owner answered it first.
             if go_on and task and reading:
                 if not self.holds(ticket):
-                    self.release_card(row, draft, task, ticket)
+                    leave(STOPPED)
                 elif refused := self.follow_up_card(row, draft, answer, task, go_on, reading,
                                                     ticket):  # fmt: skip
-                    if refused == STOPPED:
-                        self.release_card(row, draft, task, ticket)
-                    else:
-                        self.park_card(row, draft, answer, task, refused, ticket=ticket,
-                                       to_go_on=True)  # fmt: skip
+                    leave(refused, to_go_on=True)
                 return
             if not reason and task:
                 reason = self.basis_still(task, verdict, offered)
             if not self.holds(ticket):
-                self.release_card(row, draft, task, ticket)
+                leave(STOPPED)
             elif reason:
-                self.park_card(row, draft, answer, task, reason, verdict.reason or found,
-                               ticket=ticket, to_go_on=bool(reading))  # fmt: skip
+                leave(reason, verdict.reason or found, to_go_on=bool(reading))
             elif refused := self.answer_card(row, draft, answer, task or {}, verdict, offered,
                                              ticket):  # fmt: skip
-                if refused == STOPPED:
-                    self.release_card(row, draft, task, ticket)
-                else:
-                    self.park_card(row, draft, answer, task, refused, verdict.reason,
-                                   ticket=ticket)  # fmt: skip
+                leave(refused, verdict.reason)
         finally:
             self.deciding.discard(draft["id"])
             self.settled.discard(draft["id"])
@@ -509,23 +530,26 @@ class Answers:
         return ""
 
     def release_card(self: Autopilot, row: dict, draft: dict, task: dict | None,  # type: ignore[misc]
-                     ticket: tuple[str, int] | None):  # type: ignore[misc]  # fmt: skip
-        """Stopped while it was judged: the card is the owner's, drawn as if Autopilot had never
-        held it (its turn waits for their answer), saying why; nothing answered."""
+                     ticket: tuple[str, int] | None, why: str = STOPPED,  # type: ignore[misc]
+                     judged: str = "", drawn: bool = False):  # fmt: skip
+        """Stopped while it was judged, or the owner's from before this run (`drawn`): the card is
+        theirs as if Autopilot had never held it (its turn waits for their answer), saying why;
+        nothing answered."""
         if ticket:
             with self.store.transaction():
                 entry = self.book.append(
-                    ticket[0], PARKED, f"Set aside “{draft['text'][:120]}”: {STOPPED}",
+                    ticket[0], PARKED, f"Set aside “{draft['text'][:120]}”: {why}",
                     state=PARKED, subject=f"card:{draft['id']}",
                     task_id=(task or {}).get("id", ""),
-                    why={"rule": "parked", "reason": STOPPED},
+                    why={"rule": "parked", "reason": why, **({"judge": judged} if judged else {})},
                     payload={"question": draft["text"], "kind": draft["kind"]},
                 )  # fmt: skip
                 self.store.set(f"autopilot:setaside:{draft['id']}",
-                               json.dumps({"why": STOPPED, "entry": entry["id"]}))  # fmt: skip
+                               json.dumps({"why": why, "entry": entry["id"]}))  # fmt: skip
         self.deciding.discard(draft["id"])
         self.settled.discard(draft["id"])
-        self.runtime.asks.draw(row, draft)
+        if not drawn:
+            self.runtime.asks.draw(row, draft)
 
     def park_card(self: Autopilot, row: dict, draft: dict, answer: asyncio.Future,  # type: ignore[misc]
                   task: dict | None, reason: str, judged: str = "",  # type: ignore[misc]
@@ -843,7 +867,8 @@ class Answers:
     # A6: a question a worker reported, once the Router's turn on it is over.
 
     async def check_questions(self: Autopilot):  # type: ignore[misc]
-        """Questions under Needs you that came in this run, the Router's turn over: judged."""
+        """Questions under Needs you, the Router's turn over: judged, each once in a run, those
+        from before it too (the run that turns it on looks at each anew: Autopilot.start)."""
         run = self.run()
         ticket = self.ticket()
         if run is None:
@@ -860,8 +885,8 @@ class Answers:
             if not question:
                 continue
             # Judged once each: a later question on the same task has its id, asked later.
-            key, at = f"autopilot:judged:{question['id']}", question.get("at", "")
-            if at < run["started_at"] or self.store.get(key) == at:
+            key = f"autopilot:judged:{question['id']}"
+            if self.store.get(key) == question.get("at", ""):
                 continue
             session_id = question["id"].split(":", 1)[0]
             row = self.store.find_session(session_id)

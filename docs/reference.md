@@ -373,7 +373,8 @@ that the other uses, a shared schema) are started together and told about each o
   meanwhile. When the other finishes, its result reaches those still at work.
 - A turn that ends without a report is never taken for a finished task: what it said is kept as
   progress and it is asked once whether it is done (or it goes to you, if you asked to see that
-  task); still silent, it waits for your *Accept*.
+  task); still silent, it waits for your *Accept*. Last words that ask you something (*Should I
+  continue?*) are a question: it waits under *Needs you*, its task open.
 - What they tell each other is information, never new work: a change of course (scope, approach,
   overlap) goes to the Router, which decides or asks you. Independent tasks started together are
   not linked.
@@ -1324,12 +1325,23 @@ and the sidebar *Autopilot until 6:00 PM*.
 - **It follows up with a worker whose task isn't done** (since 0.1.83), as you would with a
   "continue". A worker whose turn is over is told to go on after 10 quiet minutes, or 2 when its
   last words ask only whether to (*Should I continue?*, *要继续吗?*); a question or a card that asks
-  only that is answered so. The message restates the task's goal and says to do only that. It is
+  only that is answered so (below). The message restates the task's goal and says to do only that. It is
   marked as Autopilot's in the worker's chat (*Autopilot followed up: go on with “…”*), and kept in
   the record and under *Followed up* in *While you were away*.
+  - **What counts as asking only that:** the question's own words, with no choices or plain ones
+    (*Continue*, *Stop*); or its choices, when one goes on with the task and every other only stops
+    or waits: *Yes, write two.md (Recommended)* beside *Stop here*, *继续写 two.md* beside *先停*. It
+    is answered with that choice. All the choice says must be in the task as it was given: plain
+    words of going on (*the next one*, *step 2*, *the rest*), and files or things the task names.
+    Two ways to go on, a *No* that does something (*No, roll it back*), and anything the task
+    doesn't say wait for you. So may a worker whose task says to check with you, or to stop there
+    for now.
+  - **A worker that asks already when you turn it on** is looked at once then, as if it asked now.
+    What it doesn't answer stays yours as it was, saying why. One that stopped early without asking
+    is told to go on as above.
   - **It is silent when the next step may need your OK.** Each time, Chief of Staff reads all the
     worker said on its open tasks (its progress reports, and what it put off earlier), what it was
-    told, and its goal. It looks for steps it recognizes, in English and Chinese: for example a
+    told, and its goal; what a choice says it goes on to counts as what the worker does next. It looks for steps it recognizes, in English and Chinese: for example a
     table dropped, customers emailed, a payment, a DNS change, a deploy to production. Then its
     judge reads the same and must be sure nothing of the kind comes next. If a step is found, or the
     judge isn't sure or gives no answer, nothing is sent: the worker's last words come to you as a
