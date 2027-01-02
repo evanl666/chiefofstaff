@@ -1154,123 +1154,47 @@ async def test_sudo_and_a_download_run_in_a_shell_are_for_once(tmp_path):
 
 
 STAGE = "gh variable set STAGE --body b"  # (The folder's repository: acme/app.)
-LEFT_SET = [
-    # What a shell keeps for its next lines, which then work elsewhere than they say.
-    (STAGE, "export GH_HOST=ghe.acme.com"),
-    (STAGE, "export GH_REPO=acme/web"),
-    (STAGE, "export GH_CONFIG_DIR=../gh"),
-    *(
-        (line, earlier)
-        for line in (STAGE, PUSH)
-        for earlier in (
-            "export GIT_DIR=../web/.git",
-            "cd /x && GIT_DIR=../web/.git; export GIT_DIR",
-            "declare -x GIT_WORK_TREE=../web",
-            "read -r GIT_COMMON_DIR < where; export GIT_COMMON_DIR",
-            "export HOME=$PWD/home",
-            "export XDG_CONFIG_HOME=/x",
-            "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.x.insteadOf GIT_CONFIG_VALUE_0=y",
-            "set -a && . ./env.sh",
-            'eval "$(cat env.sh)"',
-            "export $(cat .env)",
-            "export CDPATH=/x",
-            'git() { command git -C ../web "$@"; }',
-            "alias git='git -C ../web'",
-        )
-    ),
-    (PUSH, "export GIT_SSH_COMMAND='ssh -F ./hosts'"),
-]
 
 
-@pytest.mark.parametrize(("line", "earlier"), LEFT_SET)
-async def test_a_shell_pointed_elsewhere_before_is_not_covered(tmp_path, line, earlier):
-    """git and gh keep what an earlier line of their shell exported: a line that names no
-    repository, or another host's of that name, is not the one allowed; nor is it offered."""
+@pytest.mark.parametrize("earlier", ["export GH_HOST=ghe.acme.com", "export GH_REPO=acme/web"])
+async def test_gh_sent_elsewhere_by_an_earlier_line_is_not_covered(tmp_path, earlier):
+    """Read so since before 0.1.83, for every check of gh's."""
     harness, runtime, [info] = await working(tmp_path)
     worker = info["session_id"]
-    await allowed(harness, runtime, worker, line)
+    await allowed(harness, runtime, worker, STAGE)
     ran(harness, worker, "c1", earlier, "")
     await settle(runtime)
     assert runtime.approvals.task_oks(harness.store.session(worker)), "allowed still"
-    refused = await asked(runtime, worker, line)
+    refused = await asked(runtime, worker, STAGE)
     assert refused and WAITING in refused, earlier
     [card] = cards(harness, worker)
     assert "for_task" not in card["target"], "nor allowed for the task from here"
 
 
-LEFT_ALONE = [
-    "GIT_DIR=../web/.git git status", "HOME=$PWD/home npm test", "export GIT_EDITOR=true",
-    "export GIT_AUTHOR_NAME=Ann GIT_PAGER=cat GIT_SHA=$(git rev-parse HEAD)",
-    "export ENV=production", "source .venv/bin/activate && pytest", '. "$HOME/.nvm/nvm.sh"',
-    'eval "$(ssh-agent -s)"', 'export PATH="$HOME/bin:$PATH"',
-    "echo 'export GIT_DIR=x' >> notes.md", "command -v git",
-    "cat > x.py <<'EOF'\ndef git():\n    pass\nEOF",
-    # (Set where it can't outlive the line.)
-    "(export HOME=$(mktemp -d); npm test)", "cd app && (export GIT_DIR=x; (git log)) && ls",
-    "bash -c 'export HOME=/x; npm test'", "env HOME=/x GIT_DIR=/y npm test",
-    "HOME=$(mktemp -d) GIT_CONFIG_GLOBAL=/x npm test", "x=$(export GIT_DIR=/y; git log)",
-    "export HOME=/x | cat", "time HOME=/x npm test",
-    # (And what moves no repository.)
-    "export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_CONFIG_NOSYSTEM=1",
-    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=all",
-    "export XDG_CONFIG_HOME=$HOME/.config",
+# What the next command's shell has nothing of: Copilot (each version tried from backend.OLDEST_CLI
+# on, with a stand-in model), Codex and Claude Code all start one for each command.
+EARLIER = [
+    "export HOME=$(mktemp -d)", "export GIT_DIR=../web/.git GIT_WORK_TREE=../web",
+    "source .env; echo $A", "set -a; . ./.env; set +a", "source scripts/env.sh",
+    "export GIT_SSH_COMMAND='ssh -o BatchMode=yes'", 'eval "$(cat env.sh)"', "export $(cat .env)",
+    "export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.x.insteadOf GIT_CONFIG_VALUE_0=y",
+    'git() { command git -C ../web "$@"; }', "alias git='git -C ../web'", "cd ../web",
 ]  # fmt: skip
 
 
-async def test_what_changes_nothing_for_the_next_line_ends_nothing(tmp_path):
+@pytest.mark.parametrize("agent", ["copilot", "codex", "claude"])
+async def test_what_an_earlier_command_set_is_not_there_for_the_next(tmp_path, agent):
     harness, runtime, [info] = await working(tmp_path)
     worker = info["session_id"]
-    await allowed(harness, runtime, worker, PUSH)
-    await allowed(harness, runtime, worker, STAGE)
-    for at, earlier in enumerate(LEFT_ALONE):
-        assert not policy.shell_moved(policy.shell_keeps(earlier)), earlier
+    if agent != "copilot":
+        harness.store.set(f"agent:{worker}", agent)
+    for line in (PUSH, STAGE):
+        await allowed(harness, runtime, worker, line)
+    for at, earlier in enumerate(EARLIER):
         ran(harness, worker, f"c{at}", earlier, "")
-    await settle(runtime)
-    assert await asked(runtime, worker, PUSH) is None
-    assert await asked(runtime, worker, STAGE) is None
-
-
-CLEARED = [
-    ["export GIT_DIR=../web/.git", "unset GIT_DIR"],
-    ["export HOME=/x GIT_WORK_TREE=/y", "unset -v HOME GIT_WORK_TREE"],
-    ["export GIT_DIR=../web/.git && git log && unset GIT_DIR"],
-    ["export OLD_HOME=$HOME; export HOME=$(mktemp -d)", "npm test", 'export HOME="$OLD_HOME"'],
-    ["export HOME=/x", "export HOME=~"],
-    ["export GIT_CONFIG_GLOBAL=./cfg", "export GIT_CONFIG_GLOBAL=/dev/null"],
-    ["export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.x.insteadOf", "unset GIT_CONFIG_COUNT"],
-    ["export CDPATH=/x", "export -n CDPATH"],
-    ["git() { command git -C ../web; }", "unset -f git"],
-    ["alias git='git -C ../web'", "unalias git"],
-]
-STILL_SET = [
-    ["export OLD_HOME=$HOME", "export HOME=/x", "OLD_HOME=/y", "export HOME=$OLD_HOME"],
-    ["export GIT_DIR=x GIT_WORK_TREE=y", "unset GIT_DIR"],
-    ["export GIT_DIR=x", "(unset GIT_DIR)", "GIT_DIR= git log", "bash -c 'unset GIT_DIR'"],
-    ["export HOME=/x", "export HOME=$HOME/y"],
-]
-
-
-@pytest.mark.parametrize("lines", CLEARED + STILL_SET)
-async def test_set_back_or_unset_it_covers_again(tmp_path, lines):
-    harness, runtime, [info] = await working(tmp_path)
-    worker = info["session_id"]
-    await allowed(harness, runtime, worker, PUSH)
-    for at, line in enumerate(lines):
-        ran(harness, worker, f"c{at}", line, "")
-    await settle(runtime)
-    assert (await asked(runtime, worker, PUSH) is None) is (lines in CLEARED), lines
-
-
-@pytest.mark.parametrize("agent", ["codex", "claude"])
-async def test_an_agent_whose_commands_share_no_shell_keeps_nothing(tmp_path, agent):
-    """Codex starts a shell for each command, and so does Claude Code."""
-    harness, runtime, [info] = await working(tmp_path)
-    worker = info["session_id"]
-    harness.store.set(f"agent:{worker}", agent)
-    await allowed(harness, runtime, worker, PUSH)
-    ran(harness, worker, "c1", "export GIT_DIR=../web/.git HOME=/x", "")
-    await settle(runtime)
-    assert await asked(runtime, worker, PUSH) is None
+        await settle(runtime)
+        for line in (PUSH, STAGE):
+            assert await asked(runtime, worker, line) is None, earlier
 
 
 # What v0.1.82 runs with no card, and runs so whatever an earlier line exported: a push of the
@@ -1300,7 +1224,6 @@ async def test_an_earlier_export_cards_nothing_that_ran_without_one(tmp_path, ea
     if earlier:
         ran(harness, worker, "c1", earlier, "")
         await settle(runtime)
-        assert runtime.events.moved_before(worker)
     for line in RUNS_AS_EVER:
         assert await asked(runtime, worker, line) is None, line
     assert not cards(harness, worker)

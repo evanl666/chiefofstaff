@@ -10,7 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_gh_tiers import WAITING, asked, cards, git, repository, started
+from conftest import settle
+from test_gh_tiers import WAITING, asked, cards, git, ran, repository, started
 from test_policy import SANITY, spent
 
 from chiefofstaff import policy
@@ -65,6 +66,23 @@ async def test_the_owners_own_pr_in_their_own_repository_is_reworded_at_once(
     harness, runtime, [info] = await started(tmp_path, yolo=yolo)
     github(harness, OWNERS, PULLS)
     assert await asked(runtime, info["session_id"], command) is None, command
+    assert not cards(harness)
+
+
+@pytest.mark.parametrize("yolo", [True, False], ids=["acts on its own", "asks first"])
+async def test_it_is_after_a_command_that_exported_something(tmp_path, yolo):
+    """Release QA's M6: a card after `source .env`, of which the next command's shell has none."""
+    harness, runtime, [info] = await started(tmp_path, yolo=yolo)
+    github(harness, OWNERS, PULLS)
+    worker = info["session_id"]
+    for at, earlier in enumerate(
+        ("source .env; echo $A", "set -a; . ./.env; set +a", "source scripts/env.sh",
+         "export HOME=$(mktemp -d)", "export GIT_SSH_COMMAND='ssh -o BatchMode=yes'")
+    ):  # fmt: skip
+        ran(harness, worker, f"c{at}", earlier, "")
+        await settle(runtime)
+        for command in (EDITED_AT_ONCE[0], EDITED_AT_ONCE[7]):
+            assert await asked(runtime, worker, command) is None, earlier
     assert not cards(harness)
 
 
