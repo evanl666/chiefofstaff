@@ -3745,7 +3745,7 @@ class TaskActions:
                 # stops now (the running command too), and it goes on with its other tasks, with
                 # what it was sent for them and never saw.
                 self.runtime.asks.cancel_requests(row["id"], why, keep_questions=task_id)
-                self.states[row["id"]].after_abort = True  # Its aborted turn owes no report.
+                self.states[row["id"]].aborting()  # Its aborted turn owes no report.
                 if handle := self.states.handle(row["id"]):
                     with suppress(Exception):
                         await handle.abort()
@@ -3809,7 +3809,7 @@ class TaskActions:
             self.runtime.drop_schedules(row["id"])
             if on_it:
                 self.runtime.asks.cancel_requests(row["id"], why, keep_questions=task_id)
-                self.states[row["id"]].after_abort = True
+                self.states[row["id"]].aborting()
                 if handle := self.states.handle(row["id"]):
                     with suppress(Exception):
                         await handle.abort()

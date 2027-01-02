@@ -764,3 +764,47 @@ async def test_two_messages_while_a_background_step_gives_up_its_slot_keep_the_w
     assert "First." in sent and "Second." in sent
     assert harness.store.session(worker)["status"] == "working"
     assert runtime.states[worker].busy, "its turn runs: its slot is taken"
+
+
+@pytest.mark.parametrize("how", ["sent at once", "sent once it has a slot", "to the Router"])
+async def test_a_worker_the_owner_stops_as_their_message_leaves_is_not_left_working(
+    harness, monkeypatch, how
+):
+    """0.1.83 RC1 QA, M5: Stop while a message is on its way to its agent, which starts no turn on
+    it: the send's end said "working", and no turn's end came to take that back."""
+    runtime = await harness.connect()
+    worker = await spawn(runtime, harness.router_id, "Lint")
+    if how == "to the Router":
+        worker = harness.router_id
+    fake = harness.session(worker)
+    fake.emit("session.idle")
+    await settle(runtime)
+    send, begun, admitted = fake.send, asyncio.Event(), asyncio.Event()
+
+    async def waits(*args, **kwargs):
+        begun.set()
+        await admitted.wait()
+        return await send(*args, **kwargs)
+
+    fake.send = waits
+    if how != "sent once it has a slot":
+        sending = asyncio.create_task(runtime.owner_send(worker, "Look at the tests too"))
+    else:
+        wants, full = runtime.workers.claim_slot, {"is": True}
+
+        async def claim(session_id):
+            return False if full["is"] else await wants(session_id)
+
+        monkeypatch.setattr(runtime.workers, "claim_slot", claim)
+        await runtime.owner_send(worker, "Look at the tests too")
+        runtime.update_session(worker, status="idle")
+        full["is"] = False
+        sending = asyncio.create_task(runtime.delivery.resume(worker))
+    await asyncio.wait_for(begun.wait(), 10)
+    await runtime.workers.interrupt(worker)
+    admitted.set()
+    await asyncio.wait_for(sending, 10)
+    await settle(runtime)
+    assert harness.store.session(worker)["status"] == "idle"
+    await runtime.owner_send(worker, "Now go on")
+    assert harness.store.session(worker)["status"] == "working", "the next one as usual"

@@ -139,6 +139,8 @@ class SessionState:
     held: bool = False
     # Counts the sends of what it was given (Delivery.send_pending).
     sends: int = 0
+    # Counts its stops (aborting): a send one came during may have started no turn.
+    stops: int = 0
     # Counts its turns' starts and ends: a check scheduled at a turn's end sees whether another
     # began or ended since.
     turn_mark: int = 0
@@ -243,6 +245,11 @@ class SessionState:
     def current_step(self) -> tuple[float, str, str]:
         """The same, with what it runs (the command)."""
         return min(self.steps.values()) if self.steps else (0.0, "", "")
+
+    def aborting(self):
+        """Its turn is being stopped (after_abort), or what is on its way to it now."""
+        self.after_abort = True
+        self.stops += 1
 
     def pop_resting(self, default: str) -> str:
         status, self.resting = self.resting or default, ""

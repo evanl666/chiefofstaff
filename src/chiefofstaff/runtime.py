@@ -9619,8 +9619,9 @@ class Runtime:
                 self.delivery.schedule_flush(session_id, 0)
         elif self.store.session(session_id)["status"] in {"starting", "working"}:
             # At work when Copilot refused it: what it was kept goes on in its slot.
+            stops = self.states[session_id].stops
             if await self.delivery.flush(session_id, await self.session_for(session_id)):
-                self.update_session(session_id, status="working")
+                self.delivery.at_work(session_id, stops)
         else:
             self.states[session_id].now = True  # As the owner's Send now.
             try:

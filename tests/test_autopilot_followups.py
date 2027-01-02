@@ -1264,6 +1264,44 @@ async def test_a_follow_up_lost_on_its_way_is_read_again_before_it_goes_again(
         assert not runtime.states[session].echo_wait, "nor looked for again"
 
 
+@pytest.mark.parametrize("starts", [False, True])
+async def test_a_worker_stopped_as_go_on_leaves_is_not_left_working(harness, starts):
+    """M5 (0.1.83 RC1 QA, 3 Stops of 20): the send of "go on" ends after Stop and no turn starts
+    on it, so nothing ever ends either: "working" for good. Should one start, it says so."""
+    runtime, made = await started(harness)
+    session, fake = made["session_id"], harness.session(made["session_id"])
+    await call_tool(runtime, "report", session, status="question", task_id=made["task_id"],
+                    summary=ASKS_ON)  # fmt: skip
+    fake.emit("session.idle")
+    await routers_turn_over(harness)
+    send, begun, admitted = fake.send, asyncio.Event(), asyncio.Event()
+
+    async def waits(*args, **kwargs):
+        begun.set()
+        await admitted.wait()
+        return await send(*args, **kwargs)
+
+    fake.send = waits
+    async with judge(harness, **MAY):
+        asking = asyncio.create_task(runtime.autopilot.check_questions())
+        await asyncio.wait_for(begun.wait(), 10)
+    await runtime.autopilot.stop(by="you", why="you pressed Stop")
+    admitted.set()
+    await asyncio.wait_for(asking, 10)
+    await settle(runtime)
+    assert harness.store.session(session)["status"] == "idle", "nothing runs"
+    assert not runtime.states[session].busy
+    assert runtime.tasks.get(made["task_id"])["status"] == "waiting", "with Go on"
+    if starts:
+        fake.emit("user.message", content=fake.raw_sent[-1])
+        fake.emit("assistant.turn_start")
+        await settle(runtime)
+        assert harness.store.session(session)["status"] == "working"
+        fake.emit("session.idle")
+        await settle(runtime)
+        assert harness.store.session(session)["status"] == "idle"
+
+
 # N3 (0.1.83): the owner writes to the Router while a follow-up waits.
 
 

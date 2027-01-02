@@ -293,6 +293,7 @@ class Delivery:
             # which opens once that turn is over (Runtime.reattach).
             return message
         claimed, sends = not self.states[session_id].busy, self.states[session_id].sends
+        stops = self.states[session_id].stops
 
         def slot_back():
             """The slot this took, free again: not once another message's turn was sent with it
@@ -367,11 +368,19 @@ class Delivery:
             self.runtime.add_message(session_id, "error", f"Delivery failed: {failed}.")
             raise RuntimeError(f"Could not deliver the message: {failed}.") from exc
         if sent:
-            self.runtime.update_session(session_id, status="working")
+            self.at_work(session_id, stops)
         elif claimed and row["role"] == WORKER and not self.has_unsent(session_id):
             # Nothing was left to send (Autopilot took its follow-up back at the last moment).
             slot_back()
         return message
+
+    def at_work(self, session_id: str, stops: int):
+        """What it was sent went: at work on it, unless it was stopped since this send began
+        (`stops`, before it). Then there may be no turn whose end would put it at rest again
+        (0.1.83 RC1 QA, M5: "working" for good); one that starts all the same says so itself
+        (Events.turn_start)."""
+        if self.states[session_id].stops == stops:
+            self.runtime.update_session(session_id, status="working")
 
     async def send_kept(self, session_id: str, message_id: int, attempt: int = 0):
         """A message kept after its send failed (deliver's `keep`): sent again once its session
@@ -420,9 +429,10 @@ class Delivery:
                 # (Runtime.recover resumes it).
                 self.copilot_down(session_id, why)
                 return
+            stops = state.stops
             try:
                 if await self.flush(session_id, await self.runtime.session_for(session_id)):
-                    self.runtime.update_session(session_id, status="working")
+                    self.at_work(session_id, stops)
             except Exception as exc:
                 logger.warning("Could not deliver held messages to %s.", session_id, exc_info=True)
                 if self.copilot_gone(exc, backend, connection, agent):
@@ -1819,9 +1829,10 @@ class Delivery:
             self.rest_after(row)  # As deliver does.
             # Stopped, Copilot may hold its session busy a while: steered, it takes it at once.
             mode: SendMode = "immediate" if self.states[session_id].after_abort else "enqueue"
+            stops = self.states[session_id].stops
             try:
                 if await self.flush(session_id, await self.runtime.session_for(session_id), mode):
-                    self.runtime.update_session(session_id, status="working")
+                    self.at_work(session_id, stops)
                 else:
                     self.states[session_id].busy = False
                     self.runtime.background(self.runtime.workers.pump())

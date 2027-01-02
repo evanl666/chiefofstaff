@@ -1506,7 +1506,9 @@ class Workers:
         self.runtime.asks.cancel_requests(session_id, f"Stopped by {by}.")
         self.states[session_id].after_refresh = ""  # Not "go on" once it is stopped.
         if row["role"] == WORKER:
-            self.states[session_id].after_abort = True
+            self.states[session_id].aborting()
+        else:
+            self.states[session_id].stops += 1  # (Its next message queues as usual.)
         if row["status"] in {"working", "queued", "starting"} or self.states[session_id].held:
             # (Held: its turn over, a command it left running goes on: that is what stops.)
             # Recorded before the abort: the turn's end (idle) can arrive before the abort
