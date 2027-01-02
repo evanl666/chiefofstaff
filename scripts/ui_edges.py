@@ -21517,9 +21517,14 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
 
     store, autopilot = runtime.store, runtime.autopilot
     before = store.settings()
-    # (What earlier rounds wrote to the Router is heard by now: nothing goes out before that.)
-    runtime.states.handle(runtime.router_id()).emit("session.idle")
-    await settle(runtime)
+    # (What earlier rounds wrote to the Router is heard by now, a turn for each batch of it:
+    # nothing goes out before that.)
+    for _ in range(20):
+        runtime.states.handle(runtime.router_id()).emit("session.idle")
+        await settle(runtime)
+        if not autopilot.hearing():
+            break
+    assert not autopilot.hearing(), "the Router is done with what earlier rounds wrote it"
     await ticked(runtime, autopilot_repos=[])
     await autopilot.start(None, by="home")
     told = await fresh_started(runtime, "Convert the config files")
