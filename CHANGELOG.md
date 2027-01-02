@@ -33,9 +33,9 @@
 - **A question about something else is yours to answer.** *Merge PR 13?* could get the answer you
   gave to *Merge PR 12?*. What a question names (a command, file, PR, person, version, date…) now
   tells it apart; the same question in other words still isn't asked twice.
-- **Your words in a worker's chat answer the card they are about.** With two cards open, "Allow
-  once" counted for both. It now answers the one it points to, or all when you say so (*yes to
-  both*).
+- **Your words in a worker's chat answer the decision they are about.** With two decision cards
+  open, one answer counted for both. It now answers the one it points to, or all when you say so
+  (*yes to both*). With one open, whatever you write there is still taken as its answer.
 - ***Allow once* covers what its card said.** With *Ask first* it let the command past later checks
   too. A check the card didn't name now has its own card; what it named isn't asked again.
 - **The safety check sees through more disguises.** `C=$(echo gh auth token); $C` and
