@@ -159,7 +159,9 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
                     assert page.locator(".feature-grid article").count() == 8
                     # The product itself has to show before any scrolling, not only the words.
                     shot = page.locator(".product-shot").bounding_box()
-                    assert shot and (width < 700 or shot["y"] < FIRST_SCREEN_PX)
+                    assert shot and (width < 700 or shot["y"] < FIRST_SCREEN_PX), (
+                        f"Product starts too low: {shot} at {width}px"
+                    )
                     # Exercise browser-native controls without relying on an app bundle.
                     page.keyboard.press("Tab")
                     assert page.locator(".skip-link").evaluate("e => e === document.activeElement")
