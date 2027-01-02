@@ -2573,12 +2573,15 @@ async def round_six(runtime, browser, failures: list[str]):
     needs = page.locator("#needs > .items")
     held = needs.locator(":scope > *").first
     await held.hover()
-    before = await needs.evaluate("list => [...list.children].map((n) => n.dataset.key).join()")
+    # (Which rows, not what each says: one may be marked read meanwhile.)
+    rows = """list => [...list.children].map(
+      (n) => n.dataset.key.split(":").slice(0, 2).join(":")).join()"""
+    before = await needs.evaluate(rows)
     arrived = runtime.tasks.create(reporter, "Arrived while hovered", "x", status="review")
     runtime.tasks.update(arrived["id"], result="New result.")
     runtime.task_actions.publish(runtime.tasks.get(arrived["id"]))
     await expect(page.locator("#needs")).to_contain_text("Arrived while hovered", timeout=10000)
-    after = await needs.evaluate("list => [...list.children].map((n) => n.dataset.key).join()")
+    after = await needs.evaluate(rows)
     assert after.startswith(before), ("its rows keep their places; new at the end", before, after)
     await page.mouse.move(700, 450)
     # Then in its place: the newest of the tasks (drafts come first).
@@ -21510,7 +21513,7 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
     from autopilot_world import ticked
 
     from chiefofstaff import ingress
-    from chiefofstaff.autopilot import followups
+    from chiefofstaff.autopilot import basis, followups
 
     store, autopilot = runtime.store, runtime.autopilot
     before = store.settings()
@@ -21533,6 +21536,8 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
         (told, "c-follow", "git commit -am 'Part one'", "", 0, datetime.now(UTC).isoformat()),
     )
     wants, run = runtime.workers.wants_slot, autopilot.run()
+    # (A habit an earlier round wrote may rule the step out.)
+    habits, basis.owner_habits = basis.owner_habits, lambda *_: []
 
     def follow(session: str):
         row = store.session(session)
@@ -21596,6 +21601,7 @@ async def round_autopilot_follows_up(runtime, browser, failures: list[str]):
         said = (await autopilot.stop(by="you", why="you pressed Stop"))["said"]
         assert "1 follow-up not yet sent withdrawn" in said and "answer" not in said, said
     finally:
+        basis.owner_habits = habits
         runtime.workers.wants_slot = wants
         if autopilot.run() is not None:
             await autopilot.stop(by="you", why="you pressed Stop")
@@ -23987,6 +23993,14 @@ async def round_panel_new_item_under_pointer(runtime, browser, failures: list[st
         before = await effect()
         if held:
             await page.dispatch_event(held, "click")
+        # (When each click is made, from before it comes: on a slow page, 190 workers in a whole
+        # run, the first may be made once it has been there half a second, and acts then.)
+        since = await page.evaluate("""() => {
+          window.clicksAt ??= (addEventListener("click", (event) =>
+            window.clicksAt.push(event.timeStamp), true), []);
+          window.clicksAt.length = 0;
+          return performance.now();
+        }""")
         drawn = await arrive()
         await page.wait_for_function(f"() => {drawn}", polling="raf", timeout=15000)
         there = await page.evaluate(WHAT_IS_AT, spot)
@@ -23994,6 +24008,10 @@ async def round_panel_new_item_under_pointer(runtime, browser, failures: list[st
         await page.mouse.click(*spot)
         await page.wait_for_timeout(400)
         took = [await effect() != before]
+        made = await page.evaluate("() => window.clicksAt[0] || 0") - since
+        if took[0] and made > 450:
+            log(f"  {name}: the first click was made {made:.0f} ms after: too late to tell")
+            return [False, True]
         await page.wait_for_timeout(200)
         await page.mouse.click(*spot)
         for _ in range(60):
