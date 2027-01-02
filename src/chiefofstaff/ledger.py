@@ -152,11 +152,95 @@ def apart(a: frozenset[str], b: frozenset[str], values: frozenset[str] = frozens
 ADDS = re.compile(r"\b(?:and|plus|also)\b|&|和|以及|并且|还有|同时", re.IGNORECASE)
 # How a question in Chinese asks at all: of no choice in particular (and its pairs with the words
 # around them neither).
-POLITE = re.compile("可不可以|能不能|要不要|行不行|可以吗|行吗|好吗|可否|能否|是否|可以|请问|吗|呢")
+POLITE = re.compile(
+    "可不可以|能不能|要不要|行不行|可以吗|行吗|好吗|可否|能否|是否|可以|请问|吗|呢|"
+    "(?:请|麻烦)(?:你|您)?(?:决定|选择|确认|拍板|定|选)(?:一下|下)?"
+)
 
 
 # Words that join two others: a word more after one is no closer name ("cents or whole units").
 JOINS = frozenset("or and to of in on for with".split())
+# What ends a label or a clause: what follows starts anew ("Invoices: …", "[billing] …",
+# "Invoices - …", "For invoices, …", 【账单】…).
+BREAK = re.compile("[:;,.!?()\\[\\]{}|\\n\u3001\u3002\u3010\u3011\u2014]|\\s(?:[-\u2013/>]+|=>)\\s")
+
+
+def stems(words: str) -> frozenset[str]:
+    return frozenset(stem(word) for word in words.split())
+
+
+# What a question says is done, or how, and not which thing it is about: "Invoices: round totals
+# to cents?" asks what "Invoices: totals in cents?" does (QA 0.1.83), and "Invoices: monthly totals
+# …" may not. Words that hardly ever name a thing; when unsure, a word is a closer name.
+DONE = stems(
+    "abort absorb accept acknowledge acquire activate adapt adjust adopt aggregate align "
+    "allocate allow alter always amend announce append apply arrange ask assemble assign "
+    "assume authenticate avoid await calculate choose cite clamp classify coalesce collapse "
+    "collect combine compare compile compress compute concatenate condense confirm "
+    "consolidate consume crop deactivate debounce decide decline decode decrease decrypt "
+    "deduct dedupe deduplicate defer define delegate deliver demote deny deprecate derive "
+    "describe detach detect determine disallow discard disclose dismiss dispatch distribute "
+    "divide embed emit encourage encrypt enforce enqueue enrich ensure enumerate erase "
+    "escalate evaluate evict exclude exempt expand expose extend extract flatten flip flush "
+    "forbid fulfil generate give honor ignore implement impose include increase increment "
+    "infer inform ingest inherit inject insert inspect interpolate interpret invalidate "
+    "invert invoke isolate join keep locate maintain mandate mark mask memoize migrate mimic "
+    "multiply mute obfuscate omit onboard overwrite paginate parse perform persist pluralize "
+    "populate postpone predict prefer prefetch prepare prepend preserve prevent prohibit "
+    "promote propagate protect provide provision prune publish purge raise rank reassign "
+    "rebuild recalculate receive recommend reconcile reconnect redact redeem reduce refuse "
+    "regenerate reindex relocate remember remind renew reorder rephrase replicate reproduce "
+    "require reschedule resize resolve respect restrict restructure resubmit retain retrieve "
+    "reveal revise revoke rewrite round serialize serve settle shorten shrink shuffle "
+    "simulate snooze squash stagger strip submit substitute subtract suggest suppress suspend "
+    "terminate throttle tighten tolerate transcribe transform transmit treat trim truncate "
+    "tweak unlock unpublish use validate verify waive warn withdraw withhold wrap"
+)
+# These may ("the store page", "store hours"): what is done only to several, no such name's
+# ("store session tokens").
+DONE_TO = stems(
+    "attach cap convert create delete encode fetch format hide highlight limit move name pad "
+    "pause put reject remove rename render replace restart resume retry reuse rotate save "
+    "send set show skip sort store take translate"
+)
+# (What the second word of such a name is.)
+NAMED = frozenset(
+    "buttons colors colours conflicts credits errors events fields hours icons keys limits links "
+    "locations modes names notes options orders pages permissions points policies requests rules "
+    "settings sizes states strings tables tags times".split()
+)
+# Most words that end so say how; these name one.
+NAMES_IN_LY = frozenset(
+    "anomaly assembly butterfly costly daily early elderly emily family fortnightly friendly "
+    "hourly italy july kelly likely molly monopoly monthly nightly only orderly quarterly reply "
+    "sally supply timely weekly yearly".split()
+)
+# How much of an option: "whole units or cents" offers what "units or cents" does.
+MEASURES = stems("whole full exact")
+# Labels that are what is done: what follows names the thing ("Delete: store pages?").
+DOES = frozenset(
+    "approve cancel close delete disable drop enable install kill merge reject remove rename "
+    "restart revert stop uninstall".split()
+)
+# The same in Chinese: what is done, and the words before it that say how, or to what.
+HAN_DONE = (
+    "四舍五入|取整|进位|舍去|截断|显示|展示|保存|存储|存放|使用|采用|改用|选用|限制|限定|命名|保留|"
+    "设为|设定|设成|改成|改为|换成|发送|发给|计算|隐藏|忽略|跳过|重试|始终|总是|一律|一直"
+)
+HAN_HOW = "统一|自动|直接|立即|马上|应该|需要|继续|都|先|再|应|需|要|把|将|用|按"
+HAN_ACTS = re.compile(f"(?:{HAN_HOW})*+(?:{HAN_DONE})(?:{HAN_HOW}|{HAN_DONE})*+")
+HAN_FIRST = re.compile(f"(?:{HAN_HOW})++")
+HAN_NEXT = re.compile(HAN_DONE)
+# What makes the word before it a name (显示名称, 重试次数), and an act (四舍五入到分).
+HAN_NAMED = re.compile(
+    "名|按钮|方式|规则|权限|路径|空间|次数|时间|时长|期限|条件|列表|"
+    "字段|页|图标|位置|格式|顺序|状态|周期|策略|范围|说明|选项|功能|"
+    "结果|模式|类型|数量|大小|目录|文件|服务|菜单|键|率|的"
+)
+HAN_AFTER = frozenset("到为成在至给于进用按以")
+HAN_DOES = tuple(
+    "重启 删除 移除 关闭 停止 取消 卸载 安装 禁用 启用 批准 拒绝 合并 回滚 重命名".split()
+)
 
 
 def shared_start(one: str, other: str) -> int:
@@ -167,28 +251,102 @@ def shared_start(one: str, other: str) -> int:
     )
 
 
+def several(words: Sequence[tuple[str, bool]]) -> bool:
+    """Whether the name a question goes on with is of several things ("session tokens in …")."""
+    for word, starts in words:
+        if starts or word in VALUE_STOP or word in JOINS:
+            return False
+        if word == "data" or (len(word) > 3 and word[-1] == "s" and word[-2] not in "sui"):
+            return True
+    return False
+
+
+def acts(words: list[tuple[str, bool]], at: int) -> bool:
+    """Whether a question's word says what is done, or how, not which thing: the first after its
+    label, or one right before "to", "in" and the like ("totals round to cents"). `words`: each
+    with whether a label or a clause ended before it (`split_words`)."""
+    (before, _), (word, starts), (after, _) = words[at - 1 : at + 2]
+    known = stem(word)
+    done = known in DONE or (len(word) > 5 and word.endswith(("ize", "ify")))
+    if not starts:
+        return done and after in JOINS
+    if known in MEASURES:
+        return words[at + 2 : at + 3] == [("or", False)]
+    return before not in DOES and (
+        done
+        or (len(word) > 4 and word.endswith("ly") and word not in NAMES_IN_LY)
+        or (known in DONE_TO and after not in NAMED and several(words[at + 1 : at + 4]))
+    )
+
+
+def han_acts(added: str, before: str, after: str, starts: bool) -> bool:
+    """The same of what one question in Chinese adds within another's words."""
+    if len(added) > 12 or HAN_NAMED.match(after):
+        return False
+    if not starts:
+        return after[:1] in HAN_AFTER and bool(HAN_ACTS.fullmatch(added))
+    if before.endswith(HAN_DOES):
+        return False
+    first = HAN_FIRST.fullmatch(added) and HAN_NEXT.match(after)  # (自动 before 保存…)
+    return bool(first or HAN_ACTS.fullmatch(added))
+
+
+def split_words(text: str) -> list[tuple[str, bool]]:
+    """A text's words, each with whether a label or a clause ended before it."""
+    found, at = [], 0
+    for word in LATIN.finditer(text):
+        found.append((word[0], bool(BREAK.search(text, at, word.start()))))
+        at = word.end()
+    return found
+
+
+def split_han(text: str) -> tuple[str, set[int]]:
+    """A text's Chinese characters in a row, and where a label or a clause ended before one."""
+    parts: list[str] = []
+    starts: set[int] = set()
+    at = size = 0
+    for run in catalog.CJK.finditer(text):
+        if BREAK.search(text, at, run.start()):
+            starts.add(size)
+        parts.append(run[0])
+        size += len(run[0])
+        at = run.end()
+    return "".join(parts), starts
+
+
 def closer(one: str, other: str, words: frozenset[str]) -> bool:
     """Whether a question says more closely which thing another is about, one of `words` (its
     own) set within the other's: "Restart the billing server?" of "Restart the server?",
-    重启计费服务器 of 重启服务器."""
+    重启计费服务器 of 重启服务器. Not one that says what is done, or how (`acts`)."""
     mine, theirs = (
         POLITE.sub(" ", unicodedata.normalize("NFKC", heuristic_view(text)).casefold())
         for text in (one, other)
     )
-    said, beside = ([stem(word) for word in LATIN.findall(text)] for text in (mine, theirs))
-    pairs = set(pairwise(beside))
+    written = split_words(mine)
+    said = [stem(word) for word, _ in written]
+    pairs = set(pairwise(stem(word) for word in LATIN.findall(theirs)))
     if any(
         word in words
         and before not in JOINS
         and not after[0].isdigit()  # ("Publish version 0.1.82?")
         and (before, after) in pairs
-        for before, word, after in zip(said, said[1:], said[2:], strict=False)
+        and not acts(written, at)
+        for at, (before, word, after) in enumerate(zip(said, said[1:], said[2:], strict=False), 1)
     ):
         return True
-    a, b = ("".join(catalog.CJK.findall(text)) for text in (mine, theirs))
+    (a, starts), (b, _) = split_han(mine), split_han(theirs)
     start = shared_start(a, b)
     end = shared_start(a[start:][::-1], b[start:][::-1])
-    return bool(start and end) and start + end == len(b) and len(a) - len(b) > 1
+    more = len(a) - len(b)
+    if not (start and end) or start + end != len(b) or more < 2:
+        return False
+    # (What is added may start as what follows it does: each place it can stand in.)
+    places = [start]
+    while places[-1] > 1 and a[places[-1] - 1] == a[places[-1] - 1 + more]:
+        places.append(places[-1] - 1)
+    return not any(
+        han_acts(a[at : at + more], a[:at], a[at + more :], at in starts) for at in places[:12]
+    )
 
 
 def words_of(new: Ask, old: Ask) -> tuple[frozenset[str], frozenset[str]]:

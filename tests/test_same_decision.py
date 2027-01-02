@@ -12,6 +12,7 @@ import json
 import pytest
 from conftest import call_tool, settle
 
+from chiefofstaff.ledger import likeness
 from chiefofstaff.models import DraftDecision
 
 ALLOW = ["Allow once", "Do not run"]
@@ -735,6 +736,118 @@ async def test_autopilots_decision_answers_no_question_about_something_else(harn
     )
     assert earlier["question"] == first and "Asked the owner" in said, said
     assert "autopilot_earlier" not in cards(harness)[again]["target"]
+
+
+LABELS = ["Invoices: ", "Re: ", "Re: Invoices: ", "[billing] ", "Invoices - ", "Invoices \u2014 ",
+          "ACME-12: ", "For invoices, "]  # fmt: skip
+HAN_LABELS = ["账单：", "账单: ", "【账单】", "[账单] ", "账单 - ", "关于账单，"]
+
+# After one label: one choice, in two workers' words.
+LABELLED = [
+    ("round totals to cents or to whole units?", "totals in whole units or cents?"),
+    ("show invoice totals in cents or whole units?", "invoice totals, whole units or cents?"),
+    ("store session tokens in Redis or Postgres?", "session tokens, Postgres or Redis?"),
+    ("limit attempts per IP or per account?", "attempts limited per account or per IP?"),
+    ("name columns in English or Chinese?", "columns in Chinese or English?"),
+    ("summarize reports in English or Chinese?", "reports in Chinese or English?"),
+    ("migrate users in May or June?", "users in June or May?"),
+    ("always round totals to cents?", "round totals to cents?"),
+    ("automatically retry uploads on failure?", "retry uploads on failure?"),
+    ("whole units or cents for totals?", "units or cents for totals?"),
+    ("cents or whole units for totals?", "totals in whole units or cents?"),
+    ("totals round to cents or units?", "totals to cents or units?"),
+]
+HAN_LABELLED = [
+    ("四舍五入总额到分还是到元？", "总额到分还是到元？"),
+    ("总额四舍五入到分还是到元？", "总额到分还是到元？"),
+    ("显示总额用元还是用分？", "总额用元还是用分？"),
+    ("限制登录次数按账号还是按 IP？", "登录次数按账号还是按 IP？"),
+    ("始终四舍五入总额到分吗？", "四舍五入总额到分吗？"),
+    ("自动保存草稿吗？", "保存草稿吗？"),
+]
+
+# Two choices: another label, or a word after the label that says which thing.
+LABELLED_APART = [
+    ("Invoices: round totals to cents or units?", "Receipts: round totals to cents or units?"),
+    ("Invoices: round totals to cents or units?", "Receipts: totals in units or cents?"),
+    ("[billing] round totals to cents?", "[payroll] round totals to cents?"),
+    ("PR 12: squash commits or keep them?", "PR 13: squash commits or keep them?"),
+    ("PR 12: squash commits or keep them?", "PR 13: commits squashed or kept?"),
+    ("staging: restart workers now?", "prod: restart workers now?"),
+    ("staging: restart workers now?", "prod: workers restarted now?"),
+    ("v1.2: publish notes now?", "v1.3: publish notes now?"),
+    ("Ops: restart the billing server?", "Ops: restart the server?"),
+    ("Restart: billing server now?", "Restart: server now?"),
+    ("Delete: store pages now?", "Delete: pages now?"),
+    ("Cleanup: customer backups older than a month?", "Cleanup: backups older than a month?"),
+    ("Cleanup: log files older than a month?", "Cleanup: files older than a month?"),
+    ("Invoices: monthly totals in cents or units?", "Invoices: totals in cents or units?"),
+    ("Invoices: round totals to cents or units?", "Invoices: show totals in cents or units?"),
+    ("Invoices: never round totals?", "Invoices: round totals?"),
+    ("Access: only admins see totals?", "Access: admins see totals?"),
+    ("Toolbar: delete button red or grey?", "Toolbar: button red or grey?"),
+    ("Site: store page live?", "Site: page live?"),
+    ("账单：四舍五入总额到分还是到元？", "收据：总额到分还是到元？"),
+    ("PR 12：现在合并吗？", "PR 13：现在合并吗？"),
+    ("【预发】重启服务吗？", "【生产】重启服务吗？"),
+    ("重启：计费服务器吗？", "重启：服务器吗？"),
+    ("运维：重启计费服务器吗？", "运维：重启服务器吗？"),
+    ("清理：客户备份保留一个月吗？", "清理：备份保留一个月吗？"),
+    ("账单：月度总额到分还是到元？", "账单：总额到分还是到元？"),
+    ("上传：重试次数 3 还是 5？", "上传：次数 3 还是 5？"),
+    ("资料：显示名称必填吗？", "资料：名称必填吗？"),
+]
+
+
+@pytest.mark.parametrize(
+    ("label", "pairs"),
+    [(label, LABELLED) for label in LABELS] + [(label, HAN_LABELLED) for label in HAN_LABELS],
+)
+def test_a_label_before_two_questions_makes_them_no_two_choices(label, pairs):
+    """0.1.83 RC1 (page QA, M2): the verb after a label was read as a closer name of the thing
+    after it, as "billing" is in "the billing server"."""
+    for one, other in pairs:
+        for first, then in ((one, other), (other, one)):
+            assert likeness(label + first, label + then)[0] == "same", (first, then)
+
+
+@pytest.mark.parametrize(("one", "other"), LABELLED_APART)
+def test_another_label_or_a_closer_name_after_one_is_another_choice(one, other):
+    assert likeness(one, other)[0] != "same"
+    assert likeness(other, one)[0] != "same"
+
+
+@pytest.mark.parametrize(
+    ("card", "report", "note", "options"),
+    [
+        (
+            "Invoices: round totals to cents or to whole units?",
+            "Invoices: totals in whole units or cents?",
+            "Invoices: your call: totals in cents or whole units?",
+            ["Cents", "Whole units"],
+        ),
+        (
+            "账单：四舍五入总额到分还是到元？",
+            "账单：总额到分还是到元？",
+            "账单：请定一下，总额到分还是到元？",
+            ["到分", "到元"],
+        ),
+    ],
+)
+async def test_a_labelled_choice_of_two_workers_and_the_router_is_one_item(
+    harness, card, report, note, options
+):
+    runtime = await harness.connect()
+    one = await spawn(runtime, harness.router_id, "Billing API")
+    two = await spawn(runtime, harness.router_id, "Billing page", why_new="parallel")
+    for worker in (one, two):
+        harness.store.set(f"req:{worker['task_id']}", "9001")
+    await ask(runtime, one["session_id"], card, options)
+    await call_tool(runtime, "report", two["session_id"], status="question", summary=report,
+                    options=options)  # fmt: skip
+    await call_tool(runtime, "notify_owner", harness.router_id, needs_action=True, text=note)
+    [subject] = runtime.snapshot()["subjects"]
+    assert subject["asked_by"] == "asked by 2 workers + the Router"
 
 
 def test_a_question_asked_in_slack_is_not_another_with_the_same_options():

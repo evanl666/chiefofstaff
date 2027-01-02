@@ -417,8 +417,8 @@ DAY = re.compile(
     r"|(?:(?P<y3>\d{4})\s?年\s?)?(?<!\d)(?P<m3>\d{1,2})\s?月\s?(?P<d3>\d{1,2})\s?[日号]"
 )
 MONTH_ALONE = re.compile(
-    rf"(?<![A-Za-z])(?:in|by|until|before|after|since|from|to|for|of|early|mid|late|next|this)[ -]"
-    rf"{MONTH.format('month')}(?![A-Za-z0-9_])"
+    r"(?<![A-Za-z])(?:in|by|until|before|after|since|from|to|for|of|or|and|early|mid|late|next|"
+    rf"this)[ -]{MONTH.format('month')}(?![A-Za-z0-9_])"
 )
 WEEKDAY = re.compile(
     r"(?<![A-Za-z])(?i:(mon|tues|wednes|thurs|fri|satur|sun)days?)(?![A-Za-z])|"
