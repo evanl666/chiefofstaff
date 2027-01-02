@@ -2331,8 +2331,9 @@ says so. Allowed, that exact command may run once, in that worker's session and 
 half an hour; the worker is told to run it now. It may run with a check of the worker's own after
 it, on the same line, joined by `;`, `&&` or `||`: commands that only read (gh's `view`, `list`,
 `status`, `diff` and `checks` of its repository, PR, issue, release, run, workflow, label and
-gist commands, with the command right after the group, and `gh run watch`; `gh api` with no
-method but GET or HEAD, no field and no input, never GraphQL; git's reading commands and
+gist commands, with the command right after the group, `gh run watch`, and `gh variable get` and
+`list`; `gh api` with no method but GET or HEAD, no field and no input, never GraphQL; git's
+reading commands and
 `git ls-remote`; `ls`, `cat`, `head`, `tail`, `grep`, `wc`, `echo`, `printf`, `test`, `true`,
 `pwd`, `sleep`, `date`, `du`, `whoami`, `uname`, `jq`, the checksums (`sha256sum`, `shasum`,
 `md5`…) and the like, with no option or operand that writes or runs something: not `printf -v`,

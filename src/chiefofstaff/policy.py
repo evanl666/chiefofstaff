@@ -1101,9 +1101,8 @@ def shell_words(text: str) -> list[str]:
 # A text is read a stretch at a time, each between two runs of its separators (stretches),
 # and one STRETCH_FROM long or longer once wherever it stands (stretch_words): a part of a line
 # read alone (gated_parts) is not read again. But one where a word is read past a separator
-# (ACROSS: `B=(x)` an array, `B[;]=x` an assignment) or that may hold more than MOST_TOKENS
-# words (each of its words ends at a space, a separator or its end: at most as many as those,
-# and its separators): read whole, as each was before (0.1.73 RC4, CI's full-size job).
+# (ACROSS: `B=(x)` an array, `B[;]=x` an assignment): read whole, as each was before (0.1.73 RC4,
+# CI's full-size job).
 STRETCH_FROM = 1024
 ACROSS = re.compile(
     r"=\(|[A-Za-z_][A-Za-z0-9_]*\[[^\]\s'\"\\]*[" + re.escape(SEPARATORS) + r"][^\]\s'\"\\]*\]\+?="
@@ -1183,22 +1182,19 @@ def words_of(text: str) -> list[str]:
     """text_words' reading of a text: a long one a stretch at a time."""
     spaces = text.count(" ") + text.count("\t") + text.count("\r")
     separators = sum(map(text.count, SEPARATORS))
-    if (
-        len(text) < STRETCH_FROM
-        or spaces + separators >= MOST_TOKENS
-        or (("=(" in text or "[" in text) and ACROSS.search(text))
-    ):
+    if len(text) < STRETCH_FROM or (("=(" in text or "[" in text) and ACROSS.search(text)):
         return words_read(text)
     if spaces + 2 * separators < MOST_TOKENS:
         return stretch_read(text)
-    # (By the count above, which takes each separator for a word's end too, it may hold
-    # MOST_TOKENS words: 30,000 `PATH=/x:$PATH;`, 0.1.76. Read a stretch at a time while under
-    # them; where that raises, or reaches them, the whole text is read as before, and says what
-    # it is.)
+    # (Each of its words ends at a space, a separator or its end, so by the count above it may hold
+    # MOST_TOKENS words: 30,000 `PATH=/x:$PATH;`, 0.1.76. Read a stretch at a time until past
+    # them: the whole text, read as before, would be too complex there too. Where that can't tell
+    # (a quote that doesn't close, as many words as may be), it is read so, and says what it is.)
     try:
-        return stretch_read(text, MOST_TOKENS)
-    except (ValueError, TooComplexError):
+        words = stretch_read(text, MOST_TOKENS + 2)
+    except ValueError:
         return words_read(text)
+    return words if len(words) <= MOST_TOKENS else words_read(text)
 
 
 def stretch_read(text: str, most: int | None = None) -> list[str]:
@@ -22549,7 +22545,8 @@ def named_commands(text: str) -> list[tuple[tuple[str, ...], tuple[str, ...]]]:
     text = CALLS.sub(" ", text.replace("\\\n", "").translate(NAMED_QUOTES))
     parts = NAMED_PARTS.split(text)
     if text.isascii() and not ENTERING.search(text):  # (Only those that reach one count.)
-        parts = [p for p in parts if len(p) > PLACE_READ or p == APART_MARK or KEY_HINT.search(p)]
+        reach = {p for p in set(parts) if len(p) > PLACE_READ or KEY_HINT.search(p)}
+        parts = [p for p in parts if p in reach or p == APART_MARK]
     for part in parts:
         if part == again:
             continue  # (It says no more: it enters no folder, and has no braces to count.)
@@ -22623,8 +22620,9 @@ def held_stretches(texts: Iterable[str]) -> tuple[list[str], bool]:
         text = text.translate(HELD_MARKS)
         parts = HELD_PARTS.split(text)
         if text.isascii():  # (One that names no tool, nor starts with one of HELD_STARTS: none.)
-            parts = [p for p in parts if len(p) > PLACE_READ or p == APART_MARK
-                     or HELD_FIRST.search(p) or HELD_TOOLS.search(p)]  # fmt: skip
+            named = {p for p in set(parts) if len(p) > PLACE_READ
+                     or HELD_FIRST.search(p) or HELD_TOOLS.search(p)}  # fmt: skip
+            parts = [p for p in parts if p in named or p == APART_MARK]
         for part in parts:
             if part == APART_MARK:
                 entered = ""
