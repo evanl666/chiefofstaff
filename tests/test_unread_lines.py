@@ -276,3 +276,27 @@ def test_what_was_allowed_for_the_task_is_for_a_line_that_says_it_plainly(action
         assert not getattr(held, "scopes", ()), (way, held)
         held, used = tasked(line)
         assert held is not None and not getattr(held, "scopes", ()) and not used, (way, held)
+
+
+def test_a_line_too_complex_is_split_into_words_once(monkeypatch):
+    """CI's full-size tier on 0.1.83 RC1: such a line is judged by what it names, and each of its
+    readers split it into words again, up to the limit, as why it can't be read wasn't kept."""
+    line, asked, read = "grep '[ab]' f; " * (policy.MOST_TOKENS // 3), [], policy.words_of
+    monkeypatch.setattr(policy, "words_of", lambda text: asked.append(text) or read(text))
+    assert answer(line) == "runs" and asked.count(line) == 1
+    for _ in range(2):
+        with pytest.raises(policy.TooComplexError):
+            policy.text_words(line)
+    assert asked.count(line) == 1
+
+
+@pytest.mark.parametrize("before", ["echo ", "X=1 echo 'a b'\t", "echo a\\ ", "echo 'a ", "echo a"])
+def test_what_one_long_echo_prints_is_read_with_its_line(before):
+    """Its text is the end of the line's, read already: its words are that one's last, where it
+    starts at a blank that parts words."""
+    end = "gh 'auth' $x 2>a b\\ c " * 100 + "d"
+    parted = before in {"echo ", "X=1 echo 'a b'\t"}
+    whole = policy.words_read(before + end) if parted else ["never", "these"]
+    policy.stretches_kept.cache_clear()
+    policy.stretches_kept()[before + end] = tuple(whole)
+    assert policy.words_ended(end) == (tuple(policy.words_read(end)) if parted else None)
