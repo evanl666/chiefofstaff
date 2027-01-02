@@ -4209,6 +4209,41 @@ def test_an_unread_lines_action_is_found_past_its_options(command, feature):
     assert isinstance(floor(command, feature), policy.Gated), command
 
 
+@pytest.mark.parametrize(("line", "held"), [
+    ("ls a; {path}ls pr review 3 --approve", True), ("ls a; {path}ls --version", False),
+    ("ls a; {path}ls pr review 3 --approve; ls b", True), ("ls pr review 3; {path}cat a", False),
+])  # fmt: skip
+@pytest.mark.parametrize("path", [
+    'PATH="{bin}:$PATH"; ', 'export PATH="{bin}:$PATH"; ', 'PATH="{bin}:$PATH" ',
+    'PATH="$X:$PATH"; ',
+])  # fmt: skip
+def test_a_name_is_looked_up_again_once_a_line_gives_another_path(
+    line, held, path, feature, tmp_path, monkeypatch
+):
+    """A name found to be no other's is read once a line, until its PATH changes (0.1.83)."""
+    first, other = tmp_path / "first", tmp_path / "other"
+    first.mkdir()
+    other.mkdir()
+    (first / "gh").write_text("#!/bin/sh\n# gh\n")
+    (first / "gh").chmod(0o755)
+    (other / "ls").symlink_to(first / "gh")
+    monkeypatch.setenv("PATH", f"{first}{os.pathsep}{os.environ['PATH']}")
+    line = line.format(path=path.format(bin=other))
+    assert (floor(line, feature) is not None) is held, line
+
+
+@pytest.mark.parametrize(("words", "read"), [
+    (["a/b", "c", "-X", "DELETE", "d"], ("DELETE", "a/b", [])),
+    (["-X", "DELETE", "a/b"], ("DELETE", "a/b", [])), (["-XPOST", "", "a/b"], ("POST", "a/b", [])),
+    (["-f", "-x", "-", "-X", "GET"], ("GET", "-", ["-x"])), (["-i", "--", "-X"], ("", "-X", [])),
+    (["-if", "a=b", "c"], ("", "c", ["a=b"])), (["--method=PUT", "--field=a"], ("PUT", "", ["a"])),
+    (["-f"], ("", "", [""])), ([], ("", "", [])),
+])  # fmt: skip
+def test_gh_apis_options_are_found_among_its_words(words, read):
+    method, endpoint, fields, *_ = policy.gh_api_options(words)
+    assert (method, endpoint, fields) == read
+
+
 # The floor refused gh run by a name it can't read until 0.1.83, whatever it did: what it lets
 # run now that Ask first holds is asked there as by gh's own name, a merge as the owner's.
 @pytest.mark.parametrize(("words", "base"), [
