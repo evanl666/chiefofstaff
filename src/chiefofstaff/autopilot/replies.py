@@ -554,7 +554,7 @@ class Replies:
             logger.info("Autopilot couldn't read Slack for a reply.", exc_info=True)
             place = {"kind": "", "names": frozenset(), "why": UNREAD}
         if not place["kind"]:
-            if place.get("why") in {UNREAD, STALE, AUTOMATIC, OUTSIDE, UNTOLD, ELSEWHERE, CROWDED}:
+            if place.get("why"):  # (None: it isn't a conversation Autopilot answers.)
                 self.leave_reply(draft, place["why"], ticket)
             return None
         if self.origins.of(row["id"]):
@@ -643,10 +643,6 @@ class Replies:
             "newest": newest,
             **self.since_they_wrote(recent, strands, owner),
         }
-        if newest.get("user") == owner:
-            return {**none, **place, "kind": "", "why": YOURS}
-        if newest["ts"] not in here:
-            return {**none, **place, "kind": "", "why": ELSEWHERE}
         settings = self.store.settings()
         handed = {}
         if thread and settings.slack_delegate_emoji:
@@ -666,6 +662,10 @@ class Replies:
             place["kind"] = "mention"
         else:
             return none
+        if newest.get("user") == owner:
+            return {**place, "kind": "", "why": YOURS}
+        if newest["ts"] not in here:
+            return {**place, "kind": "", "why": ELSEWHERE}
         if clock() - float(newest["ts"]) > RECENT.total_seconds():
             return {**place, "kind": "", "why": STALE}
         if automatic(newest):

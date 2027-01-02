@@ -806,8 +806,28 @@ async def test_a_bot_with_a_user_id_gets_no_reply(tmp_path, monkeypatch, web):
     await on(made.runtime)
     asked = made.workspace.post(DEPLOYS, BOT, f"<@{OWNER}> deploy 4512 failed, please ack")
     assert QUEUED not in await reply(made, asked, HOLDING, thread=True, to="deploy-bot")
+    # Its card says why (0.1.83 RC1 QA, L6); without the web's Slack nobody says who is a bot.
+    assert set_aside(made, card(made)) == (replies.BOT if web else replies.UNREAD)
     await due(made, monkeypatch)
     assert made.thread(asked) == [asked["text"]]
+
+
+@pytest.mark.parametrize("mine", ["a DM", "a mention", "a thread of others"])
+async def test_a_reply_after_the_owners_own_last_word_says_why_it_waits(world, mine):
+    """L6's kind: every reply that waits in a conversation Autopilot answers says why; one in a
+    thread that isn't (nobody mentioned them there) is an ordinary card."""
+    if mine == "a DM":
+        asked = world.workspace.post(ALICE_DM, ALICE, "Hey, could you look at the deploy notes?")
+        world.workspace.post(ALICE_DM, OWNER, "Looking now")
+    else:
+        said = (
+            "the build is red" if mine == "a thread of others" else f"<@{OWNER}> the build is red"
+        )
+        asked = world.workspace.post(DEPLOYS, ALICE, said)
+        world.workspace.post(DEPLOYS, OWNER, "Looking now", asked["ts"])
+    assert QUEUED not in await reply(world, asked, HOLDING, thread=mine != "a DM")
+    expected = "" if mine == "a thread of others" else replies.YOURS
+    assert set_aside(world, card(world)) == expected
 
 
 ACKNOWLEDGED = ["Received, thanks", "Got it", "Noted, thanks", "\u6536\u5230",
