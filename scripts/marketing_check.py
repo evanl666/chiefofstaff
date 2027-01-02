@@ -27,6 +27,9 @@ SHOTS = ROOT / "browser-shots" / "marketing"
 VIEWPORTS = ((1440, "light"), (390, "light"), (320, "light"), (1440, "dark"))
 # A local 21-second clip should start promptly; a decoder failure must not hang CI.
 MEDIA_START_TIMEOUT_MS = 10_000
+# Where the product picture must have started by on a desktop: a 900 px tall laptop screen, less
+# the browser's own bars, with room left to see what it is.
+FIRST_SCREEN_PX = 620
 
 
 @contextlib.contextmanager
@@ -59,6 +62,10 @@ def check_links(page: playwright.sync_api.Page, folder: pathlib.Path, origin: st
     """Resolve every local URL and fragment exactly as a browser on project Pages would."""
     links = page.locator("a[href], img[src], source[src], link[href], video[poster]").evaluate_all(
         "els => els.map(e => e.href || e.src || new URL(e.getAttribute('poster'), location).href)"
+    )
+    links += page.locator("img[srcset]").evaluate_all(
+        "els => els.flatMap(e => e.srcset.split(',').map("
+        "s => new URL(s.trim().split(' ')[0], location).href))"
     )
     for link in links:
         url = urllib.parse.urlsplit(link)
@@ -139,9 +146,10 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
                         == prefix_path + other
                     )
                 assert page.locator('meta[name="description"]').get_attribute("content")
-                schema = json.loads(page.locator('script[type="application/ld+json"]').inner_text())
-                assert schema["name"] == "Chief of Staff" and schema["softwareVersion"]
-                assert schema["maintainer"]["email"] == contact_email
+                data = json.loads(page.locator('script[type="application/ld+json"]').inner_text())
+                software = data["@graph"][0]
+                assert software["name"] == "Chief of Staff" and software["softwareVersion"]
+                assert software["maintainer"]["email"] == contact_email
                 assert page.locator(f'footer a[href="mailto:{contact_email}"]').count() == 1
                 check_links(page, folder, origin)
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), (
@@ -149,6 +157,11 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
                 )
                 if not item.path:
                     assert page.locator(".feature-grid article").count() == 8
+                    # The product itself has to show before any scrolling, not only the words.
+                    shot = page.locator(".product-shot").bounding_box()
+                    assert shot and (width < 700 or shot["y"] < FIRST_SCREEN_PX), (
+                        f"Product starts too low: {shot} at {width}px"
+                    )
                     # Exercise browser-native controls without relying on an app bundle.
                     page.keyboard.press("Tab")
                     assert page.locator(".skip-link").evaluate("e => e === document.activeElement")
@@ -167,6 +180,14 @@ def check(folder: pathlib.Path, prefix: str = "") -> None:
                         "first-task/",
                         "zh/first-task/",
                         "guides/shared-decisions/",
+                        "guides/",
+                        "guides/run-multiple-claude-code-agents/",
+                        "guides/claude-code-and-codex-together/",
+                        "compare/",
+                        "compare/conductor-alternative/",
+                        "compare/vibe-kanban-alternative/",
+                        "zh/guides/",
+                        "zh/guides/run-multiple-claude-code-agents/",
                     }
                     and width != 320
                 ):

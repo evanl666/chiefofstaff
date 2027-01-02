@@ -7,8 +7,9 @@
 <h3 align="center">Your engineering chief of staff.<br>The more it works for you, the more it works like you.</h3>
 
 <p align="center">
-  It runs Copilot, Codex and Claude as one team whose agents talk to each other, follows every
-  piece of work through to done, reaches you wherever you are, and brings you only the decisions.
+  <b>Run Claude Code, Codex and Copilot CLI in parallel, from one page.</b> Say what you need once:
+  each part gets an agent and a git worktree of its own, the agents tell each other what changed,
+  and Chief follows every piece of work through to done. Only the decisions come to you.
 </p>
 
 <p align="center">
@@ -22,7 +23,7 @@
 
 <p align="center"><b>English</b> · <a href="https://github.com/evanl666/chiefofstaff/blob/main/README.zh-CN.md">简体中文</a></p>
 
-<p align="center"><a href="https://chiefofstaff-agent.com/">Website</a> · <a href="https://chiefofstaff-agent.com/install/">Get started</a> · <a href="https://chiefofstaff-agent.com/guides/">Practical guides</a> · <a href="mailto:liut9012@outlook.com">Contact</a></p>
+<p align="center"><a href="https://chiefofstaff-agent.com/">Website</a> · <a href="https://chiefofstaff-agent.com/install/">Get started</a> · <a href="https://chiefofstaff-agent.com/guides/">Guides</a> · <a href="https://chiefofstaff-agent.com/compare/">Compare</a> · <a href="mailto:liut9012@outlook.com">Contact</a></p>
 
 <p align="center">
   <picture>

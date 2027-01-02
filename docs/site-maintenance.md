@@ -1,6 +1,13 @@
 # Public product pages
 
-Version 5 — 2026-12-16, align permission copy with the updated main branch.
+Version 6 — 2027-01-02, pages for what developers search for, and honest comparisons.
+
+Changelog v6: 24 public pages. Home and the titles now say what Chief does (run Claude Code, Codex
+and Copilot in parallel) in the words people type. New guides cover multiple Claude Code agents,
+Claude Code with Codex, and git worktrees; a Compare section covers Conductor, Vibe Kanban and
+Claude Squad; Chinese gets a guide index and two guides. Structured data adds breadcrumbs and
+article dates, the sitemap adds `lastmod`, screenshots are WebP, and links have their own preview
+card. Home keeps every section it had.
 
 Changelog v5: merge the current main before publication. Website permission descriptions now
 match its README, worker prompts and policy: ordinary GitHub work can include merges; replies
@@ -27,7 +34,12 @@ work without JavaScript. No analytics or third-party assets are loaded.
 
 ## Edit and verify
 
-- Reviewed page copy, titles and descriptions: `scripts/marketing_site.py`, `scripts/growth_copy.py`.
+- Reviewed page copy, titles and descriptions: `scripts/marketing_site.py`, `scripts/growth_copy.py`,
+  `scripts/guide_copy.py` and `scripts/compare_copy.py`. When you change a page's words, set its
+  `updated` date: readers, structured data and the sitemap all show it.
+- WebP screenshots and link-preview cards: `scripts/site_images.py` makes them from the PNGs. Run
+  `uv run --no-project --with pillow --with playwright python scripts/site_images.py` after a
+  screenshot changes, and commit the result.
 - Product styles: `site/assets/marketing.css`; application styles remain independent.
 - Product screenshots and the scripted demo: `docs/images/`, copied locally at build time.
 - Installation, security and feature facts: keep consistent with the README and guide.
@@ -63,13 +75,17 @@ check too. Building locally does not publish, update PyPI, or request search ind
 
 The build creates:
 
-- Seven public pages: English and Chinese Home, install, a guide index and three practical guides.
+- 24 public pages: Home, install, the first task, guides and comparisons, with Chinese versions of
+  the most useful ones. `tests/test_marketing_site.py` checks that titles and descriptions are unique
+  and fit a search result, and that every page is linked from another.
+- A `404.html` that leads to the pages people want, kept out of search.
 - A first-task ZIP from the reviewed sources in `docs/first-task/`. No private project, GitHub
   account or external test dependencies are needed. Real agent work still uses the user's plan.
 - A sitemap of public pages only. Shared reports and the viewer are excluded. The viewer keeps
   its own `noindex, nofollow` and its existing CSP.
-- Canonical URLs, reciprocal Home language links, social metadata and versioned SoftwareApplication
-  JSON-LD. The JSON-LD is allowed by its exact CSP hash; there is no executable site JavaScript.
+- Canonical URLs, reciprocal language links, social metadata and JSON-LD: a versioned
+  SoftwareApplication on every page, breadcrumbs below Home, and TechArticle with dates on articles.
+  No ratings or reviews: there are none to quote. The JSON-LD is allowed by its exact CSP hash; there is no executable site JavaScript.
 - A small `llms.txt` index for clients that choose to read it. It is optional, not an indexing
   mechanism or a promise of AI recommendations.
 
@@ -77,6 +93,20 @@ The canonical public URL is `https://chiefofstaff-agent.com/`, defined as `BASE_
 also emits root `robots.txt` with a sitemap URL and normal crawl access. On a project-path
 preview that file is not the host's robots policy. Shared reports retain their page-level
 noindex; do not disallow `/s/` and prevent crawlers seeing that directive.
+
+## Comparison pages
+
+Decided 2027-01-02: Home stays about Chief; comparisons have pages of their own. People who search
+“Conductor alternative” or “Vibe Kanban alternative” are choosing a tool that day, and other
+vendors' lists answered them without Chief. The rules, also in `scripts/compare_copy.py`:
+
+- Say that we make Chief, and the day the facts were checked.
+- State only what the other tool's own site, docs or repository says, and link it. Leave out what
+  can't be confirmed there.
+- Say when the other tool is the better choice, and what Chief doesn't have.
+- No rankings, scores or claims to be the only one.
+- Check the facts again whenever one of the tools changes owner, licence, platforms or status, and
+  at least every three months. Then update `CHECKED` and the page's `updated` date.
 
 ## Connect the domain
 
@@ -108,6 +138,11 @@ Sources: [GitHub custom domains](https://docs.github.com/en/pages/configuring-a-
 [Google URL migrations](https://developers.google.com/search/docs/crawling-indexing/site-move-with-url-changes).
 
 ## Review responses
+
+- Owner asks for more people to find the site and install (2027-01-02): titles, first screen and new
+  pages follow the phrases people type into Google (its autocomplete, 33 starting phrases). Those
+  show wording, not how many people search.
+- “Without comparison pages” in the earlier round is superseded by the Comparison pages section.
 
 - Continue improving adoption: give new users a reproducible first real task after the scripted
   demo. The archive starts red intentionally, and instructions make that explicit. In v4 it
@@ -155,8 +190,8 @@ tracking script, cookies or automatic follow-up messages have been added.
 4. Review non-brand impressions, clicks, landing pages, GitHub's 14-day traffic and voluntary
    user feedback after 8–12 weeks. Separate release/social spikes from continuing search visits.
    Bot requests, package downloads, clones and stars are not active-user counts.
-5. Publish a useful new guide when real questions recur. Keep competitor research internal;
-   this site tells Chief's story and makes no competitor rankings or exclusivity claims.
+5. Publish a useful new guide when real questions recur. Comparisons follow their own rules above;
+   the site makes no competitor rankings or exclusivity claims.
 
 No paid SEO/GEO service or application telemetry is needed. The domain is already owned;
 Search Console's Domain property can be verified with its real Google-issued TXT record in Cloudflare.

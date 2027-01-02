@@ -11,7 +11,7 @@ FIRST_TASK = """
 <blockquote>In [repository], fix [specific bug]. Reproduce it before changing the code. Add a regression test, make it fail on the original code and pass with the fix. Run the relevant existing checks. Return the exact commands, exit codes, diff and commit. Keep the change local; do not publish or open a PR.</blockquote>
 <p>Replace the brackets with a real repository and bug. A bounded fix gives you a clearer first result than “build my whole app.”</p>
 <h2>Review the result, then give it a follow-up</h2><ol><li>Answer a decision card if the fix needs your product judgement.</li><li>Open the result in <em>Needs you</em>. Inspect the diff and check which acceptance criteria are verified, claimed or failed.</li><li>Read the command and its scope. A passing test is evidence for that check, not proof of every requirement.</li><li>Ask a follow-up about the same fix. It should return to the worker that knows the context.</li></ol>
-<figure><img src="@/assets/tour-receipts.png" width="782" height="982" loading="lazy" alt="Chief result card with checks, changed files and commit"><figcaption>Real UI, scripted demo. Your task will have its own results.</figcaption></figure>
+<figure><img src="@/assets/tour-receipts-782.webp" width="782" height="982" loading="lazy" alt="Chief result card with checks, changed files and commit"><figcaption>Real UI, scripted demo. Your task will have its own results.</figcaption></figure>
 <h2>Prefer a public practice repository first?</h2><p><a href="@/downloads/chief-first-task.zip" download>Download the first-task exercise</a>. Extract it and follow README.txt to initialize a local Git repository. An empty shopping cart wrongly costs shipping; one of three standard-library tests starts red. Paste PROMPT.txt into Chief. This is a deliberately buggy training example, not a customer project. A real agent run consumes your plan.</p>
 <h2>If you get stuck</h2><p>Check the selected agent is installed and signed in, the code folder contains your repository, and the terminal running Chief is still open. Share your OS, Chief version, agent and the error with credentials removed in a <a href="https://github.com/evanl666/chiefofstaff/issues">GitHub issue</a>. Never post the private launch URL, tokens or private code.</p>
 <p>A controlled trial on Chief 0.1.73 used real Copilot calls through the Router and worker: one failing test became three passes, the tests stayed unchanged, and the fix was committed in its own worktree. <a href="@/downloads/first-task-run.json">Read the sanitized trial record</a>. This is an exercise result, not a customer success metric.</p>
@@ -20,13 +20,14 @@ FIRST_TASK = """
 """
 
 ZH_INSTALL = """
-<p class="eyebrow">开始使用</p><h1>先看看，再交给它<br>第一件真事。</h1>
-<p class="lead">Chief 在你的电脑上运行。无需注册 Chief 账号，也不用部署服务器。</p>
+<p class="eyebrow">开始使用</p><h1>安装 Chief of Staff</h1>
+<p class="lead">一条命令先看演示，再一条命令用上你自己的 Claude Code、Codex 或 Copilot。在你的电脑上运行，无需注册，也不用部署服务器。</p>
 <h2 id="demo">1. 看脚本演示</h2><p>有 Node 18+ 的话，运行：</p>
 <pre><code>npx chiefofstaff --demo</code></pre><p>已<a href="https://docs.astral.sh/uv/getting-started/installation/">安装 uv</a> 也可以运行 <code>uvx chiefofstaff@latest --demo</code>。第一次运行时，npx 会先问你要不要下载启动器；没有 uv 的话，启动器会再问一次，然后把 uv（约 17 MB）下载到它自己的缓存文件夹；之后 uv 会把应用（没有 Python 的话还有 Python）放在 uv 自己的文件夹里，约 200 MB，不改你的 PATH。</p><p>浏览器打开真实界面，里面是脚本生成的任务、决策和结果。无需登录 agent，也不调用真实模型。演示数据不代表你的真实工作已经完成。</p>
-<h2 id="real-work">2. 安装并开始真实工作</h2><p>需要 macOS 或 Linux、Python 3.11+、git，以及一个可用的 coding agent。Windows 为实验性支持，目前仅支持 Copilot。</p>
+<h2 id="real-work">2. 开始真实工作</h2><p>需要 macOS 或 Linux、git，以及一个可用的 coding agent。Windows 为实验性支持，目前仅支持 Copilot。有 Node 18+，最快的方式是：</p>
+<pre><code>npx chiefofstaff</code></pre><p>想装成常用命令，用 uv：</p>
 <pre><code>uv tool install chiefofstaff
-chiefofstaff</code></pre><p>已使用 pipx？可运行 <code>pipx install chiefofstaff</code>，再运行 <code>chiefofstaff</code>。也可以不安装，每次直接运行最新版：<code>npx chiefofstaff</code> 或 <code>uvx chiefofstaff@latest</code>。</p>
+chiefofstaff</code></pre><p>已使用 pipx 和 Python 3.11+？运行 <code>pipx install chiefofstaff</code>，再运行 <code>chiefofstaff</code>。<code>uvx chiefofstaff@latest</code> 不安装，直接运行最新版。</p>
 <h2>3. 登录任意一个 agent</h2><p>macOS、Linux 上，Copilot CLI、Codex CLI、Claude Code 任意一个即可运行 Router 和 worker。无需同时购买三份订阅。Chief 免费、MIT 开源；模型费用和限额计入你自己的 agent 方案。</p>
 <ul><li>Codex：<a href="https://developers.openai.com/codex/cli">官方安装说明</a>，然后 <code>codex login</code>。</li><li>Claude Code：<a href="https://code.claude.com/docs/en/quickstart">官方安装说明</a>，然后 <code>claude auth login</code>。</li><li>Copilot CLI：<a href="https://docs.github.com/en/copilot/how-tos/copilot-cli">官方安装说明</a>，然后 <code>copilot login</code>。</li></ul>
 <h2>4. 在自己的项目里完成一个小任务</h2><p>终端会打印私有访问链接并打开浏览器，不要把这个链接发给别人或放进截图。设置包含仓库的代码文件夹，给 Chief 一个有明确验收条件的小 bug。</p>
@@ -47,7 +48,7 @@ ZH_FIRST_TASK = """
 <blockquote>在 [仓库名] 修复 [具体 bug]。先复现问题，加回归测试，展示它在原代码上失败、修复后通过，再运行相关现有检查。返回实际命令、退出码、diff 和 commit。修改留在本地，不发布，也不开 PR。</blockquote>
 <p>仓库 worker 会使用自己的 worktree。第一次先交一个你能审查的小修复。</p>
 <h2>看结果，而不只看一句“完成了”</h2><ol><li>需要你决定产品行为时，在决策卡上回答。</li><li>在 Needs you 打开结果，查看 diff、命令及验收条件。</li><li>区分已验证、仅声称和失败。通过一个测试只证明那项检查通过，仍要看覆盖范围。</li><li>接着问同一个修复的后续问题，检查是否回到有上下文的 worker。</li></ol>
-<figure><img src="@/assets/tour-receipts.png" width="782" height="982" loading="lazy" alt="结果卡展示检查状态、代码改动和 commit"><figcaption>真实界面，脚本演示；你的任务会产生自己的执行结果。</figcaption></figure>
+<figure><img src="@/assets/tour-receipts-782.webp" width="782" height="982" loading="lazy" alt="结果卡展示检查状态、代码改动和 commit"><figcaption>真实界面，脚本演示；你的任务会产生自己的执行结果。</figcaption></figure>
 <h2>不想先用私人仓库？</h2><p><a href="@/downloads/chief-first-task.zip" download>下载练习 ZIP</a>，解压后读 START-zh.txt，按说明初始化本地 Git 仓库。空购物车被错误收取运费，三个标准库测试中有一个故意失败。把 PROMPT.txt 的要求交给 Chief。无需 GitHub 账号；实际 agent 运行会使用你的方案。这是训练样例，不能算真实用户的生产任务。</p>
 <h2>卡住时怎么反馈</h2><p>先检查 CLI 登录、所选代码文件夹和运行 Chief 的终端。仍有问题可在 <a href="https://github.com/evanl666/chiefofstaff/issues">GitHub issue</a> 提供 OS、Chief 版本、agent 和去掉敏感内容的错误。不要发送 token、私有访问链接或私人代码。</p>
 <p>在 Chief 0.1.73 的受控练习中，真实 Copilot 调用经过 Router 和 worker，把 1 个失败测试修到 3 个通过；测试文件未改，修复提交在独立 worktree。<a href="@/downloads/first-task-run.json">查看脱敏实测摘要</a>。这是练习验证，不是客户增长数据。</p>
@@ -61,7 +62,7 @@ DECISIONS = """
 <div class="proof-strip" aria-label="Controlled live scenario result"><span><strong>2</strong> workers</span><span><strong>1</strong> decision card</span><span><strong>1</strong> answer to both</span></div>
 <h2>The assignment</h2><blockquote>Work on invoice totals in parallel: one worker handles the API, another the page. Before either implements rounding, ask whether totals should use cents or whole units. Both parts must follow the same answer.</blockquote>
 <p>This is a reproducible controlled scenario, not a customer testimonial. The illustration below is the real app with scripted data. The source-linked test and live scenario make the behaviour inspectable.</p>
-<figure><img src="@/assets/tour-team.png" width="2880" height="1800" loading="lazy" alt="Chief team page showing workers, shared decisions and progress"><figcaption>Real UI, scripted demo. Not a screenshot of the model run.</figcaption></figure>
+<figure>{team_shot}<figcaption>Real UI, scripted demo. Not a screenshot of the model run.</figcaption></figure>
 <h2>What happens</h2><ol><li>The Router starts two workers for one request.</li><li>Both ask the same rounding choice. Chief presents one decision card listing the askers.</li><li>You answer “Cents.” Each worker receives the decision for its task.</li><li>Each writes the selected rounding into its own rounding.txt and returns a result.</li></ol>
 <h2>Try the workflow</h2><p>Use <a href="@/install/">one signed-in agent</a> first; a mixed Copilot/Codex/Claude team is optional. Paste the assignment above and ask for two workers. Open the card before answering and check that both askers are listed; afterward, inspect each worker's output.</p>
 <h2>Inspect the evidence</h2><p>The repository's <a href="https://github.com/evanl666/chiefofstaff/blob/main/tests/test_decisions.py">decision regression tests</a> check one card, delivery to both tasks, and changed decisions. The <a href="https://github.com/evanl666/chiefofstaff/blob/main/scripts/live_decisions.py">D7/D9 live scenario</a> uses real Copilot model calls. It checks that both files contain “Cents,” one decision is in force, and no duplicate pending card remains. This narrow exercise does not prove every possible paraphrase will be merged correctly.</p>
@@ -77,7 +78,7 @@ ZH_DECISIONS = """
 <div class="proof-strip" aria-label="受控实测结果"><span><strong>2</strong> 个 worker</span><span><strong>1</strong> 张决策卡</span><span><strong>1</strong> 次回答，双方收到</span></div>
 <h2>交代一件事</h2><blockquote>并行做发票金额：一个 worker 处理 API，一个处理页面。实现前都先问我：金额保留到分，还是取整？两边必须遵守同一个决定。</blockquote>
 <p>这是可复现的受控场景，不是客户证言。配图使用真实应用的脚本演示数据，不冒充模型实测截图。</p>
-<figure><img src="@/assets/tour-team.png" width="2880" height="1800" loading="lazy" alt="团队页展示各个 worker、共享决定和进度"><figcaption>真实界面，脚本演示。</figcaption></figure>
+<figure>{team_shot}<figcaption>真实界面，脚本演示。</figcaption></figure>
 <h2>你实际会看到什么</h2><ol><li>Router 为同一个请求启动两个 worker。</li><li>双方问同一个金额选择，一张决策卡列出相关提问者。</li><li>你选“保留到分”，两个任务都收到这个决定。</li><li>检查各自返回的结果，确认采用同样的选择。</li></ol>
 <h2>自己试一次</h2><p><a href="@/zh/install/">先登录一个 agent</a> 即可，不需要混用三种。把上面的请求交给 Chief，要求两个 worker。回答前看卡片上的提问者，回答后看两边输出。共享范围是同一个请求；跨请求的相关卡片由你确认是否合并。不同选择应该保持独立。</p>
 <h2>依据在哪里？</h2><p><a href="https://github.com/evanl666/chiefofstaff/blob/main/tests/test_decisions.py">回归测试</a>覆盖同一张卡、答案分发和修改决定；<a href="https://github.com/evanl666/chiefofstaff/blob/main/scripts/live_decisions.py">D7/D9 实测脚本</a>使用真实 Copilot 模型，检查两个 worker 各自的 rounding.txt 都写入 Cents、只有一个生效决定、没有重复待答卡。这是一个具体场景的验证，不能证明所有近义问题都能正确合并。</p>
@@ -113,7 +114,8 @@ ZH_PR_FOLLOW_UP = """
 <p>可查看<a href="https://github.com/evanl666/chiefofstaff/blob/main/tests/test_round11_pr.py">PR 流程测试</a>与<a href="https://github.com/evanl666/chiefofstaff/blob/main/docs/guide.md">完整指南（英文）</a>。</p><p><a class="button" href="@/zh/first-task/">从一个小修复开始 →</a></p>
 """
 
-# path, title, description, body, language; paired URLs are declared by the renderer.
+# path, title, description, body, language, short name, published, updated; paired URLs are
+# declared by the renderer.
 PAGES = (
     (
         "first-task/",
@@ -121,6 +123,9 @@ PAGES = (
         "Fix one small bug with your existing agent. Review failing and passing checks, commands, diff and commit, then follow up with the same worker.",
         FIRST_TASK,
         "en",
+        "First real task",
+        "2026-12-16",
+        "2027-01-01",
     ),
     (
         "zh/install/",
@@ -128,6 +133,9 @@ PAGES = (
         "中文上手：uv 或 pipx 安装，登录 Copilot、Codex、Claude 中的任意一个，完成真实任务。包含费用、系统要求与常见排错。",
         ZH_INSTALL,
         "zh-CN",
+        "安装",
+        "2026-12-16",
+        "2027-01-02",
     ),
     (
         "zh/first-task/",
@@ -135,6 +143,9 @@ PAGES = (
         "在自己的仓库修一个小 bug，检查失败与通过的命令、diff 和 commit。也可先下载公开练习，使用一个已登录的 agent。",
         ZH_FIRST_TASK,
         "zh-CN",
+        "第一个真实任务",
+        "2026-12-16",
+        "2027-01-01",
     ),
     (
         "guides/shared-decisions/",
@@ -142,6 +153,9 @@ PAGES = (
         "Two workers need the same product choice. Reproduce Chief's shared decision workflow and inspect the tests behind one answer reaching both tasks.",
         DECISIONS,
         "en",
+        "Shared decisions",
+        "2026-12-16",
+        "2027-01-01",
     ),
     (
         "zh/guides/shared-decisions/",
@@ -149,6 +163,9 @@ PAGES = (
         "两个 worker 问同一个选择，你只答一次。查看可复现流程、测试依据、共享范围，以及改主意后怎样调整。",
         ZH_DECISIONS,
         "zh-CN",
+        "一次拍板",
+        "2026-12-16",
+        "2027-01-01",
     ),
     (
         "guides/pr-follow-up/",
@@ -156,6 +173,9 @@ PAGES = (
         "Keep PR failures and review comments with the worker that knows the change. Setup, approval boundaries and a small-PR verification workflow.",
         PR_FOLLOW_UP,
         "en",
+        "PR follow-up",
+        "2026-12-16",
+        "2027-01-01",
     ),
     (
         "zh/guides/pr-follow-up/",
@@ -163,5 +183,8 @@ PAGES = (
         "PR 后续失败检查与 review 意见回到原 worker。了解 GitHub 登录、保持在线、批准边界和首次验证步骤。",
         ZH_PR_FOLLOW_UP,
         "zh-CN",
+        "跟进 PR 和 CI",
+        "2026-12-16",
+        "2027-01-01",
     ),
 )
