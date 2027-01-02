@@ -2555,10 +2555,12 @@ script the line writes, or a variable only so used; nor a word whose `*` would h
 leading dot, given to a program it knows: `cat src/*/*`, `for f in src/*/*`. Since 0.1.83, where the
 folder the line runs in is known, and plainly neither your home folder, one above it nor a dot
 folder in it, a regex looked for in all of it runs too (`grep -rE '(a|b).*' .`, `rg`), as do git's
-own patterns (`git add src/*/*`) and the folder's dot names (`ls -d .*`, `find . -name '.*'`), those
-last only in a line of plain commands that only list, read, copy, move or delete, with no variable,
-substitution, `xargs` or `-exec`, and no link there that leads home. All else stays refused, for
-example after a `cd` it can't follow, with an option it doesn't know or for a script it can't read);
+own patterns (`git add src/*/*`) and the folder's dot names, with no link there that leads home:
+given to `ls` or `find` whose output only shows, whatever else the line runs (`ls -d .*; npm test`,
+`find . -name '.*' | sort`), or else in a line of plain commands that only list, read, copy, move or
+delete, with no variable, substitution, `xargs` or `-exec`. All else stays refused, for example
+after a `cd` it can't follow, with an option it doesn't know, for a script it can't read, or names
+something else takes up (`ls -d .* | xargs cat`, `for f in $(ls -d .*)`));
 a path from your home folder (`~`, `$HOME`, `${HOME}`), or a `cd` (`pushd`, `builtin cd`) there and
 a relative name; a folder that holds one, up to your home folder, read whole (`grep -r`, `rg`,
 `git grep --no-index`, `find … -exec` or `find` piped to `xargs`, `cpio` or `pax`, an archive such
@@ -2578,10 +2580,14 @@ pattern may print one (`env | grep ghp_`); so does a token's variable only teste
 0.1.83 so does one another names (`[ -n "${!v}" ]`, `${!v:+set}`), and, anywhere in a line, the
 environment's names without their values: `env` piped to a `grep` for lines that start with a name
 and its `=` (`'^(OPENAI|GEMINI)[A-Z_]*='`), with `-o`, `-c` or `-q`, or cut at the `=` right after
-(`| cut -d= -f1`, `| sed 's/=.*/=<set>/'`); with no such `grep` the lines of a longer value, such as
-a key's, would print (`env | cut -d= -f1`: refused). `env | grep -i proxy` stays refused: a proxy's
-address
-may hold a password, and the pattern may match another variable's value. A token can't be taken back
+(`| cut -d= -f1`, `| sed 's/=.*/=<set>/'`). With no such `grep`, each line cut at its first `=`
+(`env | cut -d= -f1`, `printenv | sed 's/=.*//'`, `export -p | awk -F= '{print $1}'`) runs only
+while no variable has a value of several lines, whose later lines, such as a key's, would print
+whole: none Chief of Staff has, nor one that zsh's start file or the agent's own settings may add,
+nor one the line sets. The names may only show, through `grep`, `sort` and the like: what takes them
+up could print their values (`for k in $(env | cut -d= -f1); do echo ${!k}; done`: refused).
+`env | grep -i proxy` stays refused: a proxy's address may hold a password, and the pattern may
+match another variable's value. A token can't be taken back
 once it is in a conversation, so no card or yes lifts this. It is a check on the text of the
 worker's commands, not a wall: a worker runs as your account and can read what you can, and a way to
 print a credential the check doesn't know runs. Chief of Staff puts no token

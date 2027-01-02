@@ -418,7 +418,10 @@ detail](docs/reference.md#your-data-and-updates-in-detail).
   may still make the name of a file that keeps a credential itself, as any may. Since 0.1.83 a
   pattern isn't either where the folder its line runs in, as the worker's agent says or its
   session's, can't lead to one (`ls -d .*` in a repository); a link an earlier line made there isn't
-  read, but in the very folder a dot pattern names. The OS sandbox is the boundary for files and the
+  read, but in the very folder a dot pattern names. The environment's names run without their values
+  (`env | cut -d= -f1`) while no variable Chief of Staff can see for the worker has a value of
+  several lines; a `grep` in front may still tell which variable's value matches it. The OS sandbox
+  is the boundary for files and the
   network; protect your default branch on GitHub too. Your *Allow once* lets that exact command run
   once: approve the command the card shows, not what the worker says it does.
 - Since 0.1.83 the floor reads a command named by what its line makes as the command it makes, as

@@ -6,6 +6,7 @@ in the part that matters, those of the environment stay refused; those of gh and
 read, so what they name decides (the owner's decision for 0.1.83, test_policy's CANT_READ: refused
 in this lane's first draft). Nothing here is run: the floor is asked."""
 
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -284,9 +285,163 @@ def test_a_line_read_to_be_harmless_runs(command):
     assert said(command) is None
 
 
+@pytest.fixture
+def one_line(monkeypatch):
+    """An environment in which no value has a second line (and secrets in some)."""
+    for name in [name for name, value in os.environ.items() if "\n" in value]:
+        monkeypatch.delenv(name)
+    monkeypatch.setenv("ACME_API_KEY", "made-up")
+    return monkeypatch
+
+
+@pytest.fixture
+def two_lines(one_line):
+    """One in which a value has two: `cut -d= -f1` would print the second whole."""
+    one_line.setenv("ACME_PEM", "first\nsecond, made up")
+
+
 @pytest.mark.parametrize("command", ENV_HELD)
-def test_the_line_beside_it_stays_refused(command):
+def test_the_line_beside_it_stays_refused(command, two_lines):
     assert said(command) is not None
+
+
+# The names of the environment by any form that cuts each line at its first `=` (QA's M1 on
+# 0.1.83 RC2): names only where no value has a second line, which none of them would cut.
+NAMES = [
+    "env | grep -E '^(npm_|NPM_|NODE)' | cut -d= -f1",
+    "env | grep -iE '^(npm|node)' | cut -d= -f1",
+    "env | cut -d= -f1 | grep -iE '^(npm|node)'",
+    "env | cut -d= -f1 | sort",
+    "env | awk -F= '{print $1}'",
+    "env | awk -F= '/^(npm|NODE)/{print $1}'",
+    "env | sed 's/=.*//'",
+    "env | sed 's/=.*//' | grep -iE '^(npm|node)'",
+    "env | grep -oE '^(NODE|npm)[A-Za-z_]*'",
+    "env | grep -oE '^[A-Za-z_]+=' | grep -i npm",
+    "printenv | cut -d= -f1",
+    "export -p | cut -d= -f1",
+    "export -p | grep npm | cut -d= -f1 | sort",
+    "env | cut -d= -f1 | rg -i '^(npm|NODE)' | sort",
+    "env | sort | cut -d '=' -f 1 | head -20",
+    "env | grep -i proxy | cut -d= -f1",
+    "env | grep -iE 'openai|gemini' | sed 's/=.*/=<set>/'",
+    "env | cut -d= -f1 | grep -E '^(npm|NODE)' | sort; echo \"(env names done)\"",
+    'echo "--- env names"; cd src && env | cut -d= -f1; npm test',
+    "X=1; export Y=2; env | cut -d= -f1",
+]
+# The same words where the names are made values of again, a value is printed, or a line of one.
+NAMES_HELD = [
+    "env | cut -d= -f2",
+    "env | cut -d= -f1,2",
+    "env | cut -d= -f1-",
+    "env | cut -d: -f1",
+    "env | awk '{print}'",
+    "env | awk -F= '{print $1}{print}'",
+    "env | awk -F= '{print $2}'",
+    "env | sed 's/A/B/' | cut -d= -f1",
+    "env | sed 's/x=.*//'",
+    "env | sed 's/=.*//;p'",
+    "env | sed 's/=.*/&/'",
+    "env | sed 's/=.*//w x'",
+    "env | tr '=' '\\n' | cut -d= -f1",
+    "env | grep -oE '[a-z0-9]+' | cut -d= -f1",
+    "env | grep -o '^[^ ]*'",
+    "env | grep -oE '^A|[a-z0-9]*'",
+    "env | tail -c 40 | cut -d= -f1",
+    "env | tee x | cut -d= -f1",
+    "env > x | cut -d= -f1",
+    "env | sort -o x | cut -d= -f1",
+    "env |& cat - x | cut -d= -f1",
+    "env | cut -d= -f1; env",
+    "env | cut -d= -f1; set",
+    "env | cut -d= -f1; trap env EXIT",
+    "env | cut -d= -f1; echo env | sh",
+    "env | cut -d= -f1 > x; for k in $(cat x); do echo ${!k}; done",
+    "env | cut -d= -f1 | tee x",
+    "env | cut -d= -f1 | sort -o x",
+    "env | cut -d= -f1 | xargs printenv",
+    "env | cut -d= -f1 | xargs -I{} sh -c 'echo ${}'",
+    "env | cut -d= -f1 | while read k; do echo ${!k}; done",
+    "env | cut -d= -f1 | (while read k; do declare -p $k; done)",
+    "env | cut -d= -f1 | sed 's/^/echo $/e'",
+    "for k in $(env | cut -d= -f1); do echo ${!k}; done",
+    "for k in $(env | grep '^OPENAI[A-Z_]*=' | cut -d= -f1); do echo ${!k}; done",
+    "env | grep '^OPENAI[A-Z_]*=' | cut -d= -f1 | while read k; do declare -p $k; done",
+    "x=$(env | cut -d= -f1); echo ${!x}",
+    "mapfile -t A < <(env | cut -d= -f1); echo ${!A}",
+    "{ env | cut -d= -f1; } | while read k; do echo ${!k}; done",
+    "if env | cut -d= -f1; then :; fi | while read k; do echo ${!k}; done",
+    "! export -p",
+    "! export -p | cut -d= -f2",
+    "if export -p; then :; fi",
+    "exec > x; env | cut -d= -f1; cat x",
+    "A=1 B=2 exec > x; env | cut -d= -f1; for k in $(cat x); do echo ${!k}; done",
+    'export Z="a\n$ACME_API_KEY"; env | cut -d= -f1',
+    'LANG="a\n$ACME_API_KEY"; env | cut -d= -f1',
+    'for LANG in "a\n$ACME_API_KEY"; do :; done; env | cut -d= -f1',
+    "printf -v LANG 'a\\n%s' \"$ACME_API_KEY\"; env | cut -d= -f1",
+    "read -r -d '' LANG < x; env | cut -d= -f1",
+    ": ${Z:=$ACME_API_KEY}; env | cut -d= -f1",
+    "cut() { cat; }; env | cut -d= -f1",
+    "alias cut=cat; env | cut -d= -f1",
+    "PATH=.:$PATH; env | cut -d= -f1",
+    "sh -c 'env | cut -d= -f1'",
+]
+
+
+@pytest.mark.parametrize("command", NAMES)
+def test_the_names_of_the_environment_run_where_no_value_has_two_lines(command, one_line):
+    assert said(command) is None
+    one_line.setenv("ACME_PEM", "first\nsecond, made up")
+    refused = said(command)
+    assert refused is not None
+    way = "env | grep -iE '^[A-Z_]*proxy=' | cut -d= -f1"
+    assert way in refused and said(way) is None  # (What the refusal says runs, runs.)
+
+
+@pytest.mark.parametrize("command", NAMES_HELD)
+def test_what_may_show_a_value_stays_refused(command, one_line):
+    assert said(command) is not None
+
+
+def test_a_second_line_counts_wherever_a_worker_gets_its_environment(one_line, tmp_path):
+    """zsh's start file, and Claude's and Codex's settings, add to what Chief of Staff gives a
+    worker's commands (shellenv.one_line): what may have a second line, or can't be read, does."""
+    names = "env | cut -d= -f1"
+    one_line.setenv("BASH_FUNC_kill%%", "() {  :\n}")  # (Copilot's own: no secret.)
+    for name, folder in (("ZDOTDIR", "z"), ("CLAUDE_CONFIG_DIR", "c"), ("CODEX_HOME", "x")):
+        (tmp_path / folder).mkdir()
+        one_line.setenv(name, str(tmp_path / folder))
+    zsh, claude, codex = (tmp_path / at for at in ("z/.zshenv", "c/settings.json", "x/config.toml"))
+    for file, text, runs in (
+        (zsh, '# mine\n. "$HOME/.cargo/env"\nexport PATH="$HOME/bin:$PATH"\nA=1 # one\n\n', True),
+        (zsh, 'if [[ -z "$PATH" || "$PATH" == "/bin" ]]\nthen\n\texport PATH="/bin"\nfi\n', True),
+        (zsh, "if [[ -n ${PEM:=$(cat x.pem)} ]]; then\nfi\n", False),
+        (zsh, 'export PEM="a\nb"\n', False),
+        (zsh, "export PEM=$'a\\nb'\n", False),
+        (zsh, 'export PEM="$(cat x.pem)"\n', False),
+        (zsh, "source ~/secrets.zsh\n", False),
+        (claude, '{"permissions": {"allow": ["Bash(printf \'a\\\\nb\')"]}}', True),
+        (claude, '{"env": {"A": "b"}}', True),
+        (claude, '{"env": {"PEM": "a\\nb"}}', False),
+        (codex, 'model = "x"\nnotes = """\na\n"""\n', True),
+        (codex, '[shell_environment_policy]\nset = { A = "b" }\n', True),
+        (codex, '[shell_environment_policy]\nset = { PEM = "a\\nb" }\n', False),
+        (codex, '[shell_environment_policy.set]\nPEM = """\na\nb"""\n', False),
+    ):
+        file.write_text(text)
+        assert (said(names) is None) is runs, (file.name, text)
+        file.unlink()
+    zsh.write_bytes(b"\xff\xfe")
+    assert said(names) is not None
+    zsh.unlink()
+    one_line.setenv("BASH_FUNC_mine%%", "() {  :\n}")
+    assert said(names) is not None
+    one_line.delenv("BASH_FUNC_mine%%")
+    assert said(names) is None
+    # (GNU sed's `.` stops at a byte that is no text, and leaves what follows it.)
+    one_line.setenv("ACME_BYTES", "a\udcffb")
+    assert said(names) is not None
 
 
 @pytest.mark.parametrize("command", [*GH_HELD, *GIT_HELD])

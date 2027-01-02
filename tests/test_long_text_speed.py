@@ -1075,6 +1075,15 @@ LINE_SHAPES = {
     "names of the environment, open brackets": lambda n: (
         "env | grep '^" + "[" * (n - 32) + "AB=' | cut -d= -f1"
     ),
+    "names of the environment, cut at once": lambda n: repeated("env | cut -d= -f1; ", n),
+    "names of the environment, sorted over and over": lambda n: (
+        "env " + repeated("| sort ", n - 19) + "| cut -d= -f1"
+    ),
+    "names of the environment, a cut of spaces": lambda n: "env | awk -F= '" + " " * (n - 16) + "'",
+    "dot names, a word between": lambda n: repeated("ls -d .*; echo; ", n),
+    "dot names, sorted over and over": lambda n: "ls -d .* " + repeated("| sort ", n - 9),
+    "dot names, a long sed": lambda n: "ls -d .* | sed 's/" + repeated(r"a\/", n - 23) + "/b/'",
+    "dot names, open braces": lambda n: 'ls -d .*; echo "' + repeated("${", n - 17) + '"',
     "one long word": lambda n: "echo " + "a" * (n - 5),
     "one quoted word": lambda n: "echo '" + "a" * (n - 7) + "'",
     "a line of finds": lambda n: repeated("find . -name x; ", n),

@@ -36,6 +36,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
+from . import shellenv
 from .roles import SLACK, WORKER
 
 GITHUB_MCP = "github-mcp-server"
@@ -16386,11 +16387,15 @@ def text_aside(command: str, cwd: str) -> str:
                     if quoted or not ("$(" in body or "`" in body)]  # fmt: skip
     regexes += regex_variables(command, runs, [word for word, left in regexes if not left])
     regexes = [(word, left) for word, left in regexes if not from_home(word)]
+    # (A command that only lists names, where they only show: whatever else the line runs.)
+    own = (shell_commands(command, whole=True) or ([], []))[0]
+    listed = {at for at in shown_only(own) if runs[at].name in {"ls", "find"}
+              and "-delete" not in runs[at].words and is_quiet(runs[at])}  # fmt: skip
     paths = [
         word
-        for run in runs
+        for at, run in enumerate(runs)
         if not (run.script or linked)
-        for word in paths_known(run, folders, quiet)
+        for word in paths_known(run, folders, quiet or at in listed)
     ]
     return taken_out(command, [*regexes, *((word, "") for word in paths)], [b for b, _ in bodies])
 
@@ -16474,6 +16479,54 @@ def is_quiet(run: Run) -> bool:
         and not any(UNSETTLED.search(word) for word in run.words)
         and all(word[:1] != "-" or options.fullmatch(word) for word in plain)
     )
+
+
+# What only prints lines of what it is piped, and a plain `sed` of them (no `sort -o x`, `rg --pre
+# x`, `uniq in out`, nor sed's `w` and `e`).
+KEEPS_LINES = re.compile(
+    r"(?:cat|cut|egrep|grep|head|rg|sort|tail|tr|wc)(?: (?!--|-\w*o)[^\s\x00]*)*|uniq(?: -\w+)*"
+    r"|sed(?: -[Enr])* (?:\d+(?:,\d+)?p"
+    r"|s([/|#,])(?:(?!\1)[^\\\n]|\\[^\n])*\1(?:(?!\1)[^\\\n]|\\[^\n])*\1g?)"
+)
+SILENCED = frozenset({"2>/dev/null", "2>&1", ">/dev/null", "&>/dev/null"})
+OPENS, CLOSES = frozenset("for while until if {".split()), frozenset("done fi }".split())
+# What may take up a line's output or its words; whose own word `exec` is; what runs its next word.
+TAKES_UP = frozenset({"exec", "trap", "coproc", "case", "select"})
+HAS_EXEC = frozenset("bundle docker echo grep kubectl npm pnpm rg yarn".split())
+RUNS_A_WORD = frozenset("- builtin command eval nocorrect noglob repeat time".split())
+SHOWN_AGAIN = re.compile(r"(?<!\w)_(?!\w)|BASH_COMMAND")  # (`$_`, `${!_}`.)
+
+
+def shown_only(commands: list[tuple[str, list[str]]]) -> set[int]:
+    """Which of a line's own commands (by their places) print what only shows: in the terminal, or
+    through pipes to what keeps lines of it (KEEPS_LINES). None in a compound command, whose output
+    may go on, or into a file; none at all where the line may take up what it ran (`exec >x`,
+    `$_`)."""
+    shown: set[int] = set()
+    outer: list[bool] = []
+    deep = 0
+    for joiner, words in commands:
+        first = list(itertools.takewhile(KEYWORDS.__contains__, words))
+        rest = [w for w in words[len(first) :] if not isinstance(w, Assignment | Redirecting)]
+        names = rest if rest[:1] and rest[0] in RUNS_A_WORD else rest[:1]
+        taken = not TAKES_UP.isdisjoint(rest) and rest[0] not in HAS_EXEC
+        again = any("$" in word and SHOWN_AGAIN.search(word) for word in words)
+        if taken or again or not all(map(PLAIN_NAME.fullmatch, names)):
+            return set()
+        deep += joiner.count("(") - joiner.count(")")
+        deep += sum((word in OPENS) - (word in CLOSES) for word in first)
+        outer.append(deep == 0)
+    after = ""  # (What joins the next command; its words, read before.)
+    for at in range(len(commands) - 1, -1, -1):
+        joiner, words = commands[at]
+        silent = all(w in SILENCED for w in words if isinstance(w, Redirecting))
+        kept = at + 1 in shown and KEEPS_LINES.fullmatch(
+            " ".join(redirection_free(commands[at + 1][1]))
+        )
+        if outer[at] and silent and (after[:1] != "|" or after == "||" or (after == "|" and kept)):
+            shown.add(at)
+        after = joiner.strip()
+    return shown
 
 
 def git_words(given: list[str]) -> list[str]:
@@ -17000,39 +17053,93 @@ ENV_CUTS = (["cut", "-d=", "-f1"], ["cut", "-d", "=", "-f1"], ["cut", "-d", "=",
             ["cut", "-f1", "-d="], ["awk", "-F=", "{print $1}"])  # fmt: skip
 
 
+# What cuts each line at its first `=`, its words a line each; what only picks or orders whole
+# lines before it; and a grep of a name's start alone (`-o`).
+CUTS_NAMES = re.compile(
+    r"cut\n(?:-d\n?=\n-f\n?1|-f\n?1\n-d\n?=)|sed\n(?:-[Er]\n)?" + ENV_CUT.pattern
+    + r"|awk\n-F\n?=\n\s*(?:/(?:[^/\\\n]|\\.)*/\s*)?\{\s*print \$1;?\s*\}\s*"
+)  # fmt: skip
+PICKS_LINES = re.compile(
+    r"(?:e?grep|rg)(?:\n-[iEFwxvns]+)*\n(?!-)[^\n\x00]*|sort(?:\n-[bdfru]+)*|uniq|cat"
+    r"|(?:head|tail)(?:\n-(?:n\n?)?\d+)?"
+)
+NAME_CLASS = r"\[(?:[A-Z]-[A-Z]|[a-z]-[a-z]|[0-9]-[0-9]|\w)+\]"
+NAME_STARTS = re.compile(
+    rf"e?grep\n-[iE]*o[iE]*\n\^(?:[\w*+?]|{NAME_CLASS}|\((?:[\w|*+?]|{NAME_CLASS})+\))*=?", re.ASCII
+)
+ENV_PRINTERS = (["env"], ["printenv"], ["export", "-p"])
+SETS_NOTHING = frozenset("cd pushd popd dirs time wait shift hash [[ !".split())
+
+
+def sets_lines(command: str, runs: list[Run]) -> bool:
+    """Whether a line may give a variable a value of two lines, one of them another's (`X="a
+    $KEY"`): by what sets one (SETTING_COMMANDS, `${X:=…}`), but `X=…` or `export X=…` of plain
+    words."""
+    for run in runs:
+        plain = not run.rest or run.name in {"export", "declare", "typeset"}
+        sets = run.name in SETTING_COMMANDS - SETS_NOTHING and run.words not in ENV_PRINTERS
+        if run.name == "printf" and not any(word[:2] == "-v" for word in run.rest):
+            continue
+        loops = "for" in itertools.takewhile(KEYWORDS.__contains__, run.words)
+        if loops or (sets and not plain) or (plain and UNSETTLED.search("".join(run.words))):
+            return True
+    return re.search(r"\$\{(?:[^}=]{0,99}=|[^}=]{100})", command) is not None
+
+
 def env_named(command: str) -> bool:
-    """Whether each `env` a line runs prints only variables' names, or how many: to a grep for
-    lines that start with a name and its `=` (ENV_NAMED: no other, as a line of a value's own),
-    that prints no more (`-o`, `-c`, `-q`), or whose next cuts each at its `=` (ENV_CUT). Each time
-    the line says `env` counts: one that isn't such a command's name, nor given to a program that
-    only reads its words (ENV_READERS), may run it (`trap env EXIT`)."""
-    if "env" not in command or "GREP_OPTIONS" in command:
+    """Whether each `env` (ENV_PRINTERS) a line runs shows only variables' names, or how many: to a
+    grep for lines that start with a name and its `=` (names_only), or, where no variable has a
+    value of two lines (shellenv.one_line; nor does the line set one), to any that cuts each line
+    at its first `=` (CUTS_NAMES); the names then only show (shown_only: `${!k}` of one is its
+    value). Each time the line says `env` counts: one that isn't such a command's name, nor given
+    to what only reads or shows its words, may run it (`trap env EXIT`)."""
+    if not re.search("env|export", command) or "GREP_OPTIONS" in command:
         return False
     try:
-        runs = line_runs(command)
+        runs, parsed = line_runs(command), shell_commands(command, whole=True)
     except TooComplexError:
         return False
-    if runs is None:
+    if runs is None or parsed is None:
         return False
+    shown = shown_only(parsed[0])
+    mention = EXPORT_SAID if ["export", "-p"] in [run.words for run in runs] else ENV_SAID
     said = 0
-    for run in runs:
-        times = len(ENV_SAID.findall(folded(" ".join(run.words))))
-        if times and run.words not in (["env"], ["printenv"]) and run.name not in ENV_READERS:
+    for at, run in enumerate(runs):
+        times = len(mention.findall(folded(" ".join(run.words))))
+        shows = run.name in {"echo", "printf"} and at in shown
+        if times and not (run.words in ENV_PRINTERS or run.name in ENV_READERS or shows):
             return False
         said += times
-    if said != len(ENV_SAID.findall(squashed(command))):
+    if said != len(mention.findall(squashed(command))):
         return False
+    single = functools.cache(
+        lambda: shellenv.one_line(os.environ) and not sets_lines(command, runs)
+    )
     levels = [command]
     for level in levels:
-        commands, inside = shell_commands(level, whole=True) or ((), ())
+        commands, inside = shell_commands(level, whole=True) or ([], [])
         levels += inside
         for at, (_, words) in enumerate(commands):
-            if words in (["env"], ["printenv"]) and not names_only(commands[at + 1 : at + 3]):
+            if words not in ENV_PRINTERS:
+                continue
+            steps = [
+                "\n".join(w for w in given if w != "2>/dev/null") if joiner.strip() == "|" else ""
+                for joiner, given in commands[at + 1 : at + 9]
+            ]
+            known = names_only(commands[at + 1 : at + 3])
+            picks = 1 if known else len(list(itertools.takewhile(PICKS_LINES.fullmatch, steps)))
+            cut = CUTS_NAMES.fullmatch("".join(steps[picks : picks + 1]))
+            if known and re.match(r"e?grep\n(?:-[iE]+\n)*-\w*[cq]", steps[0]):
+                continue  # (A count, or nothing.)
+            if not known and (cut or NAME_STARTS.fullmatch("".join(steps[:1]))):
+                known = single()
+            if not known or level is not command or at + 1 + (picks if cut else 0) not in shown:
                 return False
     return True
 
 
 ENV_SAID = re.compile(r"(?<![\w.-])(?:print)?env(?![\w.-])")
+EXPORT_SAID = re.compile(rf"{ENV_SAID.pattern}|\bexport\b")
 ENV_READERS = frozenset("grep egrep rg ls cat cd head tail test [ which mkdir touch".split())
 
 
@@ -17141,7 +17248,7 @@ def credential_paths(
         name, given = program_of(rest[0]), list(rest[1:])
         if name == "builtin" and given[:1] in (["cd"], ["pushd"], ["popd"]):
             name, given = given[0], given[1:]  # (`builtin cd ~/.codex`: cd itself.)
-        if prints_environment(name, given) and not (names and name in {"env", "printenv"}):
+        if prints_environment(name, given) and not (names and list(words) in ENV_PRINTERS):
             return ENV_PRINTED
         if name in {"cd", "pushd"}:
             target = next((word for word in given if not word.startswith("-")), "~")

@@ -17,6 +17,7 @@ from __future__ import annotations
 import re
 import shlex
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 
 # gh's names for a GitHub token.
 GITHUB_NAMES = frozenset(
@@ -68,3 +69,49 @@ def unset(names: Iterable[str]) -> str:
     can't be unset there, and stays (none of gh's or Slack's)."""
     kept = [name for name in names if NAME.fullmatch(name)]
     return "unset " + " ".join(shlex.quote(name) for name in kept) if kept else ""
+
+
+# The functions Copilot gives its own commands (bash's exported ones), of several lines: no secret.
+COPILOTS = re.compile(r"BASH_FUNC_(?:kill|killall|pkill)%%")
+# A line of zsh's start file that gives no variable a value of several lines: a plain one, in
+# quotes that end on it or none, with no substitution; rustup's own, and the test in Debian's.
+ZSH_PLAIN = re.compile(
+    r"""(?:(?:export\s+)?[A-Za-z_]\w*=(?:"(?:[^"`$\\]|\$\{?\w+\}?)*"|'[^']*'|[^\s"'`$\\()]*)"""
+    r"""|\.\s+"\$HOME/\.cargo/env"|then|fi|if\s\[\[[^`(){]*\]\](?:;\s*then)?)?\s*(?:\#.*)?"""
+)
+MOST_SETTINGS = 1_000_000
+
+
+def one_line(environ: Mapping[str, str]) -> bool:
+    """Whether no value a worker's commands have in their environment has a second line (`env | cut
+    -d= -f1` would print it whole). Each agent gives its commands this process's environment,
+    `environ`, less `hidden`'s; zsh adds what its start file exports (Codex's commands, and
+    Claude's where it is the owner's shell), and Claude and Codex what the owner's settings of
+    theirs say. What can't be read here may have one."""
+    for name, value in environ.items():
+        if name.startswith(OWN) or COPILOTS.fullmatch(name):
+            continue
+        # (Nor a byte that is no text: GNU sed's `.` stops there, and leaves what follows.)
+        if "\n" in value or any("\ud800" <= char <= "\udfff" for char in value):
+            return False
+    home = Path.home()
+    zsh = Path(environ.get("ZDOTDIR") or home)
+    claude = Path(environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    codex = Path(environ.get("CODEX_HOME") or home / ".codex")
+    for path, sets in ((Path("/etc/zshenv"), ""), (Path("/etc/zsh/zshenv"), ""),
+                       (zsh / ".zshenv", ""),
+                       (claude / "settings.json", '"env"'),
+                       (codex / "config.toml", "shell_environment_policy")):  # fmt: skip
+        try:
+            text = path.read_text() if path.stat().st_size < MOST_SETTINGS else None
+        except FileNotFoundError:
+            continue
+        except (OSError, UnicodeDecodeError):
+            return False
+        if text is None:
+            return False
+        if sets and sets in text and re.search(r"\\[nu]|\"{3}|'{3}", text):
+            return False
+        if not sets and not all(ZSH_PLAIN.fullmatch(line.strip()) for line in text.splitlines()):
+            return False
+    return True

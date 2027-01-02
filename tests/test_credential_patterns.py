@@ -826,3 +826,92 @@ def test_a_pattern_is_held_where_a_link_in_the_folder_leads_home(work, tmp_path)
         assert let_run(["find . -name '.*'"]) == ["find . -name '.*'"]  # (It follows none.)
     finally:
         link.unlink()
+
+
+# QA's M2 on 0.1.83 RC2: a folder's dot names listed in a line that runs more. What else it runs
+# can't take them up, as they only show.
+LISTED = [
+    "ls -d .*; echo done",
+    "ls -la -d .* 2>/dev/null; echo \"---\"; find . -name '.*' -maxdepth 1",
+    "ls -la && find . -name '.*' -maxdepth 1 -not -name . && git status --short && git branch"
+    " --show-current",
+    "ls -d .* && find . -name '.*' && npm test",
+    "ls -d .*; rg -n 'exports' -g '*.js'",
+    "ls -d .*; jq . package.json",
+    "node -v; X=$(pwd); ls -d .git* | head; echo $X",
+    "find . -maxdepth 1 -name '.*' | sed 's,^\\./,,' | sort; npm test 2>&1 | tail -5",
+    "for f in a b; do echo $f; done; ls -d .*",
+    "npm exec jest; ls -d .*",
+    "python3 -c 'print(1)'; ls -d .n* | grep -v git | wc -l",
+]
+LISTS = ["ls -d .n*", "ls -la .*", "find . -maxdepth 1 -name '.n*'"]
+# What takes up what a command of a line printed, or what it ran.
+TAKES = [
+    "@ | xargs cat",
+    "@ | xargs -I{} cat ~/{}",
+    '@ | sed "s,^,$HOME/," | xargs cat',
+    "@ | sed 's/^/cat /e'",
+    "@ | sed 's/^/cat /w x'",
+    "@ | while read f; do cat ~/$f; done",
+    "@ | tee x; cat ~/$(cat x)",
+    "@ | sort -o x; cat ~/$(cat x)",
+    "@ | uniq - x; cat ~/$(cat x)",
+    "@ | grep x$(xargs cat)",
+    "@ | sh",
+    "@ |& xargs cat",
+    "@ > x; cat ~/$(cat x)",
+    "@ 2> x; cat ~/$(cut -d: -f2 x)",
+    "@; cat ~/$_",
+    '@; cat ~/"$_"',
+    "@; cat ~/${_##*/}",
+    "for f in $(@); do cat ~/$f; done",
+    "for f in $(@); do cat $f; done",
+    "cat ~/$(@)",
+    "x=$(@ 2>&1); cat ~/$x",
+    "x=`@`; cat ~/$x",
+    "while read f; do cat ~/$f; done < <(@)",
+    "{ @; } | xargs -I{} cat ~/{}",
+    "(@) | xargs -I{} cat ~/{}",
+    "if @; then :; fi | xargs -I{} cat ~/{}",
+    "for i in 1; do @; done | xargs -I{} cat ~/{}",
+    "exec > x; @; cat ~/$(cat x)",
+    "A=1 B=2 exec > x; @; cat ~/$(cat x)",
+    "command -p exec > x; @; cat ~/$(cat x)",
+    "time exec > x; @; cat ~/$(cat x)",
+    "noglob exec > x; @; cat ~/$(cat x)",
+    "E=exec; $E > x; @; cat ~/$(cat x)",
+    "$'exec' > x; @; cat ~/$(cat x)",
+    "time $(echo exec) > x; @; cat ~/$(cat x)",
+    "@; cat ~/${!_}",
+    "@; cat ~/${(P)_}",
+    "@ | grep -f <(xargs cat) x",
+    "trap 'cat ~/$_' DEBUG; @; echo done",
+    "coproc @; cat ~/$(cat <&${COPROC[0]})",
+    "sh -c '@; echo done'",
+    'ls() { cat "$@"; }; @; echo done',
+    "alias ls=cat; @; echo done",
+    "@; echo done; cat .n*",
+    "@; echo done; for f in .n*; do cat $f; done",
+]
+
+
+@pytest.mark.parametrize("command", LISTED)
+def test_a_folder_s_dot_names_are_listed_whatever_else_the_line_runs(command, work):
+    assert said(command) is None
+
+
+def test_a_list_that_is_taken_up_is_held(work):
+    lines = [taken.replace("@", listed) for taken in TAKES for listed in LISTS]
+    assert [line for line in lines if said(line) is None] == []
+
+
+@pytest.mark.parametrize("folder", ASTRAY)
+def test_a_list_in_a_longer_line_is_held_where_the_folder_may_be_the_home_folder(folder, work):
+    lines = [f"{listed}; echo done; npm test" for listed in LISTS]
+    assert [line for line in lines if not held(line, folder)] == []
+
+
+@pytest.mark.parametrize("enters", ENTERS)
+def test_a_list_in_a_longer_line_is_held_past_what_may_enter_the_home_folder(enters, work):
+    lines = [f"{enters} {listed}; echo done; npm test" for listed in LISTS]
+    assert [line for line in lines if said(line) is None] == []
